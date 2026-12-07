@@ -1208,6 +1208,39 @@ function resolveOutcomeTarget(state, level, targetId) {
   return result;
 }
 
+// The website's thank-you page (cmcg.ma/ar/merci) asks which agent owns the moment a
+// Meta form was sent (?at=ISO time or epoch ms, default now). Only the "slots"
+// distribution answers with an agent, so the page never shows an agent the CRM would
+// not pick; any other mode returns agent: null and the page shows no number. No login:
+// it returns only the agent's name and business WhatsApp, which the website shows anyway.
+// Agents + distribution are re-read at most every 15 s (the route is public: no full state read
+// per request); saving the distribution clears it at once.
+let publicLeadAgentCache = { at: 0, state: null };
+async function handlePublicLeadAgent(req, res, url) {
+  if (!storageReady) return json(res, 503, { ok: false, error: "CRM storage is starting. Try again in a moment." });
+  try {
+    if (!publicLeadAgentCache.state || Date.now() - publicLeadAgentCache.at > 15000) {
+      const full = await storage.read();
+      publicLeadAgentCache = { at: Date.now(), state: { agents: full.agents || [], settings: { leadDistribution: full.settings?.leadDistribution || {} } } };
+    }
+    const state = publicLeadAgentCache.state;
+    const distribution = Leads.normalizeDistribution(state.settings.leadDistribution);
+    if (distribution.mode !== "slots") return json(res, 200, { ok: true, mode: distribution.mode, agent: null });
+    const raw = cleanText(url.searchParams.get("at"));
+    const parsed = !raw ? Date.now() : /^\d{10}$/.test(raw) ? Number(raw) * 1000 : /^\d{13}$/.test(raw) ? Number(raw) : Date.parse(raw);
+    const at = Number.isFinite(parsed) && Math.abs(parsed - Date.now()) <= 7 * 24 * 60 * 60 * 1000 ? parsed : Date.now();
+    const publicAgent = (agentId) => {
+      const agent = state.agents.find((item) => item.id === agentId);
+      return agent ? { name: agent.name, whatsapp: String(agent.whatsapp || "").replace(/\D/g, "") } : null;
+    };
+    const owner = Leads.slotOwner(state, distribution, at);
+    const next = Leads.slotOwner(state, distribution, Date.parse(owner.slotEnd));
+    return json(res, 200, { ok: true, mode: "slots", at: new Date(at).toISOString(), agent: publicAgent(owner.agentId), slotStart: owner.slotStart, slotEnd: owner.slotEnd, next: publicAgent(next.agentId) });
+  } catch (error) {
+    return json(res, 500, { ok: false, error: "Could not read the lead distribution" });
+  }
+}
+
 // Google Sheets pushes new form leads here with the intake token instead of a login.
 async function handleLeadIntake(req, res, url) {
   if (!storageReady) return json(res, 503, { ok: false, error: "CRM storage is starting. Try again in a moment." });
@@ -1359,6 +1392,7 @@ async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const method = req.method;
   if (method === "POST" && url.pathname === "/api/lead-intake") return handleLeadIntake(req, res, url);
+  if (method === "GET" && url.pathname === "/api/public/lead-agent") return handlePublicLeadAgent(req, res, url);
   const initialAuth = requireAuth(req, res);
   if (!initialAuth) return;
 
@@ -2042,6 +2076,7 @@ async function handleApi(req, res) {
       const body = await parseBody(req);
       state.settings.leadDistribution = Leads.normalizeDistribution({ ...state.settings.leadDistribution, ...body, templates: { ...state.settings.leadDistribution.templates, ...(body.templates || {}) } });
       await storage.write(state);
+      publicLeadAgentCache = { at: 0, state: null }; // the thank-you page follows the new mode at once
       return json(res, 200, { settings: state.settings });
     }
     if (method === "POST" && url.pathname === "/api/settings/channels") {

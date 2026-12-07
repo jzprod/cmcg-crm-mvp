@@ -379,3 +379,84 @@ test("balanced distribution rotates and never compensates after a pause", () => 
   for (let i = 0; i < 6; i += 1) { ingest(++n, both); after.push(state.crmLeads.at(-1).agentId); }
   assert.deepEqual(after, ["souad", "wiam", "souad", "wiam", "souad", "wiam"]);
 });
+
+test("slots: the owner depends only on when the form was sent, never on when the sheet arrives", () => {
+  const slots = Leads.normalizeDistribution({ mode: "slots" });
+  const state = baseState(); // Souad and Wiam active, Hassan inactive
+  const owner = (at) => Leads.slotOwner(state, slots, at).agentId;
+  // Same hour = same agent; the next hour = the other one.
+  assert.equal(owner("2026-12-07T14:00:00Z"), owner("2026-12-07T14:59:59Z"));
+  assert.notEqual(owner("2026-12-07T14:59:59Z"), owner("2026-12-07T15:00:00Z"));
+  // The order moves by one each day: tomorrow the same hour belongs to the other agent.
+  assert.notEqual(owner("2026-12-07T14:30:00Z"), owner("2026-12-08T14:30:00Z"));
+  // Meta writes created_time in the ad account's time zone: same instant, same agent.
+  assert.equal(owner("2026-12-07T09:30:00-05:00"), owner("2026-12-07T14:30:00Z"));
+  // Over two days each agent owns every hour of the day exactly once.
+  const hours = { souad: new Set(), wiam: new Set() };
+  for (let h = 0; h < 48; h += 1) {
+    const at = Date.parse("2026-12-07T00:30:00Z") + h * 3600000;
+    hours[owner(at)].add(new Date(at).getUTCHours());
+  }
+  assert.equal(hours.souad.size, 24);
+  assert.equal(hours.wiam.size, 24);
+  assert.deepEqual(Leads.slotOwner(state, slots, "2026-12-07T14:20:00Z"), { agentId: owner("2026-12-07T14:20:00Z"), slotStart: "2026-12-07T14:00:00.000Z", slotEnd: "2026-12-07T15:00:00.000Z" });
+
+  // The sheet reaches the CRM later (here two days): each lead keeps the agent of its created_time.
+  const rows = ["2026-12-07T09:05:10-05:00", "2026-12-07T10:05:10-05:00", "2026-12-07T10:40:00-05:00"]
+    .map((created, i) => sheetRow({ id: `l:s${i}`, created_time: created, phone_number: `p:+21261000000${i}` }));
+  Leads.ingestLeadRows(state, rows, { distribution: slots, at: new Date("2026-12-09T08:00:00Z") });
+  assert.deepEqual(state.crmLeads.map((lead) => lead.agentId), rows.map((row) => owner(row.created_time)));
+  assert.notEqual(state.crmLeads[0].agentId, state.crmLeads[1].agentId);
+  assert.equal(state.crmLeads[1].agentId, state.crmLeads[2].agentId);
+
+  // A paused agent leaves the rotation; with nobody active there is no owner (the website shows no number).
+  const souadOff = Leads.normalizeDistribution({ mode: "slots", agents: { souad: { active: false } } });
+  for (let h = 0; h < 6; h += 1) assert.equal(Leads.slotOwner(state, souadOff, Date.parse("2026-12-07T00:00:00Z") + h * 3600000).agentId, "wiam");
+  const nobody = Leads.normalizeDistribution({ mode: "slots", agents: { souad: { active: false }, wiam: { active: false } } });
+  assert.equal(Leads.slotOwner(state, nobody, "2026-12-07T14:00:00Z").agentId, "");
+});
+
+test("the website's thank-you page reads the slot agent without a login, and only in slots mode", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-slots-test-"));
+  const dataFile = path.join(tempDir, "crm.json");
+  const initial = baseState();
+  initial.agents[0].whatsapp = "+212 605-737846";
+  fs.writeFileSync(dataFile, JSON.stringify({ ...initial, settings: { leadDistribution: { mode: "balanced" } } }));
+  const port = await freePort();
+  const child = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
+    env: { ...process.env, PORT: String(port), CRM_DATA_FILE: dataFile, CRM_USER: "admin", CRM_PASSWORD: "pw", DB_HOST: "", DB_USER: "", DB_PASSWORD: "", DB_NAME: "" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => { child.kill(); fs.rmSync(tempDir, { recursive: true, force: true }); });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Server start timed out")), 5000);
+    child.stdout.on("data", (chunk) => { if (String(chunk).includes("CMCG CRM running")) { clearTimeout(timer); resolve(); } });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const admin = { Authorization: `Basic ${Buffer.from("admin:pw").toString("base64")}`, "Content-Type": "application/json" };
+  const ask = async (query = "") => {
+    const response = await fetch(`${base}/api/public/lead-agent${query}`); // no login
+    return { status: response.status, cache: response.headers.get("cache-control"), data: await response.json() };
+  };
+
+  // Rotation mode: no agent, so the page never shows a number the CRM might not pick.
+  assert.deepEqual((await ask()).data, { ok: true, mode: "balanced", agent: null });
+
+  assert.equal((await fetch(`${base}/api/settings/lead-distribution`, { method: "POST", headers: admin, body: JSON.stringify({ mode: "slots" }) })).status, 200);
+  const at = new Date(Math.floor(Date.now() / 3600000) * 3600000 + 20 * 60000).toISOString(); // 20 min into this hour
+  const slots = Leads.normalizeDistribution({ mode: "slots" });
+  const expected = Leads.slotOwner(baseState(), slots, at);
+  const expectedNext = Leads.slotOwner(baseState(), slots, expected.slotEnd);
+  const card = (id) => (id === "souad" ? { name: "Souad", whatsapp: "212605737846" } : { name: "Wiam", whatsapp: "" });
+  const answer = await ask(`?at=${encodeURIComponent(at)}`);
+  assert.equal(answer.status, 200);
+  assert.equal(answer.cache, "no-store");
+  assert.deepEqual(answer.data, { ok: true, mode: "slots", at, agent: card(expected.agentId), slotStart: expected.slotStart, slotEnd: expected.slotEnd, next: card(expectedNext.agentId) });
+  assert.equal((await ask("?at=not-a-date")).status, 200); // falls back to now
+
+  // The lead sent at that moment reaches the CRM later and lands on the same agent.
+  const csv = `id,created_time,full_name,phone_number\nl:777,${at},Lead Merci,p:+212677777777`;
+  assert.equal((await fetch(`${base}/api/crm-leads/import`, { method: "POST", headers: admin, body: JSON.stringify({ csv }) })).status, 200);
+  const lead = (await (await fetch(`${base}/api/state`, { headers: admin })).json()).state.crmLeads.find((item) => item.externalId === "777");
+  assert.equal(lead.agentId, expected.agentId);
+});

@@ -595,6 +595,27 @@ function renderLeads() {
     ${nextBar}`;
   }
   if (LEAD_UI.detailId && document.getElementById("leadDialog")?.open && !LEAD_UI.sheet) renderLeadDetail();
+  fillSlotNow();
+}
+
+// "By the hour" mode: who owns new form leads right now. Same answer as the website's
+// thank-you page, because both read GET /api/public/lead-agent. Fetched at most once a
+// minute (renderLeads runs on every search keystroke); saving the distribution resets it.
+const slotNow = { at: 0, text: "" };
+async function fillSlotNow() {
+  if (!document.querySelector("#leadsRoot [data-slot-now]")) return;
+  if (Date.now() - slotNow.at > 60000) {
+    slotNow.at = Date.now();
+    try {
+      const data = await (await fetch("/api/public/lead-agent", { cache: "no-store" })).json();
+      const until = data.agent ? new Date(data.slotEnd).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "";
+      slotNow.text = data.agent ? `⏱️ الآن: ${data.agent.name} حتى ${until}${data.next ? ` · بعدها: ${data.next.name}` : ""}` : "";
+    } catch {
+      slotNow.text = "";
+    }
+  }
+  const box = document.querySelector("#leadsRoot [data-slot-now]");
+  if (box) box.textContent = slotNow.text;
 }
 
 // ---------- Admin: what each agent is doing ----------
@@ -982,6 +1003,7 @@ function leadSettingsHtml() {
     ["balanced", "بالتساوي", "كل رسالة جديدة تذهب إلى المستشارة التي استلمت أقل اليوم."],
     ["weighted", "بالنسبة", "حسب وزن كل مستشارة (2 = الضعف)."],
     ["adset", "مستشارة الإعلان", "المستشارة المذكورة في اسم المجموعة الإعلانية، وإلا بالتساوي."],
+    ["slots", "بالساعة · صفحة الشكر", "كل ساعة لمستشارة، والترتيب يتبدّل كل يوم. صفحة الشكر في الموقع تعرض رقم نفس المستشارة التي ستأخذ الرسالة."],
     ["manual", "يدوي", "تصل الرسائل بدون مستشارة وتوزّعينها أنتِ."],
   ];
   const agentRows = leadAgents().map((agent) => {
@@ -1009,6 +1031,7 @@ function leadSettingsHtml() {
     </section>
     <form class="la-setting" data-lead-distribution-form><h3>2 · توزيع الرسائل</h3>
       <div class="la-modes">${modes.map(([key, label, hint]) => `<label class="la-mode${distribution.mode === key ? " is-on" : ""}"><input type="radio" name="mode" value="${key}" ${distribution.mode === key ? "checked" : ""} /><strong>${escapeHtml(label)}</strong><small>${escapeHtml(hint)}</small></label>`).join("")}</div>
+      ${distribution.mode === "slots" ? `<p class="la-hint" data-slot-now aria-live="polite"></p>` : ""}
       <div class="table-wrap la-table-wrap"><table class="la-table"><thead><tr><th>المستشارة</th><th>نشيطة</th><th>الوزن</th><th>اليوم</th><th>7 أيام</th></tr></thead><tbody>${agentRows}</tbody></table></div>
       <button type="submit" class="la-confirm">حفظ التوزيع</button>
     </form>
@@ -1722,6 +1745,7 @@ async function handleLeadSubmit(event) {
         agents[agent.id] = { active: data.get(`active:${agent.id}`) === "on", weight: Number(data.get(`weight:${agent.id}`) || 0) };
       });
       await api("/api/settings/lead-distribution", { method: "POST", body: JSON.stringify({ mode: data.get("mode"), agents }) });
+      slotNow.at = 0;
       LEAD_UI.settingsOpen = true;
       toast("حُفظ التوزيع ✓");
       await load();

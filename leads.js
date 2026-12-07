@@ -7,7 +7,7 @@ const LEAD_STATUSES = ["new", "no_answer", "callback", "contacted", "booked", "v
 const CLOSED_STATUSES = new Set(["registered", "not_interested", "other_city", "not_qualified", "wrong_number"]);
 // The centre receives visitors from 11:00 to 20:00; the last RDV starts at 19:30.
 const OPENING = { open: "11:00", lastSlot: "19:30" };
-const DISTRIBUTION_MODES = ["balanced", "weighted", "adset", "manual"];
+const DISTRIBUTION_MODES = ["balanced", "weighted", "adset", "slots", "manual"];
 
 const DEFAULT_TEMPLATES = {
   first: "السلام عليكم {name} 🌸\nمعاك {agent} من مركز CMCG للتكوين بطنجة.\nشكراً بزاف على اهتمامك بالتكوينات ديالنا 🙏\nإمتى يناسبك نتواصلو باش نشرح ليك كلشي بالتفصيل؟",
@@ -222,9 +222,32 @@ function agentSetting(distribution, agentId) {
   return distribution.agents[agentId] || { active: true, weight: 1 };
 }
 
+// Agents who receive automatic leads under this distribution.
+function distributionPool(state, distribution) {
+  const mode = distribution.mode;
+  return (state.agents || []).filter((agent) => agent.active !== false && agentSetting(distribution, agent.id).active && !agentSetting(distribution, agent.id).hidden && (mode !== "weighted" || agentSetting(distribution, agent.id).weight > 0));
+}
+
+// slots: the owner depends only on WHEN the Meta form was sent (lead.createdAt), so the
+// website's thank-you page (cmcg.ma/ar/merci, via GET /api/public/lead-agent) shows the
+// same agent seconds after the form, before the sheet reaches the CRM. One-hour UTC slots
+// go round the active agents (ordered by id) and the order moves by one each day, so over
+// a cycle every agent covers every hour of the day equally.
+const SLOT_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+function slotOwner(state, distribution, at = Date.now()) {
+  let ms = at instanceof Date ? at.getTime() : typeof at === "number" ? at : Date.parse(at);
+  if (!Number.isFinite(ms)) ms = Date.now();
+  const start = Math.floor(ms / SLOT_MS) * SLOT_MS;
+  const pool = distributionPool(state, distribution).sort((a, b) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
+  const owner = pool.length ? pool[(Math.floor(ms / SLOT_MS) + Math.floor(ms / DAY_MS)) % pool.length] : null;
+  return { agentId: owner?.id || "", slotStart: new Date(start).toISOString(), slotEnd: new Date(start + SLOT_MS).toISOString() };
+}
+
 // Who gets the next lead. balanced: fewest leads today, then this week.
 // weighted: leads in the last 30 days in proportion to each agent's weight.
 // adset: the agent named in the ad set, else balanced. manual: nobody.
+// slots: the agent owning the hour the form was sent (slotOwner above).
 // Strictly increasing time for automatic assignments (a sheet batch arrives in the same ms).
 let lastAutoAssign = 0;
 function nextAutoAssignTime() {
@@ -235,12 +258,14 @@ function nextAutoAssignTime() {
 function pickAgent(state, lead, distribution, at = new Date()) {
   const mode = distribution.mode;
   if (mode === "manual") return "";
-  const pool = state.agents.filter((agent) => agent.active !== false && agentSetting(distribution, agent.id).active && !agentSetting(distribution, agent.id).hidden && (mode !== "weighted" || agentSetting(distribution, agent.id).weight > 0));
+  const pool = distributionPool(state, distribution);
   if (mode === "adset" && lead.adSetId) {
     const adSet = state.adSets.find((item) => item.id === lead.adSetId);
     if (adSet?.agentId && pool.some((agent) => agent.id === adSet.agentId)) return adSet.agentId;
   }
   if (!pool.length) return "";
+  // By the time the form was sent (Meta created_time), never by when the sheet arrived.
+  if (mode === "slots") return slotOwner(state, distribution, Date.parse(lead.createdAt) || at).agentId;
   // Rotation, not catch-up: only automatic assignments count (not transfers or
   // leads typed by hand), and an agent back from a pause never gets a backlog.
   const autoAssigned = (state.crmLeads || [])
@@ -735,6 +760,6 @@ function leadStats(state, at = new Date()) {
 module.exports = {
   formCampaignFor, applyManualSource, nextAutoAssignTime, createDemoLeads, removeDemoLeads, reattributeLeads, resyncLeadOutcomes, leadHadRdv, upsertWhatsappLead, recordWhatsappEcho, transferLeads, leadStats, appointmentError, OPENING,
   LEAD_STATUSES, CLOSED_STATUSES, DISTRIBUTION_MODES, DEFAULT_TEMPLATES,
-  normalizePhone, normalizeLeadRow, isTestRow, attributeLead, pickAgent, ingestLeadRows, tagIntake, updateLead, createManualLead,
+  normalizePhone, normalizeLeadRow, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, ingestLeadRows, tagIntake, updateLead, createManualLead,
   syncLeadOutcomes, normalizeDistribution, defaultDistribution, fillTemplate, leadVcard, channelOfCampaign,
 };
