@@ -560,3 +560,59 @@ test("the website's thank-you page reads the slot agent without a login, and onl
   assert.equal(names.has(card(ownerBefore).name), false); // still paused
   assert.deepEqual((await ask("?number=0661223344")).data.agent, { name: "Nadia", nameAr: "", whatsapp: "212661223344" });
 });
+
+test("the form's choices: city, level, when to call and how, recognised by emoji or words", () => {
+  const answers = {
+    "📍 فين ساكن(ة) دابا؟": "طنجة",
+    "🎓 شنو هو آخر مستوى دراسي وصلتي ليه؟": "الثالثة إعدادي (التاسعة)",
+    "⏰ المستشارات ديالنا متوفرات من الاثنين للجمعة 10:00 – 20:00 والسبت 10:00 – 12:00. إمتى يناسبك نتاصلو بيك؟": "🌙 المغرب (17:00 – 20:00)",
+    "📞 كيفاش تفضل نتواصلو معاك أول مرة؟": "💬 صيفطو ليا ميساج فالواتساب أولاً",
+  };
+  assert.deepEqual(Leads.contactPreferences(answers), {
+    window: { label: "🌙 المغرب (17:00 – 20:00)", start: "17:00", end: "20:00", days: "weekdays" },
+    method: "whatsapp",
+    level: "الثالثة إعدادي (التاسعة)",
+    city: "طنجة",
+  });
+  // Old form (no such questions): nothing to show.
+  assert.equal(Leads.contactPreferences({ "2️⃣ شنو هو المستوى الدراسي ديالك؟ x": "" }), null);
+  assert.equal(Leads.parseCallWindow("📅 السبت الصباح (10:00 – 12:00)").days, "saturday");
+  assert.deepEqual(Leads.parseCallWindow("de 14h à 17h"), { label: "de 14h à 17h", start: "14:00", end: "17:00", days: "weekdays" });
+  assert.equal(Leads.parseCallWindow("⏳ أي وقت (10:00 – 20:00)").days, "any");
+  assert.equal(Leads.parseCallWindow("ملي بغيتو").days, "any");
+  assert.equal(Leads.parseContactMethod("📞 عيطو ليا مباشرة"), "call");
+  assert.equal(Leads.parseContactMethod("Envoyez-moi un message WhatsApp"), "whatsapp");
+
+  // Sheet columns as Meta writes them (spaces -> "_"): the lead keeps its choices and a due time.
+  const row = sheetRow({
+    id: "l:pref1", created_time: "2026-12-07T10:00:00Z", phone_number: "p:+212688000001",
+    "⏰_إمتى_يناسبك_نتاصلو_بيك؟": "🌙_المغرب_(17:00_–_20:00)", "📞_كيفاش_تفضل_نتواصلو_معاك_أول_مرة؟": "📞_عيطو_ليا_مباشرة",
+  });
+  const state = baseState();
+  Leads.ingestLeadRows(state, [row], { distribution: Leads.normalizeDistribution({ mode: "balanced" }) });
+  const lead = state.crmLeads[0];
+  assert.equal(lead.prefs.method, "call");
+  assert.equal(lead.prefs.window.start, "17:00");
+  const due = Leads.moroccoParts(Date.parse(lead.dueAt));
+  assert.deepEqual([due.weekday, due.hour, due.minute], ["Mon", 17, 0]); // Monday's 17:00 in Morocco
+});
+
+test("when to contact: the start of the next window the lead chose, in Morocco time", () => {
+  const evening = Leads.parseCallWindow("المغرب (17:00 – 20:00)");
+  const morning = Leads.parseCallWindow("الصباح (10:00 – 12:00)");
+  const saturday = Leads.parseCallWindow("السبت (10:00 – 12:00)");
+  const at = (weekday, hour) => { // a Morocco wall-clock time in the week of 7 Dec 2026 (Monday)
+    for (let ms = Date.parse("2026-12-06T00:00:00Z"); ms < Date.parse("2026-12-15T00:00:00Z"); ms += 15 * 60000) {
+      const p = Leads.moroccoParts(ms);
+      if (p.weekday === weekday && p.hour === hour && p.minute === 0) return ms;
+    }
+    throw new Error("no such time");
+  };
+  const local = (ms) => { const p = Leads.moroccoParts(ms); return `${p.weekday} ${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`; };
+  assert.equal(local(Leads.callDueAt(at("Mon", 11), evening)), "Mon 17:00"); // sent before the window: wait for it
+  assert.equal(Leads.callDueAt(at("Mon", 18), evening), at("Mon", 18)); // inside the window: now
+  assert.equal(local(Leads.callDueAt(at("Fri", 21), morning)), "Mon 10:00"); // Friday night: next weekday morning
+  assert.equal(local(Leads.callDueAt(at("Mon", 11), saturday)), "Sat 10:00");
+  assert.equal(Leads.callDueAt(at("Mon", 11), Leads.parseCallWindow("أي وقت")), at("Mon", 11));
+  assert.equal(Leads.callDueAt(at("Mon", 11), null), at("Mon", 11)); // no choice in the form
+});

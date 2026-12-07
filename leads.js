@@ -96,6 +96,86 @@ function isTestRow(row) {
   return Object.values(row || {}).some((value) => /^(?:p:)?<test lead/i.test(clean(value)));
 }
 
+// ---------- What the lead told us in the form (📍 city, 🎓 level, ⏰ call time, 📞 call or WhatsApp) ----------
+// Questions are recognised by their emoji, else by their words, so the form can be reworded as long
+// as each question keeps its emoji. Agents see these choices on the lead and the alerts respect them.
+const PREF_QUESTIONS = [
+  ["window", "⏰", /(إمتى|امتى|اوقات|أوقات|الوقت|وقت|quand|heure|créneau)/i],
+  ["method", "📞", /(كيفاش تفضل|تفضل نتواصل|comment préférez|appel ou)/i],
+  ["level", "🎓", /(المستوى|niveau)/i],
+  ["city", "📍", /(فين ساكن|فاين ساكن|مدينة|ville|habitez)/i],
+];
+
+// "🌙 المغرب (17:00 – 20:00)" -> { label, start: "17:00", end: "20:00", days: "weekdays" }; "السبت" -> saturday;
+// "أي وقت" or no hours -> days "any" (contact as soon as possible).
+function parseCallWindow(answer) {
+  const text = clean(answer);
+  if (!text) return null;
+  const label = text.slice(0, 80);
+  const match = text.match(/(\d{1,2})(?:\s*[:h.]\s*(\d{2})?)?\s*(?:[–\-—−~]|à|a|إلى|الى|حتى|to)\s*(\d{1,2})(?:\s*[:h.]\s*(\d{2})?)?/i);
+  if (!match || /(أي وقت|اي وقت|n.importe|any ?time)/i.test(text)) return { label, start: "", end: "", days: "any" };
+  const hhmm = (hour, minute) => `${String(Number(hour)).padStart(2, "0")}:${String(Number(minute || 0)).padStart(2, "0")}`;
+  const start = hhmm(match[1], match[2]);
+  const end = hhmm(match[3], match[4]);
+  if (Number(match[1]) > 23 || Number(match[3]) > 24 || start >= end) return { label, start: "", end: "", days: "any" };
+  return { label, start, end, days: /(السبت|samedi|saturday)/i.test(text) ? "saturday" : "weekdays" };
+}
+
+function parseContactMethod(answer) {
+  const text = clean(answer);
+  const whatsapp = /(واتساب|واتس|whatsapp|ميساج|رسالة|message)/i.test(text);
+  const call = /(عيط|اتصل|تصل|appel|appelez|call)/i.test(text);
+  return whatsapp && !call ? "whatsapp" : call && !whatsapp ? "call" : "";
+}
+
+// answers ({ question: answer }) -> { window, method, level, city }, or null when the form asked none of them.
+function contactPreferences(answers = {}) {
+  const prefs = {};
+  const entries = Object.entries(answers || {});
+  PREF_QUESTIONS.forEach(([field, emoji, words]) => {
+    const found = entries.find(([question]) => question.includes(emoji)) || entries.find(([question]) => words.test(question));
+    if (!found || !clean(found[1])) return;
+    if (field === "window") prefs.window = parseCallWindow(found[1]);
+    else if (field === "method") prefs.method = parseContactMethod(found[1]);
+    else prefs[field] = clean(found[1]).slice(0, 80);
+  });
+  return Object.keys(prefs).length ? prefs : null;
+}
+
+// Morocco wall-clock time (UTC+1, UTC+0 during Ramadan) for alerts and "when to call".
+const MOROCCO = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Casablanca", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short", hourCycle: "h23" });
+function moroccoParts(ms) {
+  const parts = Object.fromEntries(MOROCCO.formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
+  return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day), hour: Number(parts.hour), minute: Number(parts.minute), weekday: parts.weekday };
+}
+function moroccoTime(year, month, day, hour, minute) {
+  const wanted = Date.UTC(year, month - 1, day, hour, minute);
+  let ms = wanted;
+  for (let i = 0; i < 2; i += 1) {
+    const seen = moroccoParts(ms);
+    ms += wanted - Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute);
+  }
+  return ms;
+}
+
+// When the agent should first contact the lead: the start of the next window the lead chose (Mon–Fri,
+// or Saturday) at or after the form, or the form time itself (inside the window, "any time", no choice).
+function callDueAt(createdMs, window) {
+  if (!Number.isFinite(createdMs) || !window || window.days === "any" || !window.start || !window.end) return createdMs;
+  const [startHour, startMinute] = window.start.split(":").map(Number);
+  const [endHour, endMinute] = window.end.split(":").map(Number);
+  for (let offset = 0; offset < 8; offset += 1) {
+    const date = moroccoParts(createdMs + offset * 86400000);
+    const open = window.days === "saturday" ? date.weekday === "Sat" : !["Sat", "Sun"].includes(date.weekday);
+    if (!open) continue;
+    const start = moroccoTime(date.year, date.month, date.day, startHour, startMinute);
+    const end = moroccoTime(date.year, date.month, date.day, endHour, endMinute);
+    if (createdMs < start) return start;
+    if (createdMs < end) return createdMs;
+  }
+  return createdMs;
+}
+
 function normalizeLeadRow(row) {
   const lead = { answers: {} };
   Object.entries(row || {}).forEach(([header, raw]) => {
@@ -134,6 +214,7 @@ function normalizeLeadRow(row) {
       platform: clean(lead.platform),
     },
     answers: lead.answers,
+    prefs: contactPreferences(lead.answers),
   };
 }
 
@@ -441,6 +522,10 @@ function ingestLeadRows(state, rows, { distribution, source = "form", at = new D
       if (!existing.phone && data.phone) existing.phone = data.phone;
       existing.meta = { ...data.meta, ...Object.fromEntries(Object.entries(existing.meta || {}).filter(([, value]) => value)) };
       existing.answers = { ...data.answers, ...(existing.answers || {}) };
+      if (!existing.prefs && data.prefs) {
+        existing.prefs = data.prefs;
+        existing.dueAt = new Date(callDueAt(Date.parse(existing.createdAt), data.prefs.window)).toISOString();
+      }
       if (!existing.creativeId && !existing.adSetId && !existing.campaignId) Object.assign(existing, attributeLead(state, existing));
       summary.updated += 1;
       return;
@@ -450,6 +535,8 @@ function ingestLeadRows(state, rows, { distribution, source = "form", at = new D
       source,
       ...data,
       ...attributeLead(state, data),
+      // When to contact: the start of the window the lead chose in the form, else the form time.
+      ...(data.prefs ? { dueAt: new Date(callDueAt(Date.parse(data.createdAt), data.prefs.window)).toISOString() } : {}),
       status: "new",
       statusAt: data.createdAt,
       agentId: "",
@@ -844,6 +931,6 @@ function leadStats(state, at = new Date()) {
 module.exports = {
   formCampaignFor, applyManualSource, nextAutoAssignTime, createDemoLeads, removeDemoLeads, reattributeLeads, resyncLeadOutcomes, leadHadRdv, upsertWhatsappLead, recordWhatsappEcho, transferLeads, leadStats, appointmentError, OPENING,
   LEAD_STATUSES, CLOSED_STATUSES, DISTRIBUTION_MODES, DEFAULT_TEMPLATES,
-  normalizePhone, normalizeLeadRow, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, slotPoolIds, recordPoolChange, poolIdsAt, rememberShown, shownAgentFor, clearShown, ingestLeadRows, tagIntake, updateLead, createManualLead,
+  normalizePhone, normalizeLeadRow, contactPreferences, parseCallWindow, parseContactMethod, callDueAt, moroccoParts, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, slotPoolIds, recordPoolChange, poolIdsAt, rememberShown, shownAgentFor, clearShown, ingestLeadRows, tagIntake, updateLead, createManualLead,
   syncLeadOutcomes, normalizeDistribution, defaultDistribution, fillTemplate, leadVcard, channelOfCampaign,
 };

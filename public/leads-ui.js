@@ -130,15 +130,41 @@ function leadWhatsAppUrl(lead, kind) {
 function leadNeedsReminder(lead) {
   return lead.status === "booked" && lead.appointmentAt && !lead.remindedAt && [leadTodayKey(), leadTodayKey(1)].includes(leadDayOf(lead.appointmentAt));
 }
+// The lead's choices in the form (server: Leads.contactPreferences): ⏰ when to contact, 📞/💬 how,
+// 📍 city, 🎓 level. dueAt = start of the window it chose (or the form time).
+function leadDueMs(lead) {
+  const due = Date.parse(lead.dueAt || "");
+  return Number.isFinite(due) ? due : new Date(lead.createdAt).getTime();
+}
+function leadScheduled(lead) { return lead.status === "new" && leadDueMs(lead) > Date.now(); }
+function leadLocalWhen(ms) { const date = new Date(ms); return leadWhen(`${dateInputValue(date)}T${date.toTimeString().slice(0, 5)}`); }
+// "السبت 10:00–12:00" as HTML; the hours stay left to right inside the Arabic (RTL) screen.
+function leadWindowHtml(lead) {
+  const window = lead.prefs?.window;
+  if (!window) return "";
+  return window.start ? `${window.days === "saturday" ? "السبت " : ""}<bdi dir="ltr">${escapeHtml(window.start)}–${escapeHtml(window.end)}</bdi>` : "أي وقت";
+}
+function leadPrefBadges(lead) {
+  const prefs = lead.prefs || {};
+  return [
+    prefs.window ? `<i class="la-pref la-pref-time" title="${escapeHtml(prefs.window.label)}">⏰ ${leadWindowHtml(lead)}</i>` : "",
+    prefs.method === "whatsapp" ? '<i class="la-pref la-pref-wa">💬 واتساب أولاً</i>' : prefs.method === "call" ? '<i class="la-pref la-pref-call">📞 اتصال مباشر</i>' : "",
+    prefs.city ? `<i class="la-pref" title="المدينة">📍 ${escapeHtml(prefs.city.slice(0, 24))}</i>` : "",
+    prefs.level ? `<i class="la-pref" title="المستوى الدراسي">🎓 ${escapeHtml(prefs.level.slice(0, 24))}</i>` : "",
+  ].join("");
+}
+const leadPrefers = (lead, method) => (lead.prefs?.method === method ? " is-preferred" : "");
 function leadUrgency(lead) {
-  if (lead.status !== "new") return "";
-  const minutes = (Date.now() - new Date(lead.createdAt).getTime()) / 60000;
+  if (lead.status !== "new" || leadScheduled(lead)) return "";
+  const minutes = (Date.now() - leadDueMs(lead)) / 60000;
   return minutes > 120 ? "late" : minutes > 15 ? "soon" : "fresh";
 }
-// How hot a new lead still is: call it while it is hot. Only new leads have a heat.
+// How hot a new lead still is: call it while it is hot. Only new leads have a heat. A lead that asked
+// to be contacted later waits (no heat yet); its heat counts from the start of the time it chose.
 function leadHeat(lead) {
   if (lead.status !== "new") return null;
-  const minutes = (Date.now() - new Date(lead.createdAt).getTime()) / 60000;
+  if (leadScheduled(lead)) return { key: "later", icon: "⏰", label: `ابتداءً من ${leadLocalWhen(leadDueMs(lead))}` };
+  const minutes = (Date.now() - leadDueMs(lead)) / 60000;
   if (minutes < 15) return { key: "h3", icon: "🔥🔥🔥", label: "ساخن جداً" };
   if (minutes < 60) return { key: "h2", icon: "🔥🔥", label: "ساخن" };
   if (minutes < 180) return { key: "h1", icon: "🔥", label: "دافئ" };
@@ -188,8 +214,8 @@ function leadActionsHtml(lead, { big = false } = {}) {
   const reminder = leadNeedsReminder(lead) || (lead.status === "booked" && [leadTodayKey(), leadTodayKey(1)].includes(leadDayOf(lead.appointmentAt)));
   const phone = lead.phone ? `+${lead.phone}` : "";
   return `<div class="la-actions${big ? " is-big" : ""}">
-    <a class="la-btn la-call" href="tel:${escapeHtml(phone)}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call">${svgIcon.call}<span>اتصال</span></a>
-    <a class="la-btn la-wa" href="${escapeHtml(leadWhatsAppUrl(lead, reminder ? "reminder" : "first"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="${reminder ? "reminder" : "whatsapp"}">${reminder ? svgIcon.bell : svgIcon.wa}<span>${reminder ? "التذكير" : "واتساب"}</span></a>
+    <a class="la-btn la-call${leadPrefers(lead, "call")}" href="tel:${escapeHtml(phone)}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call">${svgIcon.call}<span>اتصال</span></a>
+    <a class="la-btn la-wa${reminder ? "" : leadPrefers(lead, "whatsapp")}" href="${escapeHtml(leadWhatsAppUrl(lead, reminder ? "reminder" : "first"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="${reminder ? "reminder" : "whatsapp"}">${reminder ? svgIcon.bell : svgIcon.wa}<span>${reminder ? "التذكير" : "واتساب"}</span></a>
     <a class="la-btn la-save" href="/api/crm-leads/${encodeURIComponent(lead.id)}/vcard">${svgIcon.save}<span>حفظ</span></a>
   </div>`;
 }
@@ -216,6 +242,7 @@ function leadCardHtml(lead) {
       ${leadHeat(lead) ? `<span class="la-heat la-heat-${leadHeat(lead).key}" title="${escapeHtml(leadHeat(lead).label)}"><b>${leadHeat(lead).icon}</b> ${escapeHtml(leadHeat(lead).label)} · ${escapeHtml(leadAge(lead.createdAt))}</span>` : `<span class="la-age">منذ ${escapeHtml(leadAge(lead.createdAt))}</span>`}
       ${leadAdminView() ? `<span class="la-owner" style="--agent:${leadAgentColor(lead.agentId)}">${escapeHtml(leadAgentCode(leadAgent(lead.agentId)) === "?" ? "بدون مستشارة" : leadAgentName(lead.agentId))}</span>` : ""}
     </div>
+    ${lead.prefs ? `<div class="la-prefs">${leadPrefBadges(lead)}</div>` : ""}
     ${lead.status === "booked" && lead.appointmentAt ? `<div class="la-rdv${leadDayOf(lead.appointmentAt) < leadTodayKey() ? " is-past" : ""}">📅 <strong>${escapeHtml(leadWhen(lead.appointmentAt))}</strong>${lead.remindedAt ? '<em>✓ أُرسل التذكير</em>' : ""}</div>` : ""}
     ${lead.status === "callback" && lead.callbackAt ? `<div class="la-rdv is-callback">⏳ أعيدي الاتصال <strong>${escapeHtml(leadWhen(lead.callbackAt))}</strong></div>` : ""}
     ${Number(lead.callAttempts) ? `<small class="la-attempts">📞 ${number(lead.callAttempts)} محاولة اتصال</small>` : ""}
@@ -231,7 +258,8 @@ function leadRowHtml(lead) {
   const status = LEAD_STATUS[lead.status] || LEAD_STATUS.new;
   const when = lead.status === "booked" && lead.appointmentAt ? `📅 ${leadWhen(lead.appointmentAt)}`
     : lead.status === "callback" && lead.callbackAt ? `⏳ ${leadWhen(lead.callbackAt)}`
-    : heat ? `${heat.icon} منذ ${leadAge(lead.createdAt)}`
+    : leadScheduled(lead) ? `⏰ ${leadLocalWhen(leadDueMs(lead))}`
+    : heat ? `${heat.icon} منذ ${leadAge(leadDueMs(lead))}`
     : leadTouchTimes(lead).last ? `${leadTouchTimes(lead).whatsapp === leadTouchTimes(lead).last ? "💬" : "📞"} ${leadAge(leadTouchTimes(lead).last)}`
     : `منذ ${leadAge(lead.statusAt || lead.createdAt)}`;
   const phone = lead.phone ? `+${lead.phone}` : "";
@@ -241,10 +269,11 @@ function leadRowHtml(lead) {
       <span class="la-item-text">
         <strong>${lead.demo ? "🧪 " : ""}${escapeHtml(lead.name || leadPhoneLabel(lead.phone))}</strong>
         <span class="la-item-meta">${(lead.status === "booked" && lead.appointmentAt) || (lead.status === "callback" && lead.callbackAt) ? "" : `<i class="la-dot-pill la-${status.tone}">${status.icon} ${escapeHtml(status.label)}</i>`}<em>${escapeHtml(when)}</em>${leadWhatsapped(lead) ? '<i class="la-wa-done" title="أُرسلت رسالة واتساب">✓ واتساب</i>' : ""}${lead.acquisition?.via === "ctwa" ? '<i class="la-ad-src" title="الإعلان مؤكد من واتساب">📣 إعلان</i>' : ""}${leadAdminView() && lead.agentId ? `<i class="la-item-owner" style="--agent:${leadAgentColor(lead.agentId)}">${escapeHtml(leadAgentCode(leadAgent(lead.agentId)))}</i>` : ""}</span>
+        ${lead.prefs && ["new", "no_answer", "callback"].includes(lead.status) ? `<span class="la-prefs">${leadPrefBadges(lead)}</span>` : ""}
       </span>
     </button>
-    <a class="la-ibtn la-ibtn-wa${reminder ? " is-reminder" : ""}" href="${escapeHtml(leadWhatsAppUrl(lead, reminder ? "reminder" : "first"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="${reminder ? "reminder" : "whatsapp"}" aria-label="${reminder ? "التذكير" : "واتساب"}">${reminder ? svgIcon.bell : svgIcon.wa}</a>
-    <a class="la-ibtn la-ibtn-call" href="tel:${escapeHtml(phone)}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call" aria-label="اتصال">${svgIcon.call}</a>
+    <a class="la-ibtn la-ibtn-wa${reminder ? " is-reminder" : leadPrefers(lead, "whatsapp")}" href="${escapeHtml(leadWhatsAppUrl(lead, reminder ? "reminder" : "first"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="${reminder ? "reminder" : "whatsapp"}" aria-label="${reminder ? "التذكير" : "واتساب"}">${reminder ? svgIcon.bell : svgIcon.wa}</a>
+    <a class="la-ibtn la-ibtn-call${leadPrefers(lead, "call")}" href="tel:${escapeHtml(phone)}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call" aria-label="اتصال">${svgIcon.call}</a>
   </article>`;
 }
 
@@ -257,7 +286,9 @@ function leadsTodayHtml(leads) {
   const today = leadTodayKey();
   const byRdv = (a, b) => String(a.appointmentAt).localeCompare(String(b.appointmentAt));
   const rdvToday = leads.filter((lead) => lead.status === "booked" && leadDayOf(lead.appointmentAt) === today).sort(byRdv);
-  const fresh = leads.filter((lead) => lead.status === "new").sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  const fresh = leads.filter((lead) => lead.status === "new" && !leadScheduled(lead)).sort((a, b) => leadDueMs(a) - leadDueMs(b));
+  // Asked in the form to be contacted later: they move to "new" when their time comes.
+  const later = leads.filter(leadScheduled).sort((a, b) => leadDueMs(a) - leadDueMs(b));
   const callback = leads.filter(leadCallbackDue).sort((a, b) => String(a.callbackAt || a.statusAt).localeCompare(String(b.callbackAt || b.statusAt)));
   const tomorrow = leads.filter((lead) => lead.status === "booked" && leadDayOf(lead.appointmentAt) === leadTodayKey(1)).sort(byRdv);
   const missed = leads.filter((lead) => lead.status === "booked" && lead.appointmentAt && leadDayOf(lead.appointmentAt) < today).sort(byRdv);
@@ -271,6 +302,7 @@ function leadsTodayHtml(leads) {
     leadSection("rdv", "⏰", "مواعيد اليوم", "أرسلي التذكير، ثم غيّري الحالة إلى «حضر» أو «سجّل».", rdvToday, "لا توجد مواعيد اليوم."),
     leadSection("new", "🔥", "رسائل جديدة تنتظر الاتصال", "اتصلي بهم وهم متحمسون: من نتصل به خلال أول 15 دقيقة يجيب أكثر بكثير.", fresh, "أحسنتِ! تم الاتصال بكل الرسائل الجديدة 🎉"),
     leadSection("callback", "📞", "إعادة الاتصال", "لم يُجيبوا، أو طلبوا الاتصال بهم اليوم.", callback, "لا أحد ينتظر إعادة الاتصال."),
+    leadSection("later", "⏰", "طلبوا التواصل في وقت لاحق", "اختاروا هذا الوقت في الاستمارة: لا تزعجيهم قبله. يظهرون في «رسائل جديدة» عند حلوله.", later, ""),
     leadSection("tomorrow", "📅", "مواعيد الغد", "أرسلي رسالة التذكير اليوم.", tomorrow, ""),
     leadSection("missed", "❗", "مواعيد فائتة بدون نتيجة", "فات الموعد: هل حضر؟ هل سجّل؟ أم يحتاج موعداً جديداً؟", missed, ""),
     leadSection("thinking", "💭", "يفكّرون", "تواصلتِ معهم ولم يقرّروا بعد. أعيدي التواصل معهم.", thinking, ""),
@@ -301,7 +333,7 @@ function leadHeroHtml() {
   const mine = leadsList().filter((lead) => !me || lead.agentId === me.id);
   const myStats = me ? stats.find((row) => row.agentId === me.id) : null;
   const done = me ? Number(myStats?.actionsToday || 0) : stats.reduce((sum, row) => sum + Number(row.actionsToday || 0), 0);
-  const todo = mine.filter((lead) => lead.status === "new" || leadCallbackDue(lead) || (lead.status === "booked" && leadDayOf(lead.appointmentAt) === leadTodayKey())).length;
+  const todo = mine.filter((lead) => (lead.status === "new" && !leadScheduled(lead)) || leadCallbackDue(lead) || (lead.status === "booked" && leadDayOf(lead.appointmentAt) === leadTodayKey())).length;
   const goal = Math.max(10, done + todo);
   const progress = Math.min(1, done / goal);
   const message = progress >= 1 ? "أحسنتِ! أكملتِ هدف اليوم 🎉" : progress >= 0.7 ? "اقتربتِ من الهدف، استمري! 🔥" : progress >= 0.35 ? "عمل رائع، واصلي 👏" : done ? "بداية جيدة 💪" : "لنبدأ اليوم بقوة 💪";
@@ -337,7 +369,7 @@ function leadHeroHtml() {
 function leadNextUp() {
   if (leadAdminView()) return null;
   const mine = leadsList().filter((lead) => lead.agentId === leadViewerId());
-  const fresh = mine.filter((lead) => lead.status === "new").sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const fresh = mine.filter((lead) => lead.status === "new" && !leadScheduled(lead)).sort((a, b) => leadDueMs(b) - leadDueMs(a));
   const callback = mine.filter(leadCallbackDue).sort((a, b) => String(a.callbackAt || a.statusAt).localeCompare(String(b.callbackAt || b.statusAt)));
   const queue = [...fresh, ...callback];
   return queue.length ? { lead: queue[0], left: queue.length - 1, kind: fresh.length ? "new" : "callback" } : null;
@@ -352,10 +384,13 @@ function leadNextBarHtml() {
     <button type="button" class="la-next-who" data-lead-open="${escapeHtml(lead.id)}">
       <small>${next.kind === "new" ? "🔥 الرسالة التالية" : "⏳ أعيدي الاتصال"}${next.left ? ` · متبقٍّ ${number(next.left)}` : ""}</small>
       <strong>${escapeHtml(lead.name || leadPhoneLabel(lead.phone))}</strong>
-      <span>${heat ? `${heat.icon} ` : ""}منذ ${escapeHtml(leadAge(lead.createdAt))}</span>
+      <span>${heat ? `${heat.icon} ` : ""}منذ ${escapeHtml(leadAge(leadDueMs(lead)))}${lead.prefs?.method === "whatsapp" ? " · 💬 يفضّل واتساب أولاً" : ""}</span>
     </button>
-    <a class="la-next-wa" href="${escapeHtml(leadWhatsAppUrl(lead, "first"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="whatsapp" aria-label="واتساب">${svgIcon.wa}</a>
-    <a class="la-next-call" href="tel:${escapeHtml(phone)}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call">${svgIcon.call}<span>اتصلي</span></a>
+    ${lead.prefs?.method === "whatsapp"
+      ? `<a class="la-next-call is-quiet" href="tel:${escapeHtml(phone)}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call" aria-label="اتصال">${svgIcon.call}</a>
+    <a class="la-next-wa is-preferred" href="${escapeHtml(leadWhatsAppUrl(lead, "first"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="whatsapp">${svgIcon.wa}<span>راسلي</span></a>`
+      : `<a class="la-next-wa" href="${escapeHtml(leadWhatsAppUrl(lead, "first"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="whatsapp" aria-label="واتساب">${svgIcon.wa}</a>
+    <a class="la-next-call" href="tel:${escapeHtml(phone)}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call">${svgIcon.call}<span>اتصلي</span></a>`}
   </div>`;
 }
 
@@ -915,6 +950,11 @@ function renderLeadDetail() {
       : `<section class="la-block"><h3>الحالة ${leadStatusPill(lead)}</h3><div class="la-results is-compact">${CALL_RESULTS.map(([key, label]) => `<button type="button" class="la-result la-${LEAD_STATUS[key].tone}${lead.status === key ? " is-current" : ""}" data-detail-status="${key}"><span class="la-result-icon">${LEAD_STATUS[key].icon}</span><strong>${escapeHtml(label)}</strong></button>`).join("")}<button type="button" class="la-result la-visited${lead.status === "visited" ? " is-current" : ""}" data-detail-status="visited"><span class="la-result-icon">🚶</span><strong>حضر ولم يسجّل</strong></button><button type="button" class="la-result la-good${lead.status === "registered" ? " is-current" : ""}" data-detail-status="registered"><span class="la-result-icon">🎓</span><strong>سجّل</strong></button></div><small class="la-hint">الموعد و«حضر» و«سجّل» تُضاف تلقائياً إلى نتائج الإعلان${ad ? ` «${escapeHtml(ad.name)}»` : ""}.</small></section>`;
   dialog.innerHTML = `<div class="modal-content la-detail">
     <div class="la-detail-head"><span class="la-avatar big" style="--agent:${leadAgentColor(lead.agentId)}">${escapeHtml(leadInitials(lead.name))}</span><div><small>${escapeHtml(leadSource(lead).channel)} · وصل ${escapeHtml(leadWhen(dateInputValue(new Date(lead.createdAt)) + "T" + new Date(lead.createdAt).toTimeString().slice(0, 5)))}</small><h2>${escapeHtml(lead.name || "بدون اسم")}</h2><p dir="ltr" class="la-phone">${escapeHtml(leadPhoneLabel(lead.phone))}</p></div><button class="la-close" type="button" data-lead-close aria-label="إغلاق">×</button></div>
+    ${lead.prefs?.window || lead.prefs?.method ? `<section class="la-block la-prefs-block"><h3>🗓️ متى وكيف يفضّل التواصل</h3>
+      ${lead.prefs.window ? `<p>⏰ ${escapeHtml(lead.prefs.window.label)}</p>` : ""}
+      ${lead.prefs.method === "whatsapp" ? "<p>💬 يفضّل <strong>رسالة واتساب أولاً</strong>، قبل أي اتصال.</p>" : lead.prefs.method === "call" ? "<p>📞 موافق على <strong>الاتصال المباشر</strong>.</p>" : ""}
+      ${leadScheduled(lead) ? `<p class="la-prefs-due">لا تتواصلي معه قبل <strong>${escapeHtml(leadLocalWhen(leadDueMs(lead)))}</strong>.</p>` : ""}
+    </section>` : ""}
     ${leadActionsHtml(lead, { big: true })}
     ${reminderDue ? `<a class="la-reminder-big" href="${escapeHtml(leadWhatsAppUrl(lead, "reminder"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="reminder"><span>⚠️</span><div><strong>لم تُرسل رسالة التذكير!</strong><small>الموعد ${escapeHtml(leadWhen(lead.appointmentAt))}. اضغطي هنا لإرسالها عبر واتساب.</small></div></a>` : ""}
     ${lead.status === "booked" && lead.appointmentAt && step !== "rdv" ? `<div class="la-rdv-box"><div>📅 <strong>${escapeHtml(leadWhen(lead.appointmentAt))}</strong>${lead.remindedAt ? `<small>✓ أُرسل التذكير</small>` : ""}</div><button type="button" data-detail-step="rdv">تغيير الموعد</button></div>` : ""}

@@ -2575,13 +2575,21 @@ async function runLeadAlerts() {
       const awake = moroccoHour() >= 9 && moroccoHour() < 21;
       (state.crmLeads || []).forEach((lead) => {
         if (lead.demo || lead.status !== "new" || !lead.agentId) return;
-        const start = Date.parse(lead.assignedAt || lead.createdAt) || 0;
+        // A lead who chose a call time in the form rings from the start of that window, not before.
+        const due = Date.parse(lead.dueAt || "") || 0;
+        const start = Math.max(Date.parse(lead.assignedAt || lead.createdAt) || 0, due);
         if (start < since || nowMs - start > 6 * 3600 * 1000) return;
         const count = Number(lead.alerts?.count || 0);
         if (count >= ALERT_STEPS.length || nowMs < start + ALERT_STEPS[count] * 60000) return;
         if (count > 0 && !awake) return;
         lead.alerts = { count: count + 1, lastAt: now() };
-        jobs.push({ lead: { id: lead.id, name: lead.name, phone: lead.phone, agentId: lead.agentId, adName: lead.meta?.adName || "" }, level: count, minutes: Math.round((nowMs - start) / 60000) });
+        const window = lead.prefs?.window;
+        jobs.push({
+          lead: { id: lead.id, name: lead.name, phone: lead.phone, agentId: lead.agentId, adName: lead.meta?.adName || "" },
+          level: count,
+          minutes: Math.round((nowMs - start) / 60000),
+          prefs: { whatsapp: lead.prefs?.method === "whatsapp", window: window?.start ? `${window.start}–${window.end}` : "", scheduled: due > (Date.parse(lead.createdAt) || 0) + 60000 },
+        });
       });
       if (jobs.length) await storage.write(state);
       snapshot = state;
@@ -2590,15 +2598,23 @@ async function runLeadAlerts() {
     }
     if (!jobs.length || !snapshot) return;
     const gone = [];
-    for (const { lead, level, minutes } of jobs) {
+    for (const { lead, level, minutes, prefs } of jobs) {
       const who = lead.name || (lead.phone ? `+${lead.phone}` : "رسالة جديدة");
       const rawName = snapshot.agents.find((agent) => agent.id === lead.agentId)?.name || "";
       const agentName = rawName.charAt(0).toLocaleUpperCase() + rawName.slice(1);
       const base = { tag: `lead-${lead.id}`, url: `/#view=leads&lead=${lead.id}`, leadId: lead.id, phone: lead.phone };
       const agentTargets = snapshot.push.subscriptions.filter((item) => item.owner === lead.agentId);
+      // The lead's own choice from the form: WhatsApp first, and/or the time window it asked for.
+      const choice = prefs?.window ? ` · طلب ${prefs.window}` : "";
       const agentData = level === 0
-        ? { ...base, title: `🔥 رسالة جديدة: ${who}`, body: `اتصلي الآن وهي ساخنة${lead.adName ? ` · ${lead.adName}` : ""}`, level }
-        : { ...base, title: `⏰ لم تتصلي بعد بـ ${who}`, body: `مرّت ${minutes} دقيقة. كل دقيقة تقلّل فرصة الحجز، اتصلي الآن 📞`, level };
+        ? prefs?.whatsapp
+          ? { ...base, title: `💬 ${prefs.scheduled ? "حان وقت" : "رسالة جديدة:"} ${who}`, body: `يفضّل رسالة واتساب أولاً، قبل أي اتصال${choice}`, level }
+          : prefs?.scheduled
+            ? { ...base, title: `⏰ حان وقت الاتصال بـ ${who}`, body: `اختار هذا الوقت في الاستمارة${choice}. اتصلي الآن 📞`, level }
+            : { ...base, title: `🔥 رسالة جديدة: ${who}`, body: `اتصلي الآن وهي ساخنة${lead.adName ? ` · ${lead.adName}` : ""}${choice}`, level }
+        : prefs?.whatsapp
+          ? { ...base, title: `⏰ لم تراسلي بعد ${who}`, body: `مرّت ${minutes} دقيقة. يفضّل رسالة واتساب أولاً 💬`, level }
+          : { ...base, title: `⏰ لم تتصلي بعد بـ ${who}`, body: `مرّت ${minutes} دقيقة. كل دقيقة تقلّل فرصة الحجز، اتصلي الآن 📞`, level };
       const results = [await sendPushAll(snapshot, agentTargets, agentData)];
       const adminTargets = snapshot.push.subscriptions.filter((item) => item.owner === "admin");
       if (level === 0) results.push(await sendPushAll(snapshot, adminTargets, { ...base, title: `📥 رسالة جديدة لـ ${agentName}`, body: who, level, admin: true }));
