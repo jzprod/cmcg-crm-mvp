@@ -154,6 +154,65 @@ function leadPrefBadges(lead) {
   ].join("");
 }
 const leadPrefers = (lead, method) => (lead.prefs?.method === method ? " is-preferred" : "");
+// ---------- Time-window warnings (server: Leads.windowAlert) ----------
+// lead.windows = the time the lead chose, on its next days. "now": its time has come; "closing": 30
+// minutes left; "missed": it ended and nobody called or messaged (it comes back the next day at the
+// same time). Gone once the agent calls or messages the lead (from 15 minutes before its time) or
+// gives it another status.
+const LEAD_WINDOW_RANK = { closing: 0, now: 1, missed: 2 };
+function leadWindowState(lead, nowMs = Date.now()) {
+  if (!lead || !["new", "no_answer"].includes(lead.status) || !Array.isArray(lead.windows)) return null;
+  const windows = lead.windows.map(([start, end]) => [Date.parse(start), Date.parse(end)]).filter(([start, end]) => start < end);
+  if (!windows.length || (Date.parse(leadTouchTimes(lead).last || "") || 0) >= windows[0][0] - 15 * 60000) return null;
+  let missed = null;
+  for (let round = 0; round < windows.length; round += 1) {
+    const [start, end] = windows[round];
+    if (nowMs < start) return missed ? { ...missed, next: start } : { key: "later", round, start, end };
+    if (nowMs < end) return { key: nowMs >= end - 30 * 60000 ? "closing" : "now", round, start, end };
+    missed = { key: "missed", round, start, end };
+  }
+  return missed && nowMs - missed.end < 24 * 3600000 ? missed : null;
+}
+function leadWindowActive(lead) {
+  const win = leadWindowState(lead);
+  return win && win.key !== "later" ? win : null;
+}
+const leadClock = (ms) => `<bdi dir="ltr">${new Date(ms).toTimeString().slice(0, 5)}</bdi>`;
+const leadMinutesLeft = (win) => number(Math.max(1, Math.round((win.end - Date.now()) / 60000)));
+function leadWindowBadge(win) {
+  if (!win) return "";
+  return win.key === "now" ? '<i class="la-win-badge is-now">⏰ وقته الآن</i>'
+    : win.key === "closing" ? `<i class="la-win-badge is-closing">⏳ ينتهي ${leadClock(win.end)}</i>`
+    : '<i class="la-win-badge is-missed">⚠️ فات وقته</i>';
+}
+// The warnings at the top of the screen: the most urgent first (ending, then come, then missed).
+function leadWindowAlertsHtml(leads) {
+  const items = leads.map((lead) => ({ lead, win: leadWindowActive(lead) })).filter(({ win }) => win)
+    .sort((a, b) => LEAD_WINDOW_RANK[a.win.key] - LEAD_WINDOW_RANK[b.win.key] || a.win.end - b.win.end);
+  if (!items.length) return "";
+  const shown = items.slice(0, 4);
+  return `<div class="la-win-alerts">${shown.map(({ lead, win }) => leadWindowAlertHtml(lead, win)).join("")}${items.length > shown.length ? `<small class="la-win-more">و${number(items.length - shown.length)} آخرون، انظري القائمة 👇</small>` : ""}</div>`;
+}
+function leadWindowAlertHtml(lead, win) {
+  const who = escapeHtml(lead.name || leadPhoneLabel(lead.phone));
+  const owner = leadAdminView() && lead.agentId ? ` · ${escapeHtml(leadAgentName(lead.agentId))}` : "";
+  const wa = lead.prefs?.method === "whatsapp";
+  const how = wa ? " · 💬 يفضّل رسالة واتساب أولاً" : lead.prefs?.method === "call" ? " · 📞 موافق على الاتصال" : "";
+  const [icon, title, hint] = win.key === "now"
+    ? ["⏰", `${win.round ? "من جديد: " : ""}حان وقت التواصل مع ${who}${owner}`, `اختار ${leadWindowHtml(lead)} · تواصلي معه قبل ${leadClock(win.end)}${how}`]
+    : win.key === "closing"
+      ? ["⏳", `وقت ${who} ينتهي على ${leadClock(win.end)}${owner}`, `بقيت ${leadMinutesLeft(win)} دقيقة. ${wa ? "راسليه" : "اتصلي به"} الآن قبل أن يفوت الوقت الذي اختاره${how}`]
+      : ["⚠️", `فات الوقت الذي اختاره ${who}${owner}`, `كان ${leadWindowHtml(lead)} ولم يتواصل معه أحد. ${win.next ? `أرسلي اعتذاراً قصيراً على واتساب، أو تواصلي في وقته التالي: ${escapeHtml(leadLocalWhen(win.next))}` : "أرسلي اعتذاراً قصيراً على واتساب واقترحي وقتاً آخر."}`];
+  return `<button type="button" class="la-win-alert is-${win.key}" data-lead-open="${escapeHtml(lead.id)}"><span>${icon}</span><div><strong>${title}</strong><small>${hint}</small></div></button>`;
+}
+function leadWindowDetailHtml(lead) {
+  const win = leadWindowActive(lead);
+  if (!win) return "";
+  const text = win.key === "now" ? `⏰ وقته الآن: تواصلي معه قبل <strong>${leadClock(win.end)}</strong>.`
+    : win.key === "closing" ? `⏳ بقيت <strong>${leadMinutesLeft(win)} دقيقة</strong> على نهاية وقته (${leadClock(win.end)}).`
+    : `⚠️ فات وقته ولم يتواصل معه أحد.${win.next ? ` وقته التالي: <strong>${escapeHtml(leadLocalWhen(win.next))}</strong>.` : ""} يمكنك إرسال اعتذار قصير على واتساب الآن.`;
+  return `<p class="la-prefs-win is-${win.key}">${text}</p>`;
+}
 function leadUrgency(lead) {
   if (lead.status !== "new" || leadScheduled(lead)) return "";
   const minutes = (Date.now() - leadDueMs(lead)) / 60000;
@@ -229,7 +288,8 @@ function leadCardHtml(lead) {
   const source = leadSource(lead);
   const urgency = leadUrgency(lead);
   const needsReminder = leadNeedsReminder(lead);
-  return `<article class="la-card${urgency ? ` is-${urgency}` : ""}${leadHeat(lead) ? ` heat-${leadHeat(lead).key}` : ""}${needsReminder ? " needs-reminder" : ""}" data-lead-open="${escapeHtml(lead.id)}" tabindex="0">
+  const win = leadWindowActive(lead);
+  return `<article class="la-card${urgency ? ` is-${urgency}` : ""}${leadHeat(lead) ? ` heat-${leadHeat(lead).key}` : ""}${win ? ` win-${win.key}` : ""}${needsReminder ? " needs-reminder" : ""}" data-lead-open="${escapeHtml(lead.id)}" tabindex="0">
     ${needsReminder ? `<div class="la-remind-flag">⚠️ يجب إرسال رسالة التذكير</div>` : ""}
     <header class="la-card-head">
       <span class="la-avatar" style="--agent:${leadAgentColor(lead.agentId)}">${escapeHtml(leadInitials(lead.name))}</span>
@@ -242,7 +302,7 @@ function leadCardHtml(lead) {
       ${leadHeat(lead) ? `<span class="la-heat la-heat-${leadHeat(lead).key}" title="${escapeHtml(leadHeat(lead).label)}"><b>${leadHeat(lead).icon}</b> ${escapeHtml(leadHeat(lead).label)} · ${escapeHtml(leadAge(lead.createdAt))}</span>` : `<span class="la-age">منذ ${escapeHtml(leadAge(lead.createdAt))}</span>`}
       ${leadAdminView() ? `<span class="la-owner" style="--agent:${leadAgentColor(lead.agentId)}">${escapeHtml(leadAgentCode(leadAgent(lead.agentId)) === "?" ? "بدون مستشارة" : leadAgentName(lead.agentId))}</span>` : ""}
     </div>
-    ${lead.prefs ? `<div class="la-prefs">${leadPrefBadges(lead)}</div>` : ""}
+    ${lead.prefs ? `<div class="la-prefs">${leadWindowBadge(win)}${leadPrefBadges(lead)}</div>` : ""}
     ${lead.status === "booked" && lead.appointmentAt ? `<div class="la-rdv${leadDayOf(lead.appointmentAt) < leadTodayKey() ? " is-past" : ""}">📅 <strong>${escapeHtml(leadWhen(lead.appointmentAt))}</strong>${lead.remindedAt ? '<em>✓ أُرسل التذكير</em>' : ""}</div>` : ""}
     ${lead.status === "callback" && lead.callbackAt ? `<div class="la-rdv is-callback">⏳ أعيدي الاتصال <strong>${escapeHtml(leadWhen(lead.callbackAt))}</strong></div>` : ""}
     ${Number(lead.callAttempts) ? `<small class="la-attempts">📞 ${number(lead.callAttempts)} محاولة اتصال</small>` : ""}
@@ -263,12 +323,13 @@ function leadRowHtml(lead) {
     : leadTouchTimes(lead).last ? `${leadTouchTimes(lead).whatsapp === leadTouchTimes(lead).last ? "💬" : "📞"} ${leadAge(leadTouchTimes(lead).last)}`
     : `منذ ${leadAge(lead.statusAt || lead.createdAt)}`;
   const phone = lead.phone ? `+${lead.phone}` : "";
-  return `<article class="la-item${heat ? ` heat-${heat.key}` : ""}${needsReminder ? " needs-reminder" : ""}">
+  const win = leadWindowActive(lead);
+  return `<article class="la-item${heat ? ` heat-${heat.key}` : ""}${win ? ` win-${win.key}` : ""}${needsReminder ? " needs-reminder" : ""}">
     <button type="button" class="la-item-main" data-lead-open="${escapeHtml(lead.id)}">
       <span class="la-item-avatar" style="--agent:${leadAgentColor(lead.agentId)}">${escapeHtml(leadInitials(lead.name))}</span>
       <span class="la-item-text">
         <strong>${lead.demo ? "🧪 " : ""}${escapeHtml(lead.name || leadPhoneLabel(lead.phone))}</strong>
-        <span class="la-item-meta">${(lead.status === "booked" && lead.appointmentAt) || (lead.status === "callback" && lead.callbackAt) ? "" : `<i class="la-dot-pill la-${status.tone}">${status.icon} ${escapeHtml(status.label)}</i>`}<em>${escapeHtml(when)}</em>${leadWhatsapped(lead) ? '<i class="la-wa-done" title="أُرسلت رسالة واتساب">✓ واتساب</i>' : ""}${lead.acquisition?.via === "ctwa" ? '<i class="la-ad-src" title="الإعلان مؤكد من واتساب">📣 إعلان</i>' : ""}${leadAdminView() && lead.agentId ? `<i class="la-item-owner" style="--agent:${leadAgentColor(lead.agentId)}">${escapeHtml(leadAgentCode(leadAgent(lead.agentId)))}</i>` : ""}</span>
+        <span class="la-item-meta">${(lead.status === "booked" && lead.appointmentAt) || (lead.status === "callback" && lead.callbackAt) ? "" : `<i class="la-dot-pill la-${status.tone}">${status.icon} ${escapeHtml(status.label)}</i>`}${leadWindowBadge(win)}<em>${escapeHtml(when)}</em>${leadWhatsapped(lead) ? '<i class="la-wa-done" title="أُرسلت رسالة واتساب">✓ واتساب</i>' : ""}${lead.acquisition?.via === "ctwa" ? '<i class="la-ad-src" title="الإعلان مؤكد من واتساب">📣 إعلان</i>' : ""}${leadAdminView() && lead.agentId ? `<i class="la-item-owner" style="--agent:${leadAgentColor(lead.agentId)}">${escapeHtml(leadAgentCode(leadAgent(lead.agentId)))}</i>` : ""}</span>
         ${lead.prefs && ["new", "no_answer", "callback"].includes(lead.status) ? `<span class="la-prefs">${leadPrefBadges(lead)}</span>` : ""}
       </span>
     </button>
@@ -361,6 +422,7 @@ function leadHeroHtml() {
     ${leadReadOnly() ? "" : pushBannerHtml()}
     ${ranking.length > 1 ? `<div class="la-rank"><span class="la-rank-title">🏆 اليوم</span>${ranking.map((row, index) => `<span class="la-rank-row${me && row.agentId === me.id ? " is-me" : ""}"><b>${row.rdvsToday || row.actionsToday ? medals[index] || "•" : "•"}</b><i style="--agent:${leadAgentColor(row.agentId)}">${escapeHtml(rankCode(row))}</i>${escapeHtml(rankName(row))}<em>${number(row.rdvsToday)}📅 · ${number(row.actionsToday)}📞</em></span>`).join("")}</div>` : ""}
     ${hot && leadAdminView() ? `<button type="button" class="la-hot-nudge" data-lead-jump="new"><span class="la-flame">🔥</span> لديك ${number(hot)} ${hot === 1 ? "رسالة ساخنة" : "رسائل ساخنة"}، اتصلي بهم الآن قبل أن يبردوا</button>` : ""}
+    ${leadWindowAlertsHtml(mine)}
     ${reminders ? `<button type="button" class="la-reminder-alert" data-lead-jump="rdv"><span>⚠️</span><div><strong>${number(reminders)} ${reminders === 1 ? "موعد" : "مواعيد"} بدون رسالة تذكير</strong><small>أرسليها الآن ليحضروا 👇</small></div></button>` : ""}
   </section>`;
 }
@@ -371,18 +433,21 @@ function leadNextUp() {
   const mine = leadsList().filter((lead) => lead.agentId === leadViewerId());
   const fresh = mine.filter((lead) => lead.status === "new" && !leadScheduled(lead)).sort((a, b) => leadDueMs(b) - leadDueMs(a));
   const callback = mine.filter(leadCallbackDue).sort((a, b) => String(a.callbackAt || a.statusAt).localeCompare(String(b.callbackAt || b.statusAt)));
-  const queue = [...fresh, ...callback];
-  return queue.length ? { lead: queue[0], left: queue.length - 1, kind: fresh.length ? "new" : "callback" } : null;
+  // A lead whose chosen time is ending, then one whose time has come, before everyone else.
+  const rank = (lead) => { const win = leadWindowActive(lead); return win && win.key !== "missed" ? LEAD_WINDOW_RANK[win.key] : 9; };
+  const queue = [...fresh, ...callback].sort((a, b) => rank(a) - rank(b));
+  return queue.length ? { lead: queue[0], left: queue.length - 1, kind: queue[0].status === "new" ? "new" : "callback" } : null;
 }
 function leadNextBarHtml() {
   const next = leadNextUp();
   if (!next) return "";
   const { lead } = next;
   const heat = leadHeat(lead);
+  const win = leadWindowActive(lead);
   const phone = lead.phone ? `+${lead.phone}` : "";
-  return `<div class="la-next${heat ? ` heat-${heat.key}` : ""}">
+  return `<div class="la-next${heat ? ` heat-${heat.key}` : ""}${win ? ` win-${win.key}` : ""}">
     <button type="button" class="la-next-who" data-lead-open="${escapeHtml(lead.id)}">
-      <small>${next.kind === "new" ? "🔥 الرسالة التالية" : "⏳ أعيدي الاتصال"}${next.left ? ` · متبقٍّ ${number(next.left)}` : ""}</small>
+      <small>${win?.key === "closing" ? `⏳ وقته ينتهي ${leadClock(win.end)}` : win?.key === "now" ? `⏰ حان وقته، حتى ${leadClock(win.end)}` : next.kind === "new" ? "🔥 الرسالة التالية" : "⏳ أعيدي الاتصال"}${next.left ? ` · متبقٍّ ${number(next.left)}` : ""}</small>
       <strong>${escapeHtml(lead.name || leadPhoneLabel(lead.phone))}</strong>
       <span>${heat ? `${heat.icon} ` : ""}منذ ${escapeHtml(leadAge(leadDueMs(lead)))}${lead.prefs?.method === "whatsapp" ? " · 💬 يفضّل واتساب أولاً" : ""}</span>
     </button>
@@ -541,15 +606,30 @@ function stopLeadAlarm() {
   alarmTimer = null;
   document.getElementById("leadAlarm")?.remove();
 }
-function startLeadAlarm(lead) {
+// kind: "new" (a new lead), or the lead's chosen time: "now" (it has come), "closing" (30 minutes
+// left), "missed" (it ended without contact). A lead who asked for WhatsApp first gets a WhatsApp button.
+function startLeadAlarm(lead, kind = "new") {
   if (!lead || leadReadOnly()) return;
   stopLeadAlarm();
+  const win = lead.status ? leadWindowActive(lead) : null;
+  const wa = lead.prefs?.method === "whatsapp" || kind === "missed";
+  const hours = lead.prefs?.window ? leadWindowHtml(lead) : "";
+  const label = kind === "now" ? `⏰ ${win?.round ? "من جديد: " : ""}حان الوقت الذي اختاره`
+    : kind === "closing" && win ? `⏳ وقته ينتهي على ${leadClock(win.end)}`
+    : kind === "missed" ? "⚠️ فات الوقت الذي اختاره"
+    : "رسالة جديدة · ساخنة 🔥";
+  const hint = kind === "missed" ? `كان ${hours} ولم يتواصل معه أحد. أرسلي اعتذاراً قصيراً واقترحي وقتاً آخر${win?.next ? `، أو تواصلي في وقته التالي: ${escapeHtml(leadLocalWhen(win.next))}` : ""}.`
+    : win && hours ? `اختار ${hours} · تواصلي معه قبل ${leadClock(win.end)}${lead.prefs?.method === "whatsapp" ? " · 💬 يفضّل واتساب أولاً" : ""}`
+    : lead.prefs?.method === "whatsapp" ? "💬 يفضّل رسالة واتساب أولاً، قبل أي اتصال" : "";
+  const action = wa
+    ? `<a class="la-alarm-call is-wa" href="${escapeHtml(leadWhatsAppUrl(lead, "first"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="whatsapp" data-alarm-stop>💬 راسليه الآن</a>`
+    : `<a class="la-alarm-call" href="tel:+${escapeHtml(lead.phone || "")}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call" data-alarm-stop>📞 اتصلي الآن</a>`;
   const box = document.createElement("div");
   box.id = "leadAlarm";
-  box.className = "la-alarm";
+  box.className = `la-alarm is-${kind}`;
   box.setAttribute("dir", "rtl");
-  box.innerHTML = `<div class="la-alarm-card"><div class="la-alarm-bell">🔔</div><small>رسالة جديدة · ساخنة 🔥</small><h2>${escapeHtml(lead.name || leadPhoneLabel(lead.phone))}</h2><p dir="ltr">${escapeHtml(leadPhoneLabel(lead.phone))}</p>
-    <a class="la-alarm-call" href="tel:+${escapeHtml(lead.phone || "")}" data-lead-contact="${escapeHtml(lead.id)}" data-kind="call" data-alarm-stop>📞 اتصلي الآن</a>
+  box.innerHTML = `<div class="la-alarm-card"><div class="la-alarm-bell">${kind === "missed" ? "⚠️" : kind === "new" ? "🔔" : "⏰"}</div><small>${label}</small><h2>${escapeHtml(lead.name || leadPhoneLabel(lead.phone))}</h2><p dir="ltr">${escapeHtml(leadPhoneLabel(lead.phone))}</p>${hint ? `<em class="la-alarm-hint">${hint}</em>` : ""}
+    ${action}
     <button type="button" class="la-alarm-later" data-alarm-stop>لاحقاً</button></div>`;
   document.body.appendChild(box);
   box.addEventListener("click", (event) => {
@@ -557,14 +637,46 @@ function startLeadAlarm(lead) {
     const contact = event.target.closest("[data-lead-contact]");
     if (contact) {
       const id = contact.dataset.leadContact;
-      api(`/api/crm-leads/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ tap: "call" }) }).catch(() => {});
-      setPendingCall({ leadId: id, kind: "call", at: Date.now() });
+      const channel = contact.dataset.kind === "whatsapp" ? "whatsapp" : "call";
+      api(`/api/crm-leads/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ tap: channel }) }).catch(() => {});
+      setPendingCall({ leadId: id, kind: channel, at: Date.now() });
     }
     stopLeadAlarm();
   });
   ringOnce();
   alarmTimer = setInterval(() => { if (!document.hidden) ringOnce(); }, 4000);
   setTimeout(stopLeadAlarm, 3 * 60 * 1000);
+}
+// Time-window alarms already rung in this browser ({ leadId: "day:moment" }), so each rings once.
+const WINDOW_SEEN = "cmcg-window-seen";
+const windowMark = (win) => `${win.round}:${win.key}`;
+function windowSeen() {
+  try { return JSON.parse(localStorage.getItem(WINDOW_SEEN) || "{}") || {}; } catch { return {}; }
+}
+function markWindowSeen(marks) {
+  try {
+    const ids = new Set(leadsList().map((lead) => lead.id));
+    const seen = Object.fromEntries(Object.entries({ ...windowSeen(), ...marks }).filter(([id]) => ids.has(id)));
+    localStorage.setItem(WINDOW_SEEN, JSON.stringify(seen));
+  } catch {}
+}
+// Every 15 seconds on the agent's screen: ring when one of her leads reaches the time it chose, its
+// last 30 minutes, or misses it, and refresh the warnings at the top.
+function checkLeadWindows() {
+  if (!state || leadAdminView() || leadReadOnly() || document.hidden) return;
+  if (!document.getElementById("leads")?.classList.contains("active")) return;
+  if (document.getElementById("leadAlarm") || document.getElementById("leadDialog")?.open || document.getElementById("leadSheet")?.open) return;
+  const seen = windowSeen();
+  const due = leadsList()
+    .filter((lead) => lead.agentId === leadViewerId())
+    .map((lead) => ({ lead, win: leadWindowActive(lead) }))
+    .filter(({ lead, win }) => win && seen[lead.id] !== windowMark(win))
+    .sort((a, b) => LEAD_WINDOW_RANK[a.win.key] - LEAD_WINDOW_RANK[b.win.key] || a.win.end - b.win.end);
+  if (!due.length) return;
+  markWindowSeen(Object.fromEntries(due.map(({ lead, win }) => [lead.id, windowMark(win)])));
+  if (!document.activeElement?.matches?.("input, textarea, select")) renderLeads();
+  startLeadAlarm(due[0].lead, due[0].win.key);
+  if (due.length > 1) toast(`⏰ ${number(due.length)} رسائل حان وقتها أو فات: انظري التنبيهات في الأعلى`);
 }
 function handleDeepLink() {
   const params = new URLSearchParams(window.location.hash.slice(1).split("&").slice(1).join("&"));
@@ -590,9 +702,15 @@ async function refreshLeadsQuietly() {
     window.pushInfo = data.push || window.pushInfo;
     const fresh = leadsList().filter((lead) => !known.has(lead.id) && (leadAdminView() || lead.agentId === leadViewerId()));
     renderLeads();
-    if (fresh.length && !leadAdminView()) startLeadAlarm(fresh[0]);
+    // A new lead who asked to be contacted later does not ring now: it rings when its time comes.
+    const ring = fresh.find((lead) => !leadScheduled(lead));
+    if (ring && !leadAdminView()) {
+      const win = leadWindowActive(ring);
+      if (win) markWindowSeen({ [ring.id]: windowMark(win) });
+      startLeadAlarm(ring);
+    }
     if (fresh.length) {
-      toast(`🔔 ${fresh.length === 1 ? "رسالة جديدة" : `${fresh.length} رسائل جديدة`}: ${fresh[0].name || leadPhoneLabel(fresh[0].phone)}`);
+      toast(`🔔 ${fresh.length === 1 ? "رسالة جديدة" : `${fresh.length} رسائل جديدة`}: ${fresh[0].name || leadPhoneLabel(fresh[0].phone)}${leadScheduled(fresh[0]) ? ` · ⏰ ابتداءً من ${leadLocalWhen(leadDueMs(fresh[0]))}` : ""}`);
       try { navigator.vibrate?.([120, 60, 120]); } catch {}
     }
   } catch {}
@@ -954,6 +1072,7 @@ function renderLeadDetail() {
       ${lead.prefs.window ? `<p>⏰ ${escapeHtml(lead.prefs.window.label)}</p>` : ""}
       ${lead.prefs.method === "whatsapp" ? "<p>💬 يفضّل <strong>رسالة واتساب أولاً</strong>، قبل أي اتصال.</p>" : lead.prefs.method === "call" ? "<p>📞 موافق على <strong>الاتصال المباشر</strong>.</p>" : ""}
       ${leadScheduled(lead) ? `<p class="la-prefs-due">لا تتواصلي معه قبل <strong>${escapeHtml(leadLocalWhen(leadDueMs(lead)))}</strong>.</p>` : ""}
+      ${leadWindowDetailHtml(lead)}
     </section>` : ""}
     ${leadActionsHtml(lead, { big: true })}
     ${reminderDue ? `<a class="la-reminder-big" href="${escapeHtml(leadWhatsAppUrl(lead, "reminder"))}" target="_blank" rel="noopener" data-lead-contact="${escapeHtml(lead.id)}" data-kind="reminder"><span>⚠️</span><div><strong>لم تُرسل رسالة التذكير!</strong><small>الموعد ${escapeHtml(leadWhen(lead.appointmentAt))}. اضغطي هنا لإرسالها عبر واتساب.</small></div></a>` : ""}
@@ -1830,17 +1949,28 @@ function resumePendingCall() {
   });
   ensureLeadDialog();
   ensureSheet();
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") setTimeout(resumePendingCall, 300); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { setTimeout(resumePendingCall, 300); setTimeout(checkLeadWindows, 1500); } });
   window.addEventListener("focus", () => setTimeout(resumePendingCall, 300));
   // Keep ages, today's lists and the goal ring fresh while the page stays open.
   setInterval(refreshLeadsQuietly, 30000);
-  const waitForState = setInterval(() => { if (state) { clearInterval(waitForState); resumePendingCall(); refreshPushState(); handleDeepLink(); } }, 500);
+  // Ring when a lead's chosen time comes, is ending, or was missed.
+  setInterval(checkLeadWindows, 15000);
+  const waitForState = setInterval(() => { if (state) { clearInterval(waitForState); resumePendingCall(); refreshPushState(); handleDeepLink(); setTimeout(checkLeadWindows, 1500); } }, 500);
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", (event) => {
       const message = event.data || {};
-      if (message.type === "cmcg-push" && !document.hidden && message.data?.leadId && message.data.level === 0 && !message.data.admin) {
+      // A lead's time came, is ending or was missed: refresh, then ring (once) from the screen's own check.
+      if (message.type === "cmcg-push" && !document.hidden && message.data?.leadId && message.data.window && !message.data.admin) {
+        Promise.resolve(refreshLeadsQuietly()).finally(() => setTimeout(checkLeadWindows, 300));
+      } else if (message.type === "cmcg-push" && !document.hidden && message.data?.leadId && message.data.level === 0 && !message.data.admin) {
         const lead = leadById(message.data.leadId);
-        startLeadAlarm(lead || { id: message.data.leadId, name: (message.data.title || "").replace(/^.*?:\s*/, ""), phone: message.data.phone });
+        const win = lead && leadWindowActive(lead);
+        if (win) {
+          // The first alert of a lead whose chosen time has just come.
+          if (windowSeen()[lead.id] !== windowMark(win)) { markWindowSeen({ [lead.id]: windowMark(win) }); startLeadAlarm(lead, win.key === "missed" ? "new" : win.key); }
+        } else {
+          startLeadAlarm(lead || { id: message.data.leadId, name: (message.data.title || "").replace(/^.*?:\s*/, ""), phone: message.data.phone, prefs: message.data.whatsapp ? { method: "whatsapp" } : undefined });
+        }
         refreshLeadsQuietly();
       }
       if (message.type === "cmcg-open" && message.url) { window.location.hash = message.url.split("#")[1] || "view=leads"; handleDeepLink(); }

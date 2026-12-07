@@ -5,6 +5,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const net = require("node:net");
+const http = require("node:http");
+const crypto = require("node:crypto");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
@@ -615,4 +617,188 @@ test("when to contact: the start of the next window the lead chose, in Morocco t
   assert.equal(local(Leads.callDueAt(at("Mon", 11), saturday)), "Sat 10:00");
   assert.equal(Leads.callDueAt(at("Mon", 11), Leads.parseCallWindow("أي وقت")), at("Mon", 11));
   assert.equal(Leads.callDueAt(at("Mon", 11), null), at("Mon", 11)); // no choice in the form
+});
+
+// A Morocco wall-clock time in the week of Monday 7 Dec 2026, and back to "Mon 17:00".
+function moroccoAt(weekday, hour, minute = 0) {
+  for (let ms = Date.parse("2026-12-06T00:00:00Z"); ms < Date.parse("2026-12-15T00:00:00Z"); ms += 5 * 60000) {
+    const p = Leads.moroccoParts(ms);
+    if (p.weekday === weekday && p.hour === hour && p.minute === minute) return ms;
+  }
+  throw new Error("no such time");
+}
+const moroccoLabel = (ms) => { const p = Leads.moroccoParts(ms); return `${p.weekday} ${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`; };
+const isoAt = (ms) => new Date(ms).toISOString();
+
+test("time-window warnings: the lead's time comes, is ending, was missed; a call or message stops them", () => {
+  const evening = Leads.parseCallWindow("المغرب (17:00 – 20:00)");
+  const span = ([start, end]) => `${moroccoLabel(start)}-${moroccoLabel(end)}`;
+  // The chosen time on its next 3 days (weekdays), the first starting at the form time when sent inside it.
+  assert.deepEqual(Leads.contactWindows(moroccoAt("Mon", 11), evening).map(span), ["Mon 17:00-Mon 20:00", "Tue 17:00-Tue 20:00", "Wed 17:00-Wed 20:00"]);
+  assert.deepEqual(Leads.contactWindows(moroccoAt("Mon", 18), evening).map(span), ["Mon 18:00-Mon 20:00", "Tue 17:00-Tue 20:00", "Wed 17:00-Wed 20:00"]);
+  assert.deepEqual(Leads.contactWindows(moroccoAt("Fri", 21), evening).map(span), ["Mon 17:00-Mon 20:00", "Tue 17:00-Tue 20:00", "Wed 17:00-Wed 20:00"]);
+  assert.deepEqual(Leads.contactWindows(moroccoAt("Mon", 11), Leads.parseCallWindow("السبت (10:00 – 12:00)")).map(span), ["Sat 10:00-Sat 12:00"]);
+  assert.deepEqual(Leads.contactWindows(moroccoAt("Mon", 11), Leads.parseCallWindow("أي وقت")), []);
+
+  // A sheet row keeps its windows next to its due time.
+  const state = baseState();
+  Leads.ingestLeadRows(state, [sheetRow({ id: "l:win1", created_time: isoAt(moroccoAt("Mon", 11)), phone_number: "p:+212688000002", "⏰_إمتى_يناسبك_نتاصلو_بيك؟": "🌙_المغرب_(17:00_–_20:00)" })], { distribution: Leads.normalizeDistribution({ mode: "balanced" }) });
+  const lead = state.crmLeads[0];
+  assert.equal(lead.dueAt, lead.windows[0][0]);
+  assert.deepEqual(lead.windows.map(([start, end]) => span([Date.parse(start), Date.parse(end)])), ["Mon 17:00-Mon 20:00", "Tue 17:00-Tue 20:00", "Wed 17:00-Wed 20:00"]);
+
+  const at = (weekday, hour, minute) => Leads.windowAlert(lead, moroccoAt(weekday, hour, minute));
+  assert.equal(at("Mon", 12).key, "later");
+  assert.deepEqual([at("Mon", 17).key, at("Mon", 17).round], ["now", 0]); // the time has just come
+  assert.equal(at("Mon", 19, 25).key, "now");
+  assert.equal(at("Mon", 19, 30).key, "closing"); // 30 minutes left
+  const missed = at("Mon", 20);
+  assert.deepEqual([missed.key, missed.round, moroccoLabel(missed.next)], ["missed", 0, "Tue 17:00"]);
+  assert.deepEqual([at("Tue", 17).key, at("Tue", 17).round], ["now", 1]); // back the next day at its time
+  assert.deepEqual([at("Wed", 21).key, at("Wed", 21).next], ["missed", undefined]); // the last day: missed…
+  assert.equal(at("Thu", 21), null); // …for 24 hours, then the usual "cold lead"
+
+  // A call or WhatsApp message from 15 minutes before its time stops the warnings, an earlier one does not.
+  assert.equal(Leads.windowAlert({ ...lead, lastWhatsappAt: isoAt(moroccoAt("Mon", 16, 50)) }, moroccoAt("Mon", 20)), null);
+  assert.equal(Leads.windowAlert({ ...lead, lastTapAt: isoAt(moroccoAt("Mon", 21)) }, moroccoAt("Tue", 17)), null);
+  assert.equal(Leads.windowAlert({ ...lead, status: "no_answer", lastCallAt: isoAt(moroccoAt("Mon", 12)) }, moroccoAt("Mon", 17)).key, "now");
+  // Any other status (RDV, callback, not interested…) stops them too.
+  assert.equal(Leads.windowAlert({ ...lead, status: "callback" }, moroccoAt("Mon", 20)), null);
+  assert.equal(Leads.windowAlert({ ...lead, status: "booked" }, moroccoAt("Mon", 17)), null);
+
+  // Leads saved before this change: their windows come from the form choice, and are saved once.
+  const old = { id: "old", status: "new", createdAt: isoAt(moroccoAt("Mon", 11)), dueAt: isoAt(moroccoAt("Mon", 17)), prefs: { window: evening } };
+  assert.equal(Leads.windowAlert(old, moroccoAt("Mon", 19, 45)).key, "closing");
+  const saved = { crmLeads: [old, { id: "any", status: "new", createdAt: old.createdAt, prefs: { window: Leads.parseCallWindow("أي وقت") } }, { id: "none", status: "new", createdAt: old.createdAt }] };
+  assert.equal(Leads.fillContactWindows(saved), 1);
+  assert.equal(Leads.fillContactWindows(saved), 0);
+  assert.equal(old.windows.length, 3);
+  assert.equal(old.dueAt, isoAt(moroccoAt("Mon", 17)));
+
+  // Alert texts in Morocco time.
+  assert.equal(Leads.moroccoWhen(moroccoAt("Mon", 17), moroccoAt("Mon", 9)), "اليوم 17:00");
+  assert.equal(Leads.moroccoWhen(moroccoAt("Tue", 17), moroccoAt("Mon", 20)), "غداً 17:00");
+  assert.equal(Leads.moroccoWhen(moroccoAt("Wed", 17), moroccoAt("Mon", 20)), "الأربعاء 17:00");
+  assert.equal(Leads.moroccoClock(moroccoAt("Mon", 9, 5)), "09:05");
+});
+
+// RFC 8291 decryption, as the phone does it.
+function decryptPush(body, browserKeys, authSecret) {
+  const salt = body.subarray(0, 16);
+  const keyLength = body.readUInt8(20);
+  const serverPublic = body.subarray(21, 21 + keyLength);
+  const secret = browserKeys.computeSecret(serverPublic);
+  const info = Buffer.concat([Buffer.from("WebPush: info\0"), browserKeys.getPublicKey(), serverPublic]);
+  const ikm = Buffer.from(crypto.hkdfSync("sha256", secret, authSecret, info, 32));
+  const cek = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16));
+  const nonce = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0"), 12));
+  const data = body.subarray(21 + keyLength);
+  const decipher = crypto.createDecipheriv("aes-128-gcm", cek, nonce);
+  decipher.setAuthTag(data.subarray(-16));
+  const plain = Buffer.concat([decipher.update(data.subarray(0, -16)), decipher.final()]);
+  return JSON.parse(plain.subarray(0, -1).toString());
+}
+
+test("the server rings the agent when a lead's time comes, is ending or was missed, once each", async (t) => {
+  const Push = require("../push.js");
+  // A fake push service: it decrypts what the CRM sends to each phone.
+  const devices = {};
+  const received = [];
+  const pushService = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const owner = req.url.slice(1);
+      received.push({ owner, ...decryptPush(Buffer.concat(chunks), devices[owner].ecdh, devices[owner].auth) });
+      res.writeHead(201);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => pushService.listen(0, "127.0.0.1", resolve));
+  t.after(() => pushService.close());
+  const subscriptions = ["souad", "admin"].map((owner) => {
+    const ecdh = crypto.createECDH("prime256v1");
+    ecdh.generateKeys();
+    devices[owner] = { ecdh, auth: crypto.randomBytes(16) };
+    return { endpoint: `http://127.0.0.1:${pushService.address().port}/${owner}`, keys: { p256dh: ecdh.getPublicKey().toString("base64url"), auth: devices[owner].auth.toString("base64url") }, owner, createdAt: "2026-01-01T00:00:00Z" };
+  });
+
+  const now = Date.now();
+  const min = 60000;
+  const window = { label: "المغرب (17:00 – 20:00)", start: "17:00", end: "20:00", days: "weekdays" };
+  const lead = (id, extra = {}) => ({
+    id, source: "form", name: id, phone: "212600000001", agentId: "souad", status: "new", history: [],
+    createdAt: isoAt(now - 1440 * min), assignedAt: isoAt(now - 1440 * min), prefs: { window, method: "call" },
+    alerts: { count: 4 }, // the usual new-lead alerts are done
+    ...extra,
+  });
+  const span = (from, to) => [isoAt(now + from * min), isoAt(now + to * min)];
+  const initial = baseState();
+  initial.crmLeads = [
+    lead("Closing", { dueAt: isoAt(now - 40 * min), windows: [span(-40, 20)] }),
+    lead("Missed", { dueAt: isoAt(now - 180 * min), windows: [span(-180, -60), span(1200, 1380)], prefs: { window, method: "whatsapp" } }),
+    lead("CalledEarly", { status: "no_answer", lastCallAt: isoAt(now - 300 * min), dueAt: isoAt(now - 10 * min), windows: [span(-10, 120)] }),
+    lead("TimeCame", { alerts: undefined, dueAt: isoAt(now - 2 * min), windows: [span(-2, 120)] }), // its 5-minute reminder is not due yet
+    lead("Reached", { lastTapAt: isoAt(now - 120 * min), dueAt: isoAt(now - 180 * min), windows: [span(-180, -60)] }),
+    lead("Booked", { status: "booked", dueAt: isoAt(now - 180 * min), windows: [span(-180, -60)] }),
+    lead("OldForm", { createdAt: "2026-10-05T10:00:00Z", assignedAt: "2026-10-05T10:00:00Z", dueAt: "2026-10-05T16:00:00Z" }),
+  ];
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-window-test-"));
+  const dataFile = path.join(tempDir, "crm.json");
+  fs.writeFileSync(dataFile, JSON.stringify({ ...initial, settings: { leadDistribution: { mode: "balanced" } }, push: { ...Push.generateVapidKeys(), since: "2026-01-01T00:00:00Z", subscriptions } }));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  const start = async () => {
+    const port = await freePort();
+    const child = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
+      env: { ...process.env, PORT: String(port), CRM_DATA_FILE: dataFile, CRM_PUSH: "1", CRM_USER: "admin", CRM_PASSWORD: "pw", NO_PROXY: "127.0.0.1,localhost", DB_HOST: "", DB_USER: "", DB_PASSWORD: "", DB_NAME: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    t.after(() => child.kill());
+    let log = "";
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Server start timed out")), 5000);
+      child.stdout.on("data", (chunk) => { log += chunk; if (log.includes("CMCG CRM running")) { clearTimeout(timer); resolve(); } });
+    });
+    return { child, log: () => log };
+  };
+  const waitFor = async (count, ms = 8000) => {
+    const until = Date.now() + ms;
+    while (received.length < count && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 600)); // and nothing more
+  };
+
+  const first = await start();
+  await waitFor(6);
+  const titles = (owner) => received.filter((item) => item.owner === owner).map((item) => item.title).sort();
+  assert.deepEqual(titles("souad"), [
+    "⏰ حان وقت CalledEarly", // called before its time, no answer: its time has come
+    "⏰ حان وقت الاتصال بـ TimeCame", // a new lead's time came: the usual first alert
+    "⏳ وقت Closing ينتهي على " + Leads.moroccoClock(now + 20 * min),
+    "⚠️ فات الوقت الذي اختاره Missed",
+  ].sort());
+  assert.deepEqual(titles("admin"), ["⚠️ Souad لم تتواصل مع Missed في وقته", "📥 رسالة جديدة لـ Souad"].sort());
+  const missedPush = received.find((item) => item.owner === "souad" && item.window === "missed");
+  assert.equal(missedPush.whatsapp, true);
+  assert.match(missedPush.body, /^كان 17:00–20:00 ولم يتم التواصل معه\. أرسلي اعتذاراً قصيراً على واتساب، أو تواصلي في وقته التالي: /);
+  assert.match(received.find((item) => item.window === "closing").body, /^بقيت (19|20) دقيقة على نهاية الوقت الذي اختاره \(17:00–20:00\)\. اتصلي الآن 📞$/);
+  assert.equal(received.find((item) => item.title.includes("CalledEarly")).url, `/#view=leads&lead=CalledEarly`);
+
+  // Saved: each moment rang once; the usual alerts kept their count; the old lead got its windows.
+  const saved = JSON.parse(fs.readFileSync(dataFile, "utf8")).crmLeads;
+  const byId = (id) => saved.find((item) => item.id === id);
+  assert.deepEqual(byId("Closing").alerts, { count: 4, window: { closing: 0 } });
+  assert.deepEqual(byId("Missed").alerts, { count: 4, window: { missed: 0 } });
+  assert.deepEqual(byId("CalledEarly").alerts, { count: 4, window: { now: 0 } });
+  assert.equal(byId("TimeCame").alerts.count, 1);
+  assert.equal(byId("TimeCame").alerts.window, undefined);
+  assert.equal(byId("OldForm").windows.length, 3);
+  assert.match(first.log(), /Time windows added to 1 lead\(s\)/);
+
+  // A restart never rings the same moment again.
+  first.child.kill();
+  const before = received.length;
+  await start();
+  await waitFor(before + 1, 2500);
+  assert.deepEqual(received.slice(before), []);
 });

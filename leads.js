@@ -158,22 +158,99 @@ function moroccoTime(year, month, day, hour, minute) {
   return ms;
 }
 
-// When the agent should first contact the lead: the start of the next window the lead chose (Mon–Fri,
-// or Saturday) at or after the form, or the form time itself (inside the window, "any time", no choice).
-function callDueAt(createdMs, window) {
-  if (!Number.isFinite(createdMs) || !window || window.days === "any" || !window.start || !window.end) return createdMs;
+// The time the lead chose, on its next days (Morocco time): [[startMs, endMs], ...], at most `max` days
+// within the 9 days after the form. The first one starts at the form time when the form was sent inside
+// the window. "Any time" or no choice -> [] (contact at once, as before).
+function contactWindows(createdMs, window, { max = 3 } = {}) {
+  if (!Number.isFinite(createdMs) || !window || window.days === "any" || !window.start || !window.end) return [];
   const [startHour, startMinute] = window.start.split(":").map(Number);
   const [endHour, endMinute] = window.end.split(":").map(Number);
-  for (let offset = 0; offset < 8; offset += 1) {
-    const date = moroccoParts(createdMs + offset * 86400000);
+  // Step from noon so a clock change (Ramadan) never skips or repeats a day.
+  const first = moroccoParts(createdMs);
+  const noon = moroccoTime(first.year, first.month, first.day, 12, 0);
+  const list = [];
+  for (let offset = 0; offset < 9 && list.length < max; offset += 1) {
+    const date = moroccoParts(noon + offset * 86400000);
     const open = window.days === "saturday" ? date.weekday === "Sat" : !["Sat", "Sun"].includes(date.weekday);
     if (!open) continue;
     const start = moroccoTime(date.year, date.month, date.day, startHour, startMinute);
     const end = moroccoTime(date.year, date.month, date.day, endHour, endMinute);
-    if (createdMs < start) return start;
-    if (createdMs < end) return createdMs;
+    if (end > createdMs) list.push([Math.max(start, createdMs), end]);
   }
-  return createdMs;
+  return list;
+}
+
+// When the agent should first contact the lead: the start of the next window the lead chose (Mon–Fri,
+// or Saturday) at or after the form, or the form time itself (inside the window, "any time", no choice).
+function callDueAt(createdMs, window) {
+  const first = contactWindows(createdMs, window, { max: 1 })[0];
+  return first ? first[0] : createdMs;
+}
+
+// Saved on the lead: dueAt (first contact time) and windows (the chosen time on its next days, ISO).
+function contactSchedule(createdAt, prefs) {
+  const created = Date.parse(createdAt);
+  if (!Number.isFinite(created)) return {};
+  const windows = contactWindows(created, prefs?.window);
+  const iso = (ms) => new Date(ms).toISOString();
+  return { dueAt: iso(windows.length ? windows[0][0] : created), ...(windows.length ? { windows: windows.map(([start, end]) => [iso(start), iso(end)]) } : {}) };
+}
+
+// Leads saved before the time-window warnings: add their windows (dueAt stays as it was).
+function fillContactWindows(state) {
+  let filled = 0;
+  (state.crmLeads || []).forEach((lead) => {
+    if (lead.windows || !lead.prefs?.window?.start) return;
+    const { windows } = contactSchedule(lead.createdAt, lead.prefs);
+    if (!windows) return;
+    lead.windows = windows;
+    filled += 1;
+  });
+  return filled;
+}
+
+// ---------- Time-window warnings ----------
+// A lead who chose a time in the form must be contacted inside it. The agent is warned when the time
+// comes ("now"), 30 minutes before it ends ("closing") and when it ended without contact ("missed");
+// a missed lead comes back the next day at the same time (up to 3 days). The warnings stop as soon as
+// the agent calls or messages the lead (from 15 minutes before its time) or gives it another status.
+const WINDOW_CLOSING_MS = 30 * 60000;
+const WINDOW_GRACE_MS = 15 * 60000;
+const WINDOW_OPEN_STATUSES = new Set(["new", "no_answer"]);
+function leadWindows(lead) {
+  const saved = Array.isArray(lead?.windows) ? lead.windows.map(([start, end]) => [Date.parse(start), Date.parse(end)]).filter(([start, end]) => start < end) : [];
+  return saved.length ? saved : contactWindows(Date.parse(lead?.createdAt), lead?.prefs?.window);
+}
+// Last call or WhatsApp message to the lead (taps included).
+function lastTouchMs(lead) {
+  return Math.max(0, ...[lead.lastContactAt, lead.lastCallAt, lead.lastWhatsappAt, lead.lastTapAt].map((value) => Date.parse(value || "") || 0));
+}
+// -> null (no time chosen, or already contacted), or { key: "later" | "now" | "closing" | "missed", round,
+// start, end } where round is the day (0 = first) and start/end that day's window; missed adds next/nextEnd
+// (the next day's window) while there is one, and lasts 24 hours after the last day.
+function windowAlert(lead, nowMs = Date.now()) {
+  if (!lead || !WINDOW_OPEN_STATUSES.has(lead.status)) return null;
+  const windows = leadWindows(lead);
+  if (!windows.length || lastTouchMs(lead) >= windows[0][0] - WINDOW_GRACE_MS) return null;
+  let missed = null;
+  for (let round = 0; round < windows.length; round += 1) {
+    const [start, end] = windows[round];
+    if (nowMs < start) return missed ? { ...missed, next: start, nextEnd: end } : { key: "later", round, start, end };
+    if (nowMs < end) return { key: nowMs >= end - WINDOW_CLOSING_MS ? "closing" : "now", round, start, end };
+    missed = { key: "missed", round, start, end };
+  }
+  return missed && nowMs - missed.end < 24 * 3600000 ? missed : null;
+}
+const AR_DAYS = { Mon: "الاثنين", Tue: "الثلاثاء", Wed: "الأربعاء", Thu: "الخميس", Fri: "الجمعة", Sat: "السبت", Sun: "الأحد" };
+function moroccoClock(ms) {
+  const parts = moroccoParts(ms);
+  return `${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`;
+}
+// "اليوم 17:00", "غداً 17:00", "الاثنين 17:00" (Morocco time), for the alert texts.
+function moroccoWhen(ms, nowMs = Date.now()) {
+  const dayOf = (value) => { const parts = moroccoParts(value); return Date.UTC(parts.year, parts.month - 1, parts.day); };
+  const days = Math.round((dayOf(ms) - dayOf(nowMs)) / 86400000);
+  return `${days === 0 ? "اليوم" : days === 1 ? "غداً" : AR_DAYS[moroccoParts(ms).weekday] || ""} ${moroccoClock(ms)}`;
 }
 
 function normalizeLeadRow(row) {
@@ -524,7 +601,7 @@ function ingestLeadRows(state, rows, { distribution, source = "form", at = new D
       existing.answers = { ...data.answers, ...(existing.answers || {}) };
       if (!existing.prefs && data.prefs) {
         existing.prefs = data.prefs;
-        existing.dueAt = new Date(callDueAt(Date.parse(existing.createdAt), data.prefs.window)).toISOString();
+        Object.assign(existing, contactSchedule(existing.createdAt, data.prefs));
       }
       if (!existing.creativeId && !existing.adSetId && !existing.campaignId) Object.assign(existing, attributeLead(state, existing));
       summary.updated += 1;
@@ -535,8 +612,9 @@ function ingestLeadRows(state, rows, { distribution, source = "form", at = new D
       source,
       ...data,
       ...attributeLead(state, data),
-      // When to contact: the start of the window the lead chose in the form, else the form time.
-      ...(data.prefs ? { dueAt: new Date(callDueAt(Date.parse(data.createdAt), data.prefs.window)).toISOString() } : {}),
+      // When to contact: the start of the window the lead chose in the form (else the form time),
+      // and that window on its next days for the time-window warnings.
+      ...(data.prefs ? contactSchedule(data.createdAt, data.prefs) : {}),
       status: "new",
       statusAt: data.createdAt,
       agentId: "",
@@ -931,6 +1009,6 @@ function leadStats(state, at = new Date()) {
 module.exports = {
   formCampaignFor, applyManualSource, nextAutoAssignTime, createDemoLeads, removeDemoLeads, reattributeLeads, resyncLeadOutcomes, leadHadRdv, upsertWhatsappLead, recordWhatsappEcho, transferLeads, leadStats, appointmentError, OPENING,
   LEAD_STATUSES, CLOSED_STATUSES, DISTRIBUTION_MODES, DEFAULT_TEMPLATES,
-  normalizePhone, normalizeLeadRow, contactPreferences, parseCallWindow, parseContactMethod, callDueAt, moroccoParts, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, slotPoolIds, recordPoolChange, poolIdsAt, rememberShown, shownAgentFor, clearShown, ingestLeadRows, tagIntake, updateLead, createManualLead,
+  normalizePhone, normalizeLeadRow, contactPreferences, parseCallWindow, parseContactMethod, callDueAt, contactWindows, contactSchedule, fillContactWindows, leadWindows, lastTouchMs, windowAlert, moroccoClock, moroccoWhen, WINDOW_CLOSING_MS, moroccoParts, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, slotPoolIds, recordPoolChange, poolIdsAt, rememberShown, shownAgentFor, clearShown, ingestLeadRows, tagIntake, updateLead, createManualLead,
   syncLeadOutcomes, normalizeDistribution, defaultDistribution, fillTemplate, leadVcard, channelOfCampaign,
 };

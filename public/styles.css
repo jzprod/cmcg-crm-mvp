@@ -2004,3 +2004,38 @@ tr.la-ad-wait .la-ad-decision, tr.la-ad-import .la-ad-decision { color: #64748b;
 .la-prefs-block { border: 1px solid #ddd6fe; background: #faf5ff; }
 .la-prefs-block p { margin: 4px 0 0; }
 .la-prefs-due { color: #6d28d9; font-weight: 700; }
+
+/* ---------- Time-window warnings: the lead's chosen time has come, is ending, or was missed ---------- */
+.la-win-alerts { display: grid; gap: 8px; }
+.la-win-alert { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; border-radius: 16px; text-align: start; cursor: pointer; font: inherit; }
+.la-win-alert > span { flex: none; font-size: 1.6rem; }
+.la-win-alert strong { display: block; font-size: .98rem; }
+.la-win-alert small { display: block; margin-top: 2px; font-size: .82rem; line-height: 1.5; }
+.la-win-alert.is-now { background: #ecfdf5; color: #065f46; animation: la-pulse-green 2.2s ease-in-out infinite; }
+.la-win-alert.is-closing { background: #fff7ed; color: #9a3412; animation: la-pulse 1.4s ease-in-out infinite; }
+.la-win-alert.is-missed { background: #fef2f2; color: #991b1b; box-shadow: inset 0 0 0 2px #fca5a5; }
+@keyframes la-pulse-green { 0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, .55); } 50% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); } }
+.la-win-more { color: #fff; font-weight: 700; }
+.la-win-badge { font-style: normal; padding: 1px 7px; border-radius: 999px; font-size: .74rem; font-weight: 800; white-space: nowrap; }
+.la-win-badge.is-now { background: #d1fae5; color: #065f46; }
+.la-win-badge.is-closing { background: #ffedd5; color: #9a3412; }
+.la-win-badge.is-missed { background: #fee2e2; color: #991b1b; }
+.la-card.win-now, .la-item.win-now { border-color: #6ee7b7; box-shadow: inset -4px 0 0 #10b981; }
+.la-card.win-closing, .la-item.win-closing { border-color: #fdba74; background: #fffaf5; box-shadow: inset -4px 0 0 #f97316; }
+.la-card.win-missed, .la-item.win-missed { border-color: #fca5a5; background: #fffafa; box-shadow: inset -4px 0 0 #ef4444; }
+.la-prefs-win { padding: 8px 10px; border-radius: 12px; font-weight: 700; }
+.la-prefs-win.is-now { background: #ecfdf5; color: #065f46; }
+.la-prefs-win.is-closing { background: #fff7ed; color: #9a3412; }
+.la-prefs-win.is-missed { background: #fef2f2; color: #991b1b; }
+.la-next.win-now { box-shadow: 0 16px 34px rgba(16, 32, 29, .35), 0 0 0 2px #10b981; }
+.la-next.win-closing { box-shadow: 0 16px 34px rgba(16, 32, 29, .35), 0 0 0 3px #f97316; }
+.la-next.win-now .la-next-who small { color: #6ee7b7; }
+.la-alarm.is-now { animation-name: la-alarm-bg-green; }
+.la-alarm.is-missed { animation-name: la-alarm-bg-red; }
+@keyframes la-alarm-bg-green { from { background: rgba(6, 78, 59, .8); } to { background: rgba(16, 185, 129, .85); } }
+@keyframes la-alarm-bg-red { from { background: rgba(127, 29, 29, .8); } to { background: rgba(220, 38, 38, .85); } }
+.la-alarm.is-now .la-alarm-card small { color: #047857; }
+.la-alarm.is-missed .la-alarm-card small { color: #b91c1c; }
+.la-alarm-hint { margin-bottom: 4px; color: #334155; font-size: .92rem; font-style: normal; line-height: 1.5; }
+.la-alarm-call.is-wa { background: linear-gradient(135deg, #25d366, #128c7e); }
+@media (prefers-reduced-motion: reduce) { .la-win-alert { animation: none; } }

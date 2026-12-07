@@ -18,7 +18,8 @@ self.addEventListener("push", (event) => {
     lang: "ar",
     timestamp: Date.now(),
     data: { url: data.url || "/#view=leads", phone: data.phone || "" },
-    actions: data.phone && !data.admin ? [{ action: "call", title: "📞 اتصلي الآن" }, { action: "open", title: "فتح" }] : [],
+    // A lead who asked for WhatsApp first gets no "call now" button.
+    actions: data.phone && !data.admin ? (data.whatsapp ? [{ action: "open", title: "💬 فتح للمراسلة" }] : [{ action: "call", title: "📞 اتصلي الآن" }, { action: "open", title: "فتح" }]) : [],
   };
   event.waitUntil(Promise.all([
     self.registration.showNotification(title, options),

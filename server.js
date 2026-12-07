@@ -2520,7 +2520,51 @@ const server = http.createServer((req, res) => {
 // Each new lead rings the assigned agent at once, again at 5, 15 and 30 minutes
 // while it is still not called (reminders only 09:00-21:00 Morocco time); the
 // admin gets the first alert and an escalation at 15 minutes.
+// A lead who chose a time in the form rings when that time comes, again 30 minutes
+// before it ends, and when it ended without contact (the admin is told too).
 const ALERT_STEPS = [0, 5, 15, 30];
+// One push per moment and per day of the lead's window: "now" (its time came back, or it was
+// already called before its time), "closing" (30 minutes left), "missed" (ended, no contact).
+// The very first "now" of a new lead is the usual new-lead alert above.
+function leadWindowJob(lead, nowMs, since) {
+  const win = Leads.windowAlert(lead, nowMs);
+  if (!win || win.key === "later") return null;
+  const flags = lead.alerts?.window || {};
+  const sent = (key) => Number.isInteger(flags[key]) && flags[key] >= win.round;
+  const closingAt = win.end - Leads.WINDOW_CLOSING_MS;
+  let kind = "";
+  if (win.key === "missed") {
+    if (!sent("missed") && win.end >= since && nowMs - win.end < 6 * 3600 * 1000) kind = "missed";
+  } else if (win.key === "closing") {
+    // Not when the lead's time was already ending as it began (the first alert says until when).
+    if (!sent("closing") && closingAt >= since && win.start < closingAt - 5 * 60000) kind = "closing";
+  } else if (!sent("now") && win.start >= since && (win.round > 0 || lead.status !== "new")) {
+    kind = "now";
+  }
+  if (!kind) return null;
+  lead.alerts = { ...(lead.alerts || {}), window: { ...flags, [kind]: win.round } };
+  const window = lead.prefs?.window;
+  return {
+    lead: { id: lead.id, name: lead.name, phone: lead.phone, agentId: lead.agentId, adName: lead.meta?.adName || "" },
+    window: { kind, round: win.round, end: win.end, next: win.next || 0, hours: window?.start ? `${window.start}–${window.end}` : "" },
+    prefs: { whatsapp: lead.prefs?.method === "whatsapp" },
+  };
+}
+function leadWindowPush(job, who, agentName, base, nowMs) {
+  const { kind, round, end, next, hours } = job.window;
+  const whatsapp = job.prefs?.whatsapp;
+  const until = Leads.moroccoClock(end);
+  const agent = kind === "now"
+    ? { title: `⏰ ${round ? "من جديد: " : ""}حان وقت ${who}`, body: `اختار ${hours} في الاستمارة، تواصلي معه قبل ${until}. ${whatsapp ? "يفضّل رسالة واتساب أولاً 💬" : "اتصلي الآن 📞"}${round ? " · فاته وقته السابق" : ""}` }
+    : kind === "closing"
+      ? { title: `⏳ وقت ${who} ينتهي على ${until}`, body: `بقيت ${Math.max(1, Math.round((end - nowMs) / 60000))} دقيقة على نهاية الوقت الذي اختاره (${hours}). ${whatsapp ? "راسليه الآن 💬" : "اتصلي الآن 📞"}` }
+      : { title: `⚠️ فات الوقت الذي اختاره ${who}`, body: `كان ${hours} ولم يتم التواصل معه. ${next ? `أرسلي اعتذاراً قصيراً على واتساب، أو تواصلي في وقته التالي: ${Leads.moroccoWhen(next, nowMs)}` : "أرسلي اعتذاراً قصيراً على واتساب واقترحي وقتاً آخر"}` };
+  return {
+    agent: { ...base, ...agent, window: kind, whatsapp },
+    // The admin hears about a missed time once (its first day), not every day after.
+    admin: kind === "missed" && !round ? { ...base, title: `⚠️ ${agentName} لم تتواصل مع ${who} في وقته`, body: `اختار ${hours} وانتهى الوقت دون اتصال أو رسالة`, window: kind, admin: true } : null,
+  };
+}
 function withoutPush(state) {
   if (!state || !state.push) return state;
   const { push, ...rest } = state;
@@ -2573,8 +2617,12 @@ async function runLeadAlerts() {
       const since = Date.parse(state.push.since) || 0;
       const nowMs = Date.now();
       const awake = moroccoHour() >= 9 && moroccoHour() < 21;
+      let changed = false;
       (state.crmLeads || []).forEach((lead) => {
-        if (lead.demo || lead.status !== "new" || !lead.agentId) return;
+        if (lead.demo || !lead.agentId) return;
+        const windowJob = leadWindowJob(lead, nowMs, since);
+        if (windowJob) { jobs.push(windowJob); changed = true; }
+        if (lead.status !== "new") return;
         // A lead who chose a call time in the form rings from the start of that window, not before.
         const due = Date.parse(lead.dueAt || "") || 0;
         const start = Math.max(Date.parse(lead.assignedAt || lead.createdAt) || 0, due);
@@ -2582,7 +2630,10 @@ async function runLeadAlerts() {
         const count = Number(lead.alerts?.count || 0);
         if (count >= ALERT_STEPS.length || nowMs < start + ALERT_STEPS[count] * 60000) return;
         if (count > 0 && !awake) return;
-        lead.alerts = { count: count + 1, lastAt: now() };
+        lead.alerts = { ...(lead.alerts || {}), count: count + 1, lastAt: now() };
+        changed = true;
+        // The time-window warning sent in this round replaces this reminder.
+        if (windowJob && count > 0) return;
         const window = lead.prefs?.window;
         jobs.push({
           lead: { id: lead.id, name: lead.name, phone: lead.phone, agentId: lead.agentId, adName: lead.meta?.adName || "" },
@@ -2591,32 +2642,41 @@ async function runLeadAlerts() {
           prefs: { whatsapp: lead.prefs?.method === "whatsapp", window: window?.start ? `${window.start}–${window.end}` : "", scheduled: due > (Date.parse(lead.createdAt) || 0) + 60000 },
         });
       });
-      if (jobs.length) await storage.write(state);
+      if (changed) await storage.write(state);
       snapshot = state;
     } finally {
       release();
     }
     if (!jobs.length || !snapshot) return;
     const gone = [];
-    for (const { lead, level, minutes, prefs } of jobs) {
+    const sendNow = Date.now();
+    for (const job of jobs) {
+      const { lead, level, minutes, prefs } = job;
       const who = lead.name || (lead.phone ? `+${lead.phone}` : "رسالة جديدة");
       const rawName = snapshot.agents.find((agent) => agent.id === lead.agentId)?.name || "";
       const agentName = rawName.charAt(0).toLocaleUpperCase() + rawName.slice(1);
       const base = { tag: `lead-${lead.id}`, url: `/#view=leads&lead=${lead.id}`, leadId: lead.id, phone: lead.phone };
       const agentTargets = snapshot.push.subscriptions.filter((item) => item.owner === lead.agentId);
+      const adminTargets = snapshot.push.subscriptions.filter((item) => item.owner === "admin");
+      if (job.window) {
+        const push = leadWindowPush(job, who, agentName, base, sendNow);
+        const results = [await sendPushAll(snapshot, agentTargets, push.agent)];
+        if (push.admin) results.push(await sendPushAll(snapshot, adminTargets, push.admin));
+        results.forEach((result) => gone.push(...result.gone));
+        continue;
+      }
       // The lead's own choice from the form: WhatsApp first, and/or the time window it asked for.
       const choice = prefs?.window ? ` · طلب ${prefs.window}` : "";
       const agentData = level === 0
         ? prefs?.whatsapp
-          ? { ...base, title: `💬 ${prefs.scheduled ? "حان وقت" : "رسالة جديدة:"} ${who}`, body: `يفضّل رسالة واتساب أولاً، قبل أي اتصال${choice}`, level }
+          ? { ...base, title: `💬 ${prefs.scheduled ? "حان وقت" : "رسالة جديدة:"} ${who}`, body: `يفضّل رسالة واتساب أولاً، قبل أي اتصال${choice}`, level, whatsapp: true }
           : prefs?.scheduled
             ? { ...base, title: `⏰ حان وقت الاتصال بـ ${who}`, body: `اختار هذا الوقت في الاستمارة${choice}. اتصلي الآن 📞`, level }
             : { ...base, title: `🔥 رسالة جديدة: ${who}`, body: `اتصلي الآن وهي ساخنة${lead.adName ? ` · ${lead.adName}` : ""}${choice}`, level }
         : prefs?.whatsapp
-          ? { ...base, title: `⏰ لم تراسلي بعد ${who}`, body: `مرّت ${minutes} دقيقة. يفضّل رسالة واتساب أولاً 💬`, level }
+          ? { ...base, title: `⏰ لم تراسلي بعد ${who}`, body: `مرّت ${minutes} دقيقة. يفضّل رسالة واتساب أولاً 💬`, level, whatsapp: true }
           : { ...base, title: `⏰ لم تتصلي بعد بـ ${who}`, body: `مرّت ${minutes} دقيقة. كل دقيقة تقلّل فرصة الحجز، اتصلي الآن 📞`, level };
       const results = [await sendPushAll(snapshot, agentTargets, agentData)];
-      const adminTargets = snapshot.push.subscriptions.filter((item) => item.owner === "admin");
       if (level === 0) results.push(await sendPushAll(snapshot, adminTargets, { ...base, title: `📥 رسالة جديدة لـ ${agentName}`, body: who, level, admin: true }));
       if (level === 2) results.push(await sendPushAll(snapshot, adminTargets, { ...base, title: `🚨 ${agentName} لم تتصل بعد`, body: `${who} ينتظر منذ ${minutes} دقيقة`, level, admin: true }));
       results.forEach((result) => gone.push(...result.gone));
@@ -2744,6 +2804,17 @@ storage.init().then(async () => {
       release();
     }
   } catch (error) { console.error("Manual leads migration failed:", error.message); }
+  // Leads from the new form saved before the time-window warnings: add their windows.
+  try {
+    const release = await acquireMutationLock();
+    try {
+      const state = await storage.read();
+      const filled = Leads.fillContactWindows(state);
+      if (filled) { await storage.write(state); console.log(`Time windows added to ${filled} lead(s)`); }
+    } finally {
+      release();
+    }
+  } catch (error) { console.error("Time windows back-fill failed:", error.message); }
   // One-time clean-up: the demo leads have done their job.
   try {
     const state = await storage.read();
