@@ -230,21 +230,25 @@ function distributionPool(state, distribution) {
 
 // slots: the owner depends only on WHEN the Meta form was sent (lead.createdAt), so the
 // website's thank-you page (cmcg.ma/ar/merci, via GET /api/public/lead-agent) shows the
-// same agent seconds after the form, before the sheet reaches the CRM. One-hour UTC slots
-// go round the agents in the rotation (ordered by id) and the order moves by one each day,
-// so over a cycle every agent covers every hour of the day equally.
+// same agent seconds after the form, before the sheet reaches the CRM. Five-minute windows go
+// round the agents in the rotation (ordered by id): Souad, Wiam, Souad… twelve switches an
+// hour, so every agent gets leads from every hour, ad and audience (similar quality, like a
+// rotation). The order also moves by one each day.
 //
 // The rotation itself has a history (settings.leadPool, recorded on every save by
 // recordPoolChange): pausing, resuming, adding or removing an agent changes the owner only
 // for forms sent from that moment on. A form sent before keeps the agent the thank-you page
 // showed, even when the sheet reaches the CRM later. Only an agent deleted or deactivated
 // since then (she can no longer receive leads) hands her slots to the next agent of that rotation.
-const SLOT_MS = 60 * 60 * 1000;
+//
+// A form sent in the last seconds of a window can reach the page in the next one: the CRM
+// remembers which agent the page showed (rememberShown, 30 minutes) and gives the lead to her.
+const SLOT_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const POOL_LOG_MAX = 300;
 const byId = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-// Ids of the agents in the "by the hour" rotation right now (active, not paused, not hidden).
+// Ids of the agents in the 5-minute rotation right now (active, not paused, not hidden).
 function slotPoolIds(state, distribution = state?.settings?.leadDistribution) {
   const slots = { ...normalizeDistribution(distribution || {}), mode: "slots" };
   return distributionPool(state || {}, slots).map((agent) => String(agent.id)).sort(byId);
@@ -290,10 +294,37 @@ function slotOwner(state, distribution, at = Date.now()) {
   return { agentId, slotStart: new Date(start).toISOString(), slotEnd: new Date(start + SLOT_MS).toISOString() };
 }
 
+// What the thank-you page showed, kept in memory for 30 minutes (the sheet arrives about a
+// minute after the form). `at` is the page's estimate of when the form was sent: usually
+// within a few seconds of the real created_time, later when the lead read the end screen a while.
+const SHOWN_KEEP_MS = 30 * 60 * 1000;
+const SHOWN_MAX = 2000;
+const SHOWN_WINDOW = { before: 10 * 1000, after: 40 * 1000 }; // estimate minus real send time
+let shownLog = [];
+function rememberShown(atMs, agentId, now = Date.now()) {
+  if (!agentId || !Number.isFinite(atMs)) return;
+  shownLog = shownLog.filter((item) => now - item.seenAt < SHOWN_KEEP_MS).slice(-(SHOWN_MAX - 1));
+  shownLog.push({ at: atMs, agentId: String(agentId), seenAt: now });
+}
+// The agent shown to the visit closest to this send time, or "" when no visit matches.
+function shownAgentFor(sentMs, now = Date.now()) {
+  let best = null;
+  for (const item of shownLog) {
+    const diff = item.at - sentMs;
+    if (now - item.seenAt >= SHOWN_KEEP_MS || diff < -SHOWN_WINDOW.before || diff > SHOWN_WINDOW.after) continue;
+    if (!best || Math.abs(diff) < best.distance) best = { agentId: item.agentId, distance: Math.abs(diff) };
+  }
+  return best?.agentId || "";
+}
+function clearShown() {
+  shownLog = [];
+}
+
 // Who gets the next lead. balanced: fewest leads today, then this week.
 // weighted: leads in the last 30 days in proportion to each agent's weight.
 // adset: the agent named in the ad set, else balanced. manual: nobody.
-// slots: the agent owning the hour the form was sent (slotOwner above).
+// slots: the agent the thank-you page showed for this form, else the agent owning the
+// five-minute window the form was sent in (slotOwner above).
 // Strictly increasing time for automatic assignments (a sheet batch arrives in the same ms).
 let lastAutoAssign = 0;
 function nextAutoAssignTime() {
@@ -306,7 +337,13 @@ function pickAgent(state, lead, distribution, at = new Date()) {
   if (mode === "manual") return "";
   // By the time the form was sent (Meta created_time) and the rotation of that moment, never by
   // when the sheet arrived: an agent paused since then still gets the leads that saw her number.
-  if (mode === "slots") return slotOwner(state, distribution, Date.parse(lead.createdAt) || at).agentId;
+  if (mode === "slots") {
+    const created = Date.parse(lead.createdAt);
+    const sent = Number.isFinite(created) ? created : new Date(at).getTime();
+    const shown = shownAgentFor(sent);
+    if (shown && (state.agents || []).some((agent) => String(agent.id) === shown && agent.active !== false)) return shown;
+    return slotOwner(state, distribution, sent).agentId;
+  }
   const pool = distributionPool(state, distribution);
   if (mode === "adset" && lead.adSetId) {
     const adSet = state.adSets.find((item) => item.id === lead.adSetId);
@@ -807,6 +844,6 @@ function leadStats(state, at = new Date()) {
 module.exports = {
   formCampaignFor, applyManualSource, nextAutoAssignTime, createDemoLeads, removeDemoLeads, reattributeLeads, resyncLeadOutcomes, leadHadRdv, upsertWhatsappLead, recordWhatsappEcho, transferLeads, leadStats, appointmentError, OPENING,
   LEAD_STATUSES, CLOSED_STATUSES, DISTRIBUTION_MODES, DEFAULT_TEMPLATES,
-  normalizePhone, normalizeLeadRow, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, slotPoolIds, recordPoolChange, poolIdsAt, ingestLeadRows, tagIntake, updateLead, createManualLead,
+  normalizePhone, normalizeLeadRow, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, slotPoolIds, recordPoolChange, poolIdsAt, rememberShown, shownAgentFor, clearShown, ingestLeadRows, tagIntake, updateLead, createManualLead,
   syncLeadOutcomes, normalizeDistribution, defaultDistribution, fillTemplate, leadVcard, channelOfCampaign,
 };

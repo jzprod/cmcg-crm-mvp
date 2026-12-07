@@ -380,29 +380,29 @@ test("balanced distribution rotates and never compensates after a pause", () => 
   assert.deepEqual(after, ["souad", "wiam", "souad", "wiam", "souad", "wiam"]);
 });
 
-test("slots: the owner depends only on when the form was sent, never on when the sheet arrives", () => {
+test("slots: five-minute windows by the time the form was sent, never by when the sheet arrives", () => {
+  Leads.clearShown();
   const slots = Leads.normalizeDistribution({ mode: "slots" });
   const state = baseState(); // Souad and Wiam active, Hassan inactive
   const owner = (at) => Leads.slotOwner(state, slots, at).agentId;
-  // Same hour = same agent; the next hour = the other one.
-  assert.equal(owner("2026-12-07T14:00:00Z"), owner("2026-12-07T14:59:59Z"));
-  assert.notEqual(owner("2026-12-07T14:59:59Z"), owner("2026-12-07T15:00:00Z"));
-  // The order moves by one each day: tomorrow the same hour belongs to the other agent.
+  // Same five-minute window = same agent; the next window = the other one.
+  assert.equal(owner("2026-12-07T14:00:00Z"), owner("2026-12-07T14:04:59Z"));
+  assert.notEqual(owner("2026-12-07T14:04:59Z"), owner("2026-12-07T14:05:00Z"));
+  assert.equal(owner("2026-12-07T14:00:00Z"), owner("2026-12-07T14:10:00Z"));
+  // The order moves by one each day: tomorrow the same window belongs to the other agent.
   assert.notEqual(owner("2026-12-07T14:30:00Z"), owner("2026-12-08T14:30:00Z"));
   // Meta writes created_time in the ad account's time zone: same instant, same agent.
   assert.equal(owner("2026-12-07T09:30:00-05:00"), owner("2026-12-07T14:30:00Z"));
-  // Over two days each agent owns every hour of the day exactly once.
-  const hours = { souad: new Set(), wiam: new Set() };
-  for (let h = 0; h < 48; h += 1) {
-    const at = Date.parse("2026-12-07T00:30:00Z") + h * 3600000;
-    hours[owner(at)].add(new Date(at).getUTCHours());
+  // Every hour is shared: six windows each, so both get leads from every hour, ad and audience.
+  for (let h = 0; h < 24; h += 1) {
+    const counts = { souad: 0, wiam: 0 };
+    for (let m = 0; m < 60; m += 5) counts[owner(Date.UTC(2026, 11, 7, h, m, 30))] += 1;
+    assert.deepEqual(counts, { souad: 6, wiam: 6 });
   }
-  assert.equal(hours.souad.size, 24);
-  assert.equal(hours.wiam.size, 24);
-  assert.deepEqual(Leads.slotOwner(state, slots, "2026-12-07T14:20:00Z"), { agentId: owner("2026-12-07T14:20:00Z"), slotStart: "2026-12-07T14:00:00.000Z", slotEnd: "2026-12-07T15:00:00.000Z" });
+  assert.deepEqual(Leads.slotOwner(state, slots, "2026-12-07T14:22:00Z"), { agentId: owner("2026-12-07T14:22:00Z"), slotStart: "2026-12-07T14:20:00.000Z", slotEnd: "2026-12-07T14:25:00.000Z" });
 
   // The sheet reaches the CRM later (here two days): each lead keeps the agent of its created_time.
-  const rows = ["2026-12-07T09:05:10-05:00", "2026-12-07T10:05:10-05:00", "2026-12-07T10:40:00-05:00"]
+  const rows = ["2026-12-07T09:05:10-05:00", "2026-12-07T09:10:10-05:00", "2026-12-07T09:12:00-05:00"]
     .map((created, i) => sheetRow({ id: `l:s${i}`, created_time: created, phone_number: `p:+21261000000${i}` }));
   Leads.ingestLeadRows(state, rows, { distribution: slots, at: new Date("2026-12-09T08:00:00Z") });
   assert.deepEqual(state.crmLeads.map((lead) => lead.agentId), rows.map((row) => owner(row.created_time)));
@@ -411,53 +411,82 @@ test("slots: the owner depends only on when the form was sent, never on when the
 
   // A paused agent leaves the rotation; with nobody active there is no owner (the website shows no number).
   const souadOff = Leads.normalizeDistribution({ mode: "slots", agents: { souad: { active: false } } });
-  for (let h = 0; h < 6; h += 1) assert.equal(Leads.slotOwner(state, souadOff, Date.parse("2026-12-07T00:00:00Z") + h * 3600000).agentId, "wiam");
+  for (let w = 0; w < 12; w += 1) assert.equal(Leads.slotOwner(state, souadOff, Date.parse("2026-12-07T00:00:00Z") + w * 300000).agentId, "wiam");
   const nobody = Leads.normalizeDistribution({ mode: "slots", agents: { souad: { active: false }, wiam: { active: false } } });
   assert.equal(Leads.slotOwner(state, nobody, "2026-12-07T14:00:00Z").agentId, "");
 });
 
 test("slots: pausing, resuming or adding an agent only changes forms sent from that moment on", () => {
+  Leads.clearShown();
   const state = baseState(); // Souad and Wiam active, Hassan inactive
   state.settings = { leadDistribution: Leads.normalizeDistribution({ mode: "slots" }) };
   const T0 = Date.parse("2026-12-07T08:00:00Z");
   assert.equal(Leads.recordPoolChange(state, T0), true);
   assert.equal(Leads.recordPoolChange(state, T0 + 1000), false); // same rotation: no new record
   const owner = (at) => Leads.slotOwner(state, state.settings.leadDistribution, at).agentId;
-  let souadHour = T0;
-  while (owner(souadHour) !== "souad") souadHour += 3600000;
+  let souadWindow = T0;
+  while (owner(souadWindow) !== "souad") souadWindow += 300000;
 
-  // Souad is paused 10 minutes into her hour.
+  // Souad is paused 2 minutes into her window.
   state.settings.leadDistribution = Leads.normalizeDistribution({ mode: "slots", agents: { souad: { active: false } } });
-  assert.equal(Leads.recordPoolChange(state, souadHour + 10 * 60000), true);
-  assert.equal(owner(souadHour + 5 * 60000), "souad"); // sent before the pause: keeps the agent the page showed
-  assert.equal(owner(souadHour + 15 * 60000), "wiam"); // sent after: the other agent
-  for (let h = 1; h <= 6; h += 1) assert.equal(owner(souadHour + 15 * 60000 + h * 3600000), "wiam");
+  assert.equal(Leads.recordPoolChange(state, souadWindow + 2 * 60000), true);
+  assert.equal(owner(souadWindow + 60000), "souad"); // sent before the pause: keeps the agent the page showed
+  assert.equal(owner(souadWindow + 3 * 60000), "wiam"); // sent after: the other agent
+  for (let w = 1; w <= 12; w += 1) assert.equal(owner(souadWindow + 3 * 60000 + w * 300000), "wiam");
   // The sheet arrives hours later: the lead sent before the pause still goes to Souad.
-  const rows = [5, 15].map((minute, i) => sheetRow({ id: `l:p${i}`, created_time: new Date(souadHour + minute * 60000).toISOString(), phone_number: `p:+21261100000${i}` }));
-  Leads.ingestLeadRows(state, rows, { distribution: state.settings.leadDistribution, at: new Date(souadHour + 3 * 3600000) });
+  const rows = [1, 3].map((minute, i) => sheetRow({ id: `l:p${i}`, created_time: new Date(souadWindow + minute * 60000).toISOString(), phone_number: `p:+21261100000${i}` }));
+  Leads.ingestLeadRows(state, rows, { distribution: state.settings.leadDistribution, at: new Date(souadWindow + 3 * 3600000) });
   assert.deepEqual(state.crmLeads.map((lead) => lead.agentId), ["souad", "wiam"]);
 
   // Everybody paused now: a form sent before still has its owner, one sent after has none.
   state.settings.leadDistribution = Leads.normalizeDistribution({ mode: "slots", agents: { souad: { active: false }, wiam: { active: false } } });
-  Leads.recordPoolChange(state, souadHour + 2 * 3600000);
-  assert.equal(Leads.pickAgent(state, { createdAt: new Date(souadHour + 15 * 60000).toISOString() }, state.settings.leadDistribution), "wiam");
-  assert.equal(Leads.pickAgent(state, { createdAt: new Date(souadHour + 2 * 3600000 + 60000).toISOString() }, state.settings.leadDistribution), "");
+  Leads.recordPoolChange(state, souadWindow + 2 * 3600000);
+  assert.equal(Leads.pickAgent(state, { createdAt: new Date(souadWindow + 3 * 60000).toISOString() }, state.settings.leadDistribution), "wiam");
+  assert.equal(Leads.pickAgent(state, { createdAt: new Date(souadWindow + 2 * 3600000 + 60000).toISOString() }, state.settings.leadDistribution), "");
 
   // A new agent joins and Souad is back: three-way rotation from that moment, history untouched.
-  const joinAt = souadHour + 5 * 3600000;
+  const joinAt = souadWindow + 5 * 3600000;
   state.agents.push({ id: "nadia", name: "Nadia" });
   state.settings.leadDistribution = Leads.normalizeDistribution({ mode: "slots" });
   Leads.recordPoolChange(state, joinAt);
   const owners = new Set();
-  for (let h = 0; h < 72; h += 1) owners.add(owner(joinAt + 30 * 60000 + h * 3600000));
+  for (let w = 0; w < 6; w += 1) owners.add(owner(joinAt + 60000 + w * 300000));
   assert.deepEqual([...owners].sort(), ["nadia", "souad", "wiam"]);
-  assert.equal(owner(souadHour + 5 * 60000), "souad");
-  assert.equal(owner(souadHour + 15 * 60000), "wiam");
+  assert.equal(owner(souadWindow + 60000), "souad");
+  assert.equal(owner(souadWindow + 3 * 60000), "wiam");
   assert.deepEqual(state.settings.leadPool.map((entry) => entry.ids.join("+")), ["souad+wiam", "wiam", "", "nadia+souad+wiam"]);
 
   // Deleted or deactivated since: she can't receive leads, her past slots go to the next agent of that rotation.
   state.agents.find((agent) => agent.id === "souad").active = false;
-  assert.equal(owner(souadHour + 5 * 60000), "wiam");
+  assert.equal(owner(souadWindow + 60000), "wiam");
+});
+
+test("slots: a form sent at the end of a window goes to the agent the thank-you page showed", () => {
+  Leads.clearShown();
+  const slots = Leads.normalizeDistribution({ mode: "slots" });
+  const state = baseState();
+  const owner = (at) => Leads.slotOwner(state, slots, at).agentId;
+  const pick = (sentMs) => Leads.pickAgent(state, { createdAt: new Date(sentMs).toISOString() }, slots);
+  const boundary = Date.parse("2026-12-07T14:05:00Z");
+  const sent = boundary - 2000; // 2 s before the switch
+  const first = owner(sent);
+  const second = owner(boundary + 1000);
+  assert.notEqual(first, second);
+  // No visit recorded (the lead did not open the page): the window owner.
+  assert.equal(pick(sent), first);
+  // The lead read the end screen a little longer: the page estimated 3 s after the switch and showed the next agent.
+  Leads.rememberShown(boundary + 3000, second);
+  assert.equal(pick(sent), second);
+  // Another visit 8 s earlier that showed the first agent: each lead goes to the visit closest to its own send time.
+  Leads.rememberShown(sent - 8000 + 2000, first);
+  assert.equal(pick(sent - 8000), first);
+  assert.equal(pick(sent), second);
+  // Visits far from a send time are ignored.
+  assert.equal(pick(boundary + 120000), owner(boundary + 120000));
+  // The agent shown can no longer receive leads (deactivated): the window owner among those who can.
+  state.agents.find((agent) => agent.id === second).active = false;
+  assert.equal(pick(sent), first);
+  Leads.clearShown();
 });
 
 test("the website's thank-you page reads the slot agent without a login, and only in slots mode", async (t) => {
@@ -488,7 +517,7 @@ test("the website's thank-you page reads the slot agent without a login, and onl
   assert.deepEqual((await ask()).data, { ok: true, mode: "balanced", agent: null });
 
   assert.equal((await fetch(`${base}/api/settings/lead-distribution`, { method: "POST", headers: admin, body: JSON.stringify({ mode: "slots" }) })).status, 200);
-  const at = new Date(Math.floor(Date.now() / 3600000) * 3600000 + 20 * 60000).toISOString(); // 20 min into this hour
+  const at = new Date(Math.floor(Date.now() / 300000) * 300000 + 2 * 60000).toISOString(); // 2 min into this window
   const slots = Leads.normalizeDistribution({ mode: "slots" });
   const expected = Leads.slotOwner(baseState(), slots, at);
   const expectedNext = Leads.slotOwner(baseState(), slots, expected.slotEnd);
@@ -526,7 +555,7 @@ test("the website's thank-you page reads the slot agent without a login, and onl
   const created = await fetch(`${base}/api/agents`, { method: "POST", headers: admin, body: JSON.stringify({ name: "Nadia", whatsapp: "06 61 22 33 44" }) });
   assert.equal(created.status, 201);
   const names = new Set();
-  for (let h = 0; h < 6; h += 1) names.add((await ask(`?at=${Date.now() + h * 3600000}`)).data.agent?.name);
+  for (let w = 0; w < 6; w += 1) names.add((await ask(`?at=${Date.now() + w * 300000}`)).data.agent?.name);
   assert.equal(names.has("Nadia"), true);
   assert.equal(names.has(card(ownerBefore).name), false); // still paused
   assert.deepEqual((await ask("?number=0661223344")).data.agent, { name: "Nadia", nameAr: "", whatsapp: "212661223344" });

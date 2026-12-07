@@ -6,7 +6,7 @@ function mysqlConfigured() {
 }
 
 // beforeWrite(state): optional, runs on the normalized state of every save (server.js uses it to
-// record the "by the hour" rotation, see Leads.recordPoolChange).
+// record the 5-minute rotation, see Leads.recordPoolChange).
 function createStorage({ dataFile, createEmptyState, normalizeState, beforeWrite = null }) {
   const useMysql = mysqlConfigured();
   let pool = null;

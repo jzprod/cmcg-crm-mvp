@@ -179,7 +179,7 @@ function normalizeState(input) {
 
 const storage = createStorage({ dataFile: DATA_FILE, createEmptyState: emptyState, normalizeState, beforeWrite: onStateWrite });
 
-// Every save records the "by the hour" rotation from this moment (pause, resume, new or removed
+// Every save records the 5-minute rotation from this moment (pause, resume, new or removed
 // agent) and lets the public thank-you route see the change at once (handlePublicLeadAgent).
 function onStateWrite(state) {
   Leads.recordPoolChange(state);
@@ -1253,6 +1253,9 @@ async function handlePublicLeadAgent(req, res, url) {
     const publicAgent = (agentId) => publicAgentCard(state.agents.find((item) => item.id === agentId));
     const owner = Leads.slotOwner(state, distribution, at);
     const next = Leads.slotOwner(state, distribution, Date.parse(owner.slotEnd));
+    // A thank-you page visit (the website always sends ?at=, a few seconds to two minutes ago):
+    // remember who was shown, so the lead goes to her even if its form was sent in the previous window.
+    if (raw && at >= Date.now() - 3 * 60 * 1000 && at <= Date.now() + 30 * 1000) Leads.rememberShown(at, owner.agentId);
     return json(res, 200, { ok: true, mode: "slots", at: new Date(at).toISOString(), agent: publicAgent(owner.agentId), slotStart: owner.slotStart, slotEnd: owner.slotEnd, next: publicAgent(next.agentId) });
   } catch (error) {
     return json(res, 500, { ok: false, error: "Could not read the lead distribution" });

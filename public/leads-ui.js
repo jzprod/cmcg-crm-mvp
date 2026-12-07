@@ -598,7 +598,7 @@ function renderLeads() {
   fillSlotNow();
 }
 
-// "By the hour" mode: who owns new form leads right now. Same answer as the website's
+// "Every 5 minutes" mode: who owns new form leads right now. Same answer as the website's
 // thank-you page, because both read GET /api/public/lead-agent. Fetched at most once a
 // minute (renderLeads runs on every search keystroke); saving the distribution resets it.
 const slotNow = { at: 0, text: "" };
@@ -619,7 +619,7 @@ async function fillSlotNow() {
   if (box) box.textContent = slotNow.text;
 }
 
-// "By the hour": the thank-you page shows the WhatsApp of the agent card. An agent in the
+// "Every 5 minutes": the thank-you page shows the WhatsApp of the agent card. An agent in the
 // rotation without one gets her leads, but the page shows no number during her hours.
 function slotWarningHtml(distribution) {
   const missing = leadAgents().filter((agent) => distribution.agents?.[agent.id]?.active !== false && String(agent.whatsapp || "").replace(/\D/g, "").length < 9);
@@ -1011,7 +1011,7 @@ function leadSettingsHtml() {
     ["balanced", "بالتساوي", "كل رسالة جديدة تذهب إلى المستشارة التي استلمت أقل اليوم."],
     ["weighted", "بالنسبة", "حسب وزن كل مستشارة (2 = الضعف)."],
     ["adset", "مستشارة الإعلان", "المستشارة المذكورة في اسم المجموعة الإعلانية، وإلا بالتساوي."],
-    ["slots", "بالساعة · صفحة الشكر", "كل ساعة لمستشارة، والترتيب يتبدّل كل يوم. صفحة الشكر في الموقع تعرض رقم نفس المستشارة التي ستأخذ الرسالة."],
+    ["slots", "تناوب كل 5 دقائق · صفحة الشكر", "المستشارات يتناوبن كل 5 دقائق (12 مرة في الساعة)، فتأخذ كل واحدة رسائل من كل الأوقات والإعلانات. صفحة الشكر في الموقع تعرض رقم نفس المستشارة التي ستأخذ الرسالة."],
     ["manual", "يدوي", "تصل الرسائل بدون مستشارة وتوزّعينها أنتِ."],
   ];
   const agentRows = leadAgents().map((agent) => {
