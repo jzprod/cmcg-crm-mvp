@@ -416,11 +416,56 @@ test("slots: the owner depends only on when the form was sent, never on when the
   assert.equal(Leads.slotOwner(state, nobody, "2026-12-07T14:00:00Z").agentId, "");
 });
 
+test("slots: pausing, resuming or adding an agent only changes forms sent from that moment on", () => {
+  const state = baseState(); // Souad and Wiam active, Hassan inactive
+  state.settings = { leadDistribution: Leads.normalizeDistribution({ mode: "slots" }) };
+  const T0 = Date.parse("2026-12-07T08:00:00Z");
+  assert.equal(Leads.recordPoolChange(state, T0), true);
+  assert.equal(Leads.recordPoolChange(state, T0 + 1000), false); // same rotation: no new record
+  const owner = (at) => Leads.slotOwner(state, state.settings.leadDistribution, at).agentId;
+  let souadHour = T0;
+  while (owner(souadHour) !== "souad") souadHour += 3600000;
+
+  // Souad is paused 10 minutes into her hour.
+  state.settings.leadDistribution = Leads.normalizeDistribution({ mode: "slots", agents: { souad: { active: false } } });
+  assert.equal(Leads.recordPoolChange(state, souadHour + 10 * 60000), true);
+  assert.equal(owner(souadHour + 5 * 60000), "souad"); // sent before the pause: keeps the agent the page showed
+  assert.equal(owner(souadHour + 15 * 60000), "wiam"); // sent after: the other agent
+  for (let h = 1; h <= 6; h += 1) assert.equal(owner(souadHour + 15 * 60000 + h * 3600000), "wiam");
+  // The sheet arrives hours later: the lead sent before the pause still goes to Souad.
+  const rows = [5, 15].map((minute, i) => sheetRow({ id: `l:p${i}`, created_time: new Date(souadHour + minute * 60000).toISOString(), phone_number: `p:+21261100000${i}` }));
+  Leads.ingestLeadRows(state, rows, { distribution: state.settings.leadDistribution, at: new Date(souadHour + 3 * 3600000) });
+  assert.deepEqual(state.crmLeads.map((lead) => lead.agentId), ["souad", "wiam"]);
+
+  // Everybody paused now: a form sent before still has its owner, one sent after has none.
+  state.settings.leadDistribution = Leads.normalizeDistribution({ mode: "slots", agents: { souad: { active: false }, wiam: { active: false } } });
+  Leads.recordPoolChange(state, souadHour + 2 * 3600000);
+  assert.equal(Leads.pickAgent(state, { createdAt: new Date(souadHour + 15 * 60000).toISOString() }, state.settings.leadDistribution), "wiam");
+  assert.equal(Leads.pickAgent(state, { createdAt: new Date(souadHour + 2 * 3600000 + 60000).toISOString() }, state.settings.leadDistribution), "");
+
+  // A new agent joins and Souad is back: three-way rotation from that moment, history untouched.
+  const joinAt = souadHour + 5 * 3600000;
+  state.agents.push({ id: "nadia", name: "Nadia" });
+  state.settings.leadDistribution = Leads.normalizeDistribution({ mode: "slots" });
+  Leads.recordPoolChange(state, joinAt);
+  const owners = new Set();
+  for (let h = 0; h < 72; h += 1) owners.add(owner(joinAt + 30 * 60000 + h * 3600000));
+  assert.deepEqual([...owners].sort(), ["nadia", "souad", "wiam"]);
+  assert.equal(owner(souadHour + 5 * 60000), "souad");
+  assert.equal(owner(souadHour + 15 * 60000), "wiam");
+  assert.deepEqual(state.settings.leadPool.map((entry) => entry.ids.join("+")), ["souad+wiam", "wiam", "", "nadia+souad+wiam"]);
+
+  // Deleted or deactivated since: she can't receive leads, her past slots go to the next agent of that rotation.
+  state.agents.find((agent) => agent.id === "souad").active = false;
+  assert.equal(owner(souadHour + 5 * 60000), "wiam");
+});
+
 test("the website's thank-you page reads the slot agent without a login, and only in slots mode", async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-slots-test-"));
   const dataFile = path.join(tempDir, "crm.json");
   const initial = baseState();
   initial.agents[0].whatsapp = "+212 605-737846";
+  initial.agents[0].aliases = ["Souade", "سعاد"];
   fs.writeFileSync(dataFile, JSON.stringify({ ...initial, settings: { leadDistribution: { mode: "balanced" } } }));
   const port = await freePort();
   const child = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
@@ -447,7 +492,7 @@ test("the website's thank-you page reads the slot agent without a login, and onl
   const slots = Leads.normalizeDistribution({ mode: "slots" });
   const expected = Leads.slotOwner(baseState(), slots, at);
   const expectedNext = Leads.slotOwner(baseState(), slots, expected.slotEnd);
-  const card = (id) => (id === "souad" ? { name: "Souad", whatsapp: "212605737846" } : { name: "Wiam", whatsapp: "" });
+  const card = (id) => (id === "souad" ? { name: "Souad", nameAr: "سعاد", whatsapp: "212605737846" } : { name: "Wiam", nameAr: "", whatsapp: "" });
   const answer = await ask(`?at=${encodeURIComponent(at)}`);
   assert.equal(answer.status, 200);
   assert.equal(answer.cache, "no-store");
@@ -459,4 +504,30 @@ test("the website's thank-you page reads the slot agent without a login, and onl
   assert.equal((await fetch(`${base}/api/crm-leads/import`, { method: "POST", headers: admin, body: JSON.stringify({ csv }) })).status, 200);
   const lead = (await (await fetch(`${base}/api/state`, { headers: admin })).json()).state.crmLeads.find((item) => item.externalId === "777");
   assert.equal(lead.agentId, expected.agentId);
+
+  // The website signs a contact card only for a number an active agent card holds.
+  assert.deepEqual((await ask("?number=0605737846")).data, { ok: true, agent: card("souad") });
+  assert.deepEqual((await ask("?number=0600000000")).data, { ok: true, agent: null });
+
+  // Pausing takes effect at once (no stale cache) for forms sent from now on; a form sent just
+  // before the pause keeps the agent it was shown.
+  const before = Date.now() - 1000;
+  const ownerBefore = Leads.slotOwner(baseState(), slots, before).agentId;
+  const other = ownerBefore === "souad" ? "wiam" : "souad";
+  const pause = await fetch(`${base}/api/settings/lead-distribution`, { method: "POST", headers: admin, body: JSON.stringify({ mode: "slots", agents: { [ownerBefore]: { active: false, weight: 1 }, [other]: { active: true, weight: 1 } } }) });
+  assert.equal(pause.status, 200);
+  assert.equal((await ask(`?at=${Date.now()}`)).data.agent.name, card(other).name);
+  assert.equal((await ask(`?at=${before}`)).data.agent.name, card(ownerBefore).name);
+
+  // A changed number and a new agent need no website change: the agent cards are the source.
+  const edit = await fetch(`${base}/api/agents/wiam`, { method: "PATCH", headers: admin, body: JSON.stringify({ name: "Wiam", whatsapp: "0705741382", aliases: "وئام", active: true }) });
+  assert.equal(edit.status, 200);
+  assert.deepEqual((await ask("?number=+212705741382")).data.agent, { name: "Wiam", nameAr: "وئام", whatsapp: "212705741382" });
+  const created = await fetch(`${base}/api/agents`, { method: "POST", headers: admin, body: JSON.stringify({ name: "Nadia", whatsapp: "06 61 22 33 44" }) });
+  assert.equal(created.status, 201);
+  const names = new Set();
+  for (let h = 0; h < 6; h += 1) names.add((await ask(`?at=${Date.now() + h * 3600000}`)).data.agent?.name);
+  assert.equal(names.has("Nadia"), true);
+  assert.equal(names.has(card(ownerBefore).name), false); // still paused
+  assert.deepEqual((await ask("?number=0661223344")).data.agent, { name: "Nadia", nameAr: "", whatsapp: "212661223344" });
 });

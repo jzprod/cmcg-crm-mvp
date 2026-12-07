@@ -177,7 +177,14 @@ function normalizeState(input) {
   return state;
 }
 
-const storage = createStorage({ dataFile: DATA_FILE, createEmptyState: emptyState, normalizeState });
+const storage = createStorage({ dataFile: DATA_FILE, createEmptyState: emptyState, normalizeState, beforeWrite: onStateWrite });
+
+// Every save records the "by the hour" rotation from this moment (pause, resume, new or removed
+// agent) and lets the public thank-you route see the change at once (handlePublicLeadAgent).
+function onStateWrite(state) {
+  Leads.recordPoolChange(state);
+  publicLeadAgentCache = { at: 0, state: null };
+}
 // Created lazily (helpers below are function declarations, hoisted).
 let integrationsInstance = null;
 function integrations() {
@@ -1211,28 +1218,39 @@ function resolveOutcomeTarget(state, level, targetId) {
 // The website's thank-you page (cmcg.ma/ar/merci) asks which agent owns the moment a
 // Meta form was sent (?at=ISO time or epoch ms, default now). Only the "slots"
 // distribution answers with an agent, so the page never shows an agent the CRM would
-// not pick; any other mode returns agent: null and the page shows no number. No login:
-// it returns only the agent's name and business WhatsApp, which the website shows anyway.
-// Agents + distribution are re-read at most every 15 s (the route is public: no full state read
-// per request); saving the distribution clears it at once.
+// not pick; any other mode returns agent: null and the page shows no number.
+// ?number=<WhatsApp> (any mode) says whether an active agent card holds that number: the
+// website signs a contact card only for numbers the CRM confirms.
+// No login: it returns only an agent's name, Arabic name (first alias in Arabic letters) and
+// the WhatsApp of her agent card, which the thank-you page shows anyway. The agent cards are
+// the only source of these numbers: a new agent or a changed number needs no website change.
+// Agents, distribution and rotation history are re-read at most every 15 s (public route: no
+// full state read per request); every save clears this at once (onStateWrite).
 let publicLeadAgentCache = { at: 0, state: null };
+function publicAgentCard(agent) {
+  if (!agent) return null;
+  const nameAr = (Array.isArray(agent.aliases) ? agent.aliases : []).find((alias) => /[؀-ۿ]/.test(alias)) || "";
+  return { name: agent.name, nameAr, whatsapp: Leads.normalizePhone(agent.whatsapp || "") };
+}
 async function handlePublicLeadAgent(req, res, url) {
   if (!storageReady) return json(res, 503, { ok: false, error: "CRM storage is starting. Try again in a moment." });
   try {
     if (!publicLeadAgentCache.state || Date.now() - publicLeadAgentCache.at > 15000) {
       const full = await storage.read();
-      publicLeadAgentCache = { at: Date.now(), state: { agents: full.agents || [], settings: { leadDistribution: full.settings?.leadDistribution || {} } } };
+      publicLeadAgentCache = { at: Date.now(), state: { agents: full.agents || [], settings: { leadDistribution: full.settings?.leadDistribution || {}, leadPool: full.settings?.leadPool || [] } } };
     }
     const state = publicLeadAgentCache.state;
     const distribution = Leads.normalizeDistribution(state.settings.leadDistribution);
+    const number = Leads.normalizePhone(cleanText(url.searchParams.get("number")));
+    if (number) {
+      const agent = state.agents.find((item) => item.active !== false && Leads.normalizePhone(item.whatsapp || "") === number);
+      return json(res, 200, { ok: true, agent: publicAgentCard(agent) });
+    }
     if (distribution.mode !== "slots") return json(res, 200, { ok: true, mode: distribution.mode, agent: null });
     const raw = cleanText(url.searchParams.get("at"));
     const parsed = !raw ? Date.now() : /^\d{10}$/.test(raw) ? Number(raw) * 1000 : /^\d{13}$/.test(raw) ? Number(raw) : Date.parse(raw);
     const at = Number.isFinite(parsed) && Math.abs(parsed - Date.now()) <= 7 * 24 * 60 * 60 * 1000 ? parsed : Date.now();
-    const publicAgent = (agentId) => {
-      const agent = state.agents.find((item) => item.id === agentId);
-      return agent ? { name: agent.name, whatsapp: String(agent.whatsapp || "").replace(/\D/g, "") } : null;
-    };
+    const publicAgent = (agentId) => publicAgentCard(state.agents.find((item) => item.id === agentId));
     const owner = Leads.slotOwner(state, distribution, at);
     const next = Leads.slotOwner(state, distribution, Date.parse(owner.slotEnd));
     return json(res, 200, { ok: true, mode: "slots", at: new Date(at).toISOString(), agent: publicAgent(owner.agentId), slotStart: owner.slotStart, slotEnd: owner.slotEnd, next: publicAgent(next.agentId) });
@@ -2076,7 +2094,6 @@ async function handleApi(req, res) {
       const body = await parseBody(req);
       state.settings.leadDistribution = Leads.normalizeDistribution({ ...state.settings.leadDistribution, ...body, templates: { ...state.settings.leadDistribution.templates, ...(body.templates || {}) } });
       await storage.write(state);
-      publicLeadAgentCache = { at: 0, state: null }; // the thank-you page follows the new mode at once
       return json(res, 200, { settings: state.settings });
     }
     if (method === "POST" && url.pathname === "/api/settings/channels") {

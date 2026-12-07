@@ -231,17 +231,63 @@ function distributionPool(state, distribution) {
 // slots: the owner depends only on WHEN the Meta form was sent (lead.createdAt), so the
 // website's thank-you page (cmcg.ma/ar/merci, via GET /api/public/lead-agent) shows the
 // same agent seconds after the form, before the sheet reaches the CRM. One-hour UTC slots
-// go round the active agents (ordered by id) and the order moves by one each day, so over
-// a cycle every agent covers every hour of the day equally.
+// go round the agents in the rotation (ordered by id) and the order moves by one each day,
+// so over a cycle every agent covers every hour of the day equally.
+//
+// The rotation itself has a history (settings.leadPool, recorded on every save by
+// recordPoolChange): pausing, resuming, adding or removing an agent changes the owner only
+// for forms sent from that moment on. A form sent before keeps the agent the thank-you page
+// showed, even when the sheet reaches the CRM later. Only an agent deleted or deactivated
+// since then (she can no longer receive leads) hands her slots to the next agent of that rotation.
 const SLOT_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const POOL_LOG_MAX = 300;
+const byId = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// Ids of the agents in the "by the hour" rotation right now (active, not paused, not hidden).
+function slotPoolIds(state, distribution = state?.settings?.leadDistribution) {
+  const slots = { ...normalizeDistribution(distribution || {}), mode: "slots" };
+  return distributionPool(state || {}, slots).map((agent) => String(agent.id)).sort(byId);
+}
+
+// Called on every save: appends { from, ids } when the rotation differs from the last record.
+function recordPoolChange(state, at = Date.now()) {
+  if (!state || typeof state !== "object") return false;
+  state.settings = state.settings && typeof state.settings === "object" ? state.settings : {};
+  const log = Array.isArray(state.settings.leadPool) ? state.settings.leadPool : [];
+  const ids = slotPoolIds(state);
+  const last = log[log.length - 1];
+  if (last && Array.isArray(last.ids) && last.ids.join("\n") === ids.join("\n")) return false;
+  state.settings.leadPool = [...log, { from: new Date(at).toISOString(), ids }].slice(-POOL_LOG_MAX);
+  return true;
+}
+
+// The rotation in effect at `ms`: the last record at or before it (before the first record, the
+// oldest one). No record yet: the current rotation.
+function poolIdsAt(state, ms, distribution) {
+  const log = (Array.isArray(state?.settings?.leadPool) ? state.settings.leadPool : [])
+    .filter((item) => item && Array.isArray(item.ids) && Number.isFinite(Date.parse(item.from)));
+  if (!log.length) return slotPoolIds(state, distribution);
+  let entry = log[0];
+  for (const item of log) {
+    if (Date.parse(item.from) <= ms) entry = item;
+    else break;
+  }
+  return entry.ids.map(String);
+}
+
 function slotOwner(state, distribution, at = Date.now()) {
   let ms = at instanceof Date ? at.getTime() : typeof at === "number" ? at : Date.parse(at);
   if (!Number.isFinite(ms)) ms = Date.now();
   const start = Math.floor(ms / SLOT_MS) * SLOT_MS;
-  const pool = distributionPool(state, distribution).sort((a, b) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
-  const owner = pool.length ? pool[(Math.floor(ms / SLOT_MS) + Math.floor(ms / DAY_MS)) % pool.length] : null;
-  return { agentId: owner?.id || "", slotStart: new Date(start).toISOString(), slotEnd: new Date(start + SLOT_MS).toISOString() };
+  const ids = poolIdsAt(state, ms, distribution);
+  const canReceive = new Set((state?.agents || []).filter((agent) => agent.active !== false).map((agent) => String(agent.id)));
+  let agentId = "";
+  if (ids.length) {
+    const index = (Math.floor(ms / SLOT_MS) + Math.floor(ms / DAY_MS)) % ids.length;
+    agentId = [...ids.slice(index), ...ids.slice(0, index)].find((id) => canReceive.has(id)) || "";
+  }
+  return { agentId, slotStart: new Date(start).toISOString(), slotEnd: new Date(start + SLOT_MS).toISOString() };
 }
 
 // Who gets the next lead. balanced: fewest leads today, then this week.
@@ -258,14 +304,15 @@ function nextAutoAssignTime() {
 function pickAgent(state, lead, distribution, at = new Date()) {
   const mode = distribution.mode;
   if (mode === "manual") return "";
+  // By the time the form was sent (Meta created_time) and the rotation of that moment, never by
+  // when the sheet arrived: an agent paused since then still gets the leads that saw her number.
+  if (mode === "slots") return slotOwner(state, distribution, Date.parse(lead.createdAt) || at).agentId;
   const pool = distributionPool(state, distribution);
   if (mode === "adset" && lead.adSetId) {
     const adSet = state.adSets.find((item) => item.id === lead.adSetId);
     if (adSet?.agentId && pool.some((agent) => agent.id === adSet.agentId)) return adSet.agentId;
   }
   if (!pool.length) return "";
-  // By the time the form was sent (Meta created_time), never by when the sheet arrived.
-  if (mode === "slots") return slotOwner(state, distribution, Date.parse(lead.createdAt) || at).agentId;
   // Rotation, not catch-up: only automatic assignments count (not transfers or
   // leads typed by hand), and an agent back from a pause never gets a backlog.
   const autoAssigned = (state.crmLeads || [])
@@ -760,6 +807,6 @@ function leadStats(state, at = new Date()) {
 module.exports = {
   formCampaignFor, applyManualSource, nextAutoAssignTime, createDemoLeads, removeDemoLeads, reattributeLeads, resyncLeadOutcomes, leadHadRdv, upsertWhatsappLead, recordWhatsappEcho, transferLeads, leadStats, appointmentError, OPENING,
   LEAD_STATUSES, CLOSED_STATUSES, DISTRIBUTION_MODES, DEFAULT_TEMPLATES,
-  normalizePhone, normalizeLeadRow, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, ingestLeadRows, tagIntake, updateLead, createManualLead,
+  normalizePhone, normalizeLeadRow, isTestRow, attributeLead, pickAgent, distributionPool, slotOwner, slotPoolIds, recordPoolChange, poolIdsAt, ingestLeadRows, tagIntake, updateLead, createManualLead,
   syncLeadOutcomes, normalizeDistribution, defaultDistribution, fillTemplate, leadVcard, channelOfCampaign,
 };

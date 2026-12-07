@@ -609,13 +609,21 @@ async function fillSlotNow() {
     try {
       const data = await (await fetch("/api/public/lead-agent", { cache: "no-store" })).json();
       const until = data.agent ? new Date(data.slotEnd).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "";
-      slotNow.text = data.agent ? `⏱️ الآن: ${data.agent.name} حتى ${until}${data.next ? ` · بعدها: ${data.next.name}` : ""}` : "";
+      const wa = /^\d{12}$/.test(data.agent?.whatsapp || "") ? ` (+${data.agent.whatsapp.slice(0, 3)} ${data.agent.whatsapp.slice(3, 6)}-${data.agent.whatsapp.slice(6)})` : " (بدون رقم)";
+      slotNow.text = data.agent ? `⏱️ الآن: ${data.agent.name}${wa} حتى ${until}${data.next ? ` · بعدها: ${data.next.name}` : ""}` : "⏸️ لا توجد مستشارة نشيطة: صفحة الشكر لا تعرض أي رقم.";
     } catch {
       slotNow.text = "";
     }
   }
   const box = document.querySelector("#leadsRoot [data-slot-now]");
   if (box) box.textContent = slotNow.text;
+}
+
+// "By the hour": the thank-you page shows the WhatsApp of the agent card. An agent in the
+// rotation without one gets her leads, but the page shows no number during her hours.
+function slotWarningHtml(distribution) {
+  const missing = leadAgents().filter((agent) => distribution.agents?.[agent.id]?.active !== false && String(agent.whatsapp || "").replace(/\D/g, "").length < 9);
+  return missing.length ? `<p class="la-warn-note">⚠️ بدون رقم واتساب في بطاقتها: ${missing.map((agent) => escapeHtml(leadAgentName(agent.id))).join("، ")}. تأخذ رسائلها في ساعاتها، لكن صفحة الشكر لا تعرض أي رقم. أضيفي الرقم في بطاقة المستشارة.</p>` : "";
 }
 
 // ---------- Admin: what each agent is doing ----------
@@ -1031,7 +1039,7 @@ function leadSettingsHtml() {
     </section>
     <form class="la-setting" data-lead-distribution-form><h3>2 · توزيع الرسائل</h3>
       <div class="la-modes">${modes.map(([key, label, hint]) => `<label class="la-mode${distribution.mode === key ? " is-on" : ""}"><input type="radio" name="mode" value="${key}" ${distribution.mode === key ? "checked" : ""} /><strong>${escapeHtml(label)}</strong><small>${escapeHtml(hint)}</small></label>`).join("")}</div>
-      ${distribution.mode === "slots" ? `<p class="la-hint" data-slot-now aria-live="polite"></p>` : ""}
+      ${distribution.mode === "slots" ? `<p class="la-hint" data-slot-now aria-live="polite"></p>${slotWarningHtml(distribution)}` : ""}
       <div class="table-wrap la-table-wrap"><table class="la-table"><thead><tr><th>المستشارة</th><th>نشيطة</th><th>الوزن</th><th>اليوم</th><th>7 أيام</th></tr></thead><tbody>${agentRows}</tbody></table></div>
       <button type="submit" class="la-confirm">حفظ التوزيع</button>
     </form>

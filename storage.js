@@ -5,7 +5,9 @@ function mysqlConfigured() {
   return ["DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME"].every((key) => String(process.env[key] || "").trim());
 }
 
-function createStorage({ dataFile, createEmptyState, normalizeState }) {
+// beforeWrite(state): optional, runs on the normalized state of every save (server.js uses it to
+// record the "by the hour" rotation, see Leads.recordPoolChange).
+function createStorage({ dataFile, createEmptyState, normalizeState, beforeWrite = null }) {
   const useMysql = mysqlConfigured();
   let pool = null;
 
@@ -82,6 +84,7 @@ function createStorage({ dataFile, createEmptyState, normalizeState }) {
 
   async function write(inputState) {
     const state = normalizeState(inputState);
+    if (beforeWrite) beforeWrite(state);
     state.meta.updatedAt = new Date().toISOString();
     const payload = JSON.stringify(state);
 
