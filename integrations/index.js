@@ -68,6 +68,9 @@ function createIntegrations({ storage, lock, Leads, helpers, env = process.env, 
     const sheet = settingsOf(state).sheetFeedback;
     let added = 0;
     for (const lead of state.crmLeads || []) {
+      // Sales Desk prospects (typed by agents, no verified ad source) are never sent
+      // to Meta: the existing event flow stays exactly as it was.
+      if (lead.desk) continue;
       if (sheet.enabled && SheetMap.eligibility(lead, sheet).eligible) {
         await store.cancelLeadStage(lead.id, "booked");
         await store.cancelLeadStage(lead.id, "registered");

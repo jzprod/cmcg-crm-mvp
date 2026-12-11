@@ -909,7 +909,7 @@ function transferLeads(state, { from = [], statuses = ["new"], to = [], by = "",
 function leadStats(state, at = new Date()) {
   const day = at.toISOString().slice(0, 10);
   const month = day.slice(0, 7);
-  const leads = state.crmLeads || [];
+  const leads = (state.crmLeads || []).filter((lead) => !lead.desk); // Sales Desk has its own figures
   const hidden = state.settings?.leadDistribution?.agents || {};
   return (state.agents || []).filter((agent) => agent.active !== false && !hidden[agent.id]?.hidden).map((agent) => {
     const mine = leads.filter((lead) => lead.agentId === agent.id);

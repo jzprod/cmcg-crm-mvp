@@ -80,6 +80,8 @@ Student, group, and payment tools are intentionally locked unless login variable
 
 See [HOSTINGER_DEPLOYMENT.md](HOSTINGER_DEPLOYMENT.md) for deployment, verification, and recovery steps.
 
+The Sales Desk (agent prospect sheet, agenda, RDV calendar) is documented in [SALES_DESK.md](SALES_DESK.md): environment variables, rollout, rollback and backups. The French guide for agents is [SALES_DESK_GUIDE_AGENTS.md](SALES_DESK_GUIDE_AGENTS.md).
+
 ## Daily Workflow
 
 1. Export the saved ad-level report from Meta Ads Manager for the reporting date.

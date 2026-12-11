@@ -51,7 +51,8 @@ const LEAD_UI = {
 };
 
 // ---------- helpers ----------
-const leadsList = () => (Array.isArray(state?.crmLeads) ? state.crmLeads : []);
+// Sales Desk prospects (desk: true) live in their own dashboard.
+const leadsList = () => (Array.isArray(state?.crmLeads) ? state.crmLeads.filter((lead) => !lead.desk) : []);
 const leadById = (id) => leadsList().find((lead) => lead.id === id) || null;
 const leadIsAdmin = () => currentUser?.role !== "sales";
 // Admin can look at an agent's screen ("view as"), read-only.
@@ -571,6 +572,8 @@ function handleDeepLink() {
   const leadId = params.get("lead");
   const call = params.get("call");
   if (!leadId && !call) return;
+  const view = window.location.hash.slice(1).split("&")[0].replace(/^view=/, "");
+  if (view && view !== "leads") return; // e.g. #view=desk&lead=… belongs to the Sales Desk
   history.replaceState(null, "", `${window.location.pathname}#view=leads`);
   if (call) window.location.href = `tel:+${call.replace(/[^\d]/g, "")}`;
   else if (leadById(leadId)) openLeadDetail(leadId);

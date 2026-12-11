@@ -24,6 +24,7 @@ const pageMeta = {
   agents: ["Agents", "Manage automatic ad-set assignment."],
   reports: ["Rapports", "Rapport détaillé par agent: publicité, ROI, closing, étudiants et paiements."],
   leads: ["Leads", "Leads du formulaire et de WhatsApp : appeler, fixer les RDV, rappeler et suivre jusqu'à l'inscription."],
+  desk: ["Sales Desk", "Tableau des prospects, agenda, rappels et RDV des agents."],
   export: ["Export & AI", "Extract detailed daily, weekly, or custom reports for Excel or an AI analyst."],
   data: ["Import & data", "Synchronize Meta Ads and protect your CRM data."],
   integrations: ["Integrations", "Meta Conversions API, automatic ad spend sync and the WhatsApp Cloud API webhook."],
@@ -1281,6 +1282,7 @@ function applyLanguage(root = document.body) {
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent || ["SCRIPT", "STYLE", "TEXTAREA"].includes(parent.tagName)) return NodeFilter.FILTER_REJECT;
+      if (parent.closest("[data-i18n-skip]")) return NodeFilter.FILTER_REJECT; // Sales Desk: French UI, own wording
       if (!node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
@@ -1309,13 +1311,23 @@ function applyLanguage(root = document.body) {
   });
 }
 
+// Panels a restricted login may open (null = every panel). The Sales Desk is
+// behind a feature flag: deskAccess comes from the server (/api/state).
+function allowedPanels() {
+  if (currentUser?.role === "manager") return ["desk"];
+  if (currentUser?.role === "sales") return window.deskAccess ? ["desk", "leads"] : ["leads"];
+  return null;
+}
 function applyRoleAccess() {
   const salesOnly = currentUser?.role === "sales";
+  const restricted = salesOnly || currentUser?.role === "manager";
+  const allowed = allowedPanels();
   document.body.classList.toggle("role-sales", salesOnly);
-  document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("hidden", salesOnly && tab.dataset.tab !== "leads"));
-  document.querySelectorAll("[data-open-import], [data-add-outcome], [data-go-performance], [data-seed-screenshot]").forEach((item) => item.classList.toggle("hidden", salesOnly));
-  document.querySelector(".period-card")?.classList.toggle("hidden", salesOnly);
-  if (salesOnly && !document.getElementById("leads")?.classList.contains("active")) showPanel("leads", false);
+  document.body.classList.toggle("role-manager", currentUser?.role === "manager");
+  document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("hidden", tab.dataset.tab === "desk" ? !(window.deskAccess || !restricted) : Boolean(allowed) && !allowed.includes(tab.dataset.tab)));
+  document.querySelectorAll("[data-open-import], [data-add-outcome], [data-go-performance], [data-seed-screenshot]").forEach((item) => item.classList.toggle("hidden", restricted));
+  document.querySelector(".period-card")?.classList.toggle("hidden", restricted);
+  if (allowed && !allowed.some((name) => document.getElementById(name)?.classList.contains("active"))) showPanel(allowed[0], false);
 }
 
 function normalizeState() {
@@ -1368,6 +1380,7 @@ async function load() {
   window.leadStats = Array.isArray(data.leadStats) ? data.leadStats : [];
   window.leadSheetSync = data.leadSheetSync || null;
   window.pushInfo = data.push || null;
+  window.deskAccess = Boolean(data.deskAccess);
   // The sales dashboard is always in Arabic.
   if (currentUser.role === "sales") currentLanguage = "ar";
   storageInfo = data.storage;
@@ -4423,8 +4436,8 @@ function renderStorage() {
   badge.querySelector("strong").textContent = storageInfo?.label || "Unknown";
   const userBadge = document.getElementById("userBadge");
   if (userBadge) {
-    userBadge.textContent = currentUser?.role === "sales" ? `Sales · ${currentUser.agentName || currentUser.label || "Agent"}` : "Admin";
-    userBadge.classList.toggle("sales", currentUser?.role === "sales");
+    userBadge.textContent = currentUser?.role === "sales" ? `Sales · ${currentUser.agentName || currentUser.label || "Agent"}` : currentUser?.role === "manager" ? (currentUser.label || "Responsable") : "Admin";
+    userBadge.classList.toggle("sales", currentUser?.role === "sales" || currentUser?.role === "manager");
   }
   document.getElementById("storageWarning").classList.toggle("hidden", persistent);
   document.getElementById("storageTitle").textContent = storageInfo?.label || "Unknown storage";
@@ -4504,9 +4517,11 @@ function render() {
 }
 
 function showPanel(name, updateHash = true) {
-  if (currentUser?.role === "sales" && name !== "leads") name = "leads";
+  const allowed = allowedPanels();
+  if (allowed && !allowed.includes(name)) name = allowed[0];
   document.querySelectorAll(".tab").forEach((item) => item.classList.toggle("active", item.dataset.tab === name));
   document.querySelectorAll(".panel").forEach((item) => item.classList.toggle("active", item.id === name));
+  document.body.classList.toggle("on-desk", name === "desk"); // the Desk has its own date filters
   const meta = pageMeta[name] || ["CMCG CRM", ""];
   document.getElementById("pageTitle").textContent = meta[0];
   document.getElementById("pageSubtitle").textContent = meta[1];

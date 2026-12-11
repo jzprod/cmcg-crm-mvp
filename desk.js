@@ -1,0 +1,1448 @@
+// CMCG Sales Desk: the sales agents' replacement for the printed A4 lead sheet
+// (N° | Téléphone | Nom | Niveau | Formation | Ville | Statut).
+//
+// Scope: prospects the agents enter themselves (incoming calls, WhatsApp chats,
+// walk-ins, referrals, paper backfill). Google-Sheet / Meta form leads stay on the
+// existing Leads page. Desk prospects live in the same table as every other lead
+// (state.crmLeads, flagged `desk: true`), so there is one lead record per person.
+// Callbacks/reminders (state.deskTasks) and appointments (state.deskAppointments)
+// are separate records that point at the lead.
+//
+// Four separate concepts are stored on the lead and kept in step by `applyAction`:
+//   stage          lead.status (the existing CRM statuses) + lead.registration
+//   contact outcome lead.outcome  { code, at, by }  (latest attempt only; every
+//                  attempt is also an "attempt" event in lead.history)
+//   qualification  lead.qualification { code, reason, at, by }
+//   next action    lead.nextAction { type, dueAt, taskId, appointmentId }
+//
+// Times: stored as UTC ISO strings. Entered and displayed in Africa/Casablanca
+// (local strings "YYYY-MM-DDTHH:MM"). lead.appointmentAt / lead.callbackAt keep
+// the local format the rest of the CRM already uses.
+//
+// Nothing here sends a message to a prospect. Taps on Appeler / WhatsApp are logged
+// as "tap" events and never count as a conversation.
+"use strict";
+
+const crypto = require("crypto");
+const Leads = require("./leads");
+
+// ---------------------------------------------------------------- helpers
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const pad = (n) => String(n).padStart(2, "0");
+const newId = (prefix) => `${prefix}_${crypto.randomBytes(8).toString("hex")}`;
+const nowIso = (ms) => new Date(ms === undefined ? Date.now() : ms).toISOString();
+function clean(value, max = 200) {
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+}
+function cleanNote(value, max = 2000) {
+  return String(value ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim().slice(0, max);
+}
+function fold(value) {
+  return clean(value).toLocaleLowerCase("fr").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9؀-ۿ]+/g, " ").trim();
+}
+function uniqueList(values, max = 80, len = 60) {
+  const seen = new Set();
+  const out = [];
+  (Array.isArray(values) ? values : String(values || "").split(/\n|,/)).forEach((value) => {
+    const text = clean(value, len);
+    const key = fold(text);
+    if (!text || seen.has(key)) return;
+    seen.add(key);
+    out.push(text);
+  });
+  return out.slice(0, max);
+}
+
+class DeskError extends Error {
+  constructor(status, message, extra = {}) {
+    super(message);
+    this.status = status;
+    this.extra = extra;
+  }
+}
+
+// ---------------------------------------------------------------- time (Africa/Casablanca)
+const LOCAL_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+function casaLocal(value) {
+  const ms = typeof value === "number" ? value : Date.parse(value || "");
+  if (!Number.isFinite(ms)) return "";
+  const p = Leads.moroccoParts(ms);
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
+}
+function casaDay(value) { return casaLocal(value).slice(0, 10); }
+function casaTime(value) { return casaLocal(value).slice(11, 16); }
+// "2026-12-11T15:30" (Casablanca) -> UTC ISO. "" when the text is not a real time.
+function casaToUtc(local) {
+  const match = String(local || "").match(LOCAL_RE);
+  if (!match) return "";
+  const [year, month, day, hour, minute] = match.slice(1).map(Number);
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day || hour > 23 || minute > 59) return "";
+  const wanted = Date.UTC(year, month - 1, day, hour, minute);
+  let ms = wanted;
+  for (let i = 0; i < 3; i += 1) {
+    const seen = Leads.moroccoParts(ms);
+    ms += wanted - Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute);
+  }
+  return new Date(ms).toISOString();
+}
+function addDays(day, count) {
+  const [y, m, d] = String(day).split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + count)).toISOString().slice(0, 10);
+}
+const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+function weekdayOf(day) {
+  const [y, m, d] = String(day).split("-").map(Number);
+  return WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+// "2026-12-11T15:30" -> "ven. 11 déc. à 15:30" (text stored in tasks and history).
+const FR_DAYS = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
+const FR_MONTHS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+function frLocal(local) {
+  const match = String(local || "").match(LOCAL_RE);
+  if (!match) return String(local || "");
+  const [year, month, day] = match.slice(1, 4).map(Number);
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return `${FR_DAYS[weekday]} ${day} ${FR_MONTHS[month - 1]} à ${match[4]}:${match[5]}`;
+}
+function weekStart(day) {
+  const index = (WEEKDAYS.indexOf(weekdayOf(day)) + 6) % 7; // Monday = 0
+  return addDays(day, -index);
+}
+function hhmmToMinutes(value) {
+  const match = String(value || "").match(/^(\d{2}):(\d{2})$/);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+}
+
+// ---------------------------------------------------------------- vocabulary
+// Stage shown to the agent, derived from the existing CRM status.
+const STAGES = {
+  nouveau: "Nouveau",
+  en_contact: "En cours de contact",
+  en_discussion: "En discussion",
+  rdv: "RDV fixé",
+  visite: "Visite effectuée",
+  inscription: "Inscription en cours",
+  inscrit: "Inscrit",
+  perdu: "Perdu / Clôturé",
+};
+const STAGE_OF_STATUS = {
+  new: "nouveau", no_answer: "en_contact", callback: "en_contact", contacted: "en_discussion",
+  booked: "rdv", visited: "visite", registered: "inscrit",
+  not_interested: "perdu", other_city: "perdu", not_qualified: "perdu", wrong_number: "perdu",
+};
+const CLOSED = new Set(["registered", "not_interested", "other_city", "not_qualified", "wrong_number"]);
+const OUTCOMES = {
+  answered: "A répondu",
+  no_answer: "Sans réponse",
+  voicemail: "Boîte vocale (BV)",
+  busy: "Occupé",
+  wrong_number: "Numéro incorrect",
+  callback_requested: "A demandé un rappel",
+  not_interested: "Pas intéressé",
+  other: "Autre",
+};
+const UNREACHED = new Set(["no_answer", "voicemail", "busy"]);
+const QUALIFICATIONS = {
+  qualifie: "Qualifié",
+  a_verifier: "À vérifier",
+  hors_zone: "Hors zone",
+  mauvais_profil: "Mauvais profil",
+  mauvaise_formation: "Mauvaise formation",
+  numero_invalide: "Numéro invalide",
+  non_interesse: "Non intéressé",
+  autre: "Autre raison",
+};
+const NEXT_ACTIONS = {
+  appeler: "Appeler",
+  rappeler: "Rappeler",
+  confirmer_rdv: "Confirmer RDV",
+  presence: "Noter la présence",
+  reprogrammer_rdv: "Reprogrammer RDV",
+  verifier_inscription: "Vérifier inscription",
+  aucune: "Aucune action",
+};
+const APPT_STATUSES = {
+  fixe: "RDV fixé",
+  a_confirmer: "À confirmer",
+  confirme: "Confirmé",
+  reporte: "Reporté",
+  annule: "Annulé",
+  non_presente: "Non présenté",
+  visite: "Visite effectuée",
+};
+const APPT_ACTIVE = new Set(["fixe", "a_confirmer", "confirme"]);
+const TASK_TYPES = { callback: "Rappel", follow_up: "Relance", confirm_rdv: "Confirmer le RDV" };
+const ACTIONS = ["rdv", "bv", "no_answer", "busy", "callback", "interested", "not_interested", "other_city", "wrong_number", "not_qualified", "registered", "note"];
+const ROLES = new Set(["admin", "manager", "sales"]);
+
+const DEFAULT_CONFIG = {
+  enabled: false, // feature flag: off until the admin turns it on
+  agents: [], // rollout: agent ids allowed; empty = every agent once enabled
+  cities: ["Tanger", "Tétouan", "M'diq", "Fnideq", "Martil", "Larache", "Asilah", "Ksar El Kébir", "Chefchaouen", "Al Hoceïma", "Rabat", "Casablanca", "Autre"],
+  levels: ["Sans bac", "Niveau bac", "Bac", "Bac+2", "Licence / Bac+3", "Master / Bac+5", "Professionnel en poste"],
+  extraFormations: [], // interests not (yet) a programme in Groupes & paiements
+  channels: ["Appel entrant", "WhatsApp", "Visite au centre", "Recommandation", "Messenger / Instagram", "Fiche papier", "Autre"],
+  lostReasons: ["Prix", "Horaires", "Formation", "Distance", "Projet abandonné", "Autre"],
+  hours: { open: "11:00", lastSlot: "19:30", slotMinutes: 30, closedDays: [] },
+  slotCapacity: 3, // RDVs the centre can receive in the same slot
+  presets: { afternoon: "15:00", tomorrow: "11:00" },
+  confirm: { enabled: true, dayBeforeAt: "17:00" },
+  followUp: { suggestAfterMinutes: 120, minGapMinutes: 120 },
+  reminders: { push: true, overdueAfterMinutes: 30 },
+  rules: {}, // per formation id: { cities: [], online: false, levels: [], note: "" }
+  goals: { team: { dailyContacts: 0, weeklyRdv: 0, monthlyRegistrations: 0 }, agents: {} },
+  goalLog: [],
+  permissions: { managerVerifiesRegistrations: true, managerReassigns: true, managerEditsConfig: false },
+};
+const GOAL_FIELDS = ["dailyContacts", "weeklyRdv", "monthlyRegistrations"];
+
+function normalizeHours(input = {}) {
+  const base = DEFAULT_CONFIG.hours;
+  const open = /^\d{2}:\d{2}$/.test(input.open) ? input.open : base.open;
+  const lastSlot = /^\d{2}:\d{2}$/.test(input.lastSlot) && input.lastSlot > open ? input.lastSlot : base.lastSlot;
+  const slotMinutes = [15, 20, 30, 45, 60].includes(Number(input.slotMinutes)) ? Number(input.slotMinutes) : base.slotMinutes;
+  const closedDays = (Array.isArray(input.closedDays) ? input.closedDays : []).filter((day) => WEEKDAYS.includes(day));
+  return { open, lastSlot, slotMinutes, closedDays: [...new Set(closedDays)] };
+}
+function normalizeGoals(input = {}) {
+  const one = (value = {}) => Object.fromEntries(GOAL_FIELDS.map((field) => [field, Math.max(0, Math.min(10000, Math.round(Number(value[field]) || 0)))]));
+  const agents = {};
+  Object.entries(input.agents || {}).forEach(([agentId, value]) => { if (/^[\w-]{1,80}$/.test(agentId)) agents[agentId] = one(value); });
+  return { team: one(input.team), agents };
+}
+function normalizeRules(input = {}) {
+  const out = {};
+  Object.entries(input || {}).forEach(([formationId, rule]) => {
+    if (!/^[\w-]{1,80}$/.test(formationId) || !rule || typeof rule !== "object") return;
+    out[formationId] = {
+      cities: uniqueList(rule.cities, 60),
+      online: rule.online === true,
+      levels: uniqueList(rule.levels, 30),
+      note: clean(rule.note, 300),
+      active: rule.active !== false,
+    };
+  });
+  return out;
+}
+function normalizeConfig(input = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  const list = (key) => {
+    const values = uniqueList(src[key] === undefined ? DEFAULT_CONFIG[key] : src[key]);
+    return values.length ? values : [...DEFAULT_CONFIG[key]];
+  };
+  const time = (value, fallback) => (/^\d{2}:\d{2}$/.test(value || "") ? value : fallback);
+  return {
+    enabled: src.enabled === true,
+    agents: uniqueList(src.agents, 50, 80),
+    cities: list("cities"),
+    levels: list("levels"),
+    extraFormations: uniqueList(src.extraFormations || [], 80, 80),
+    channels: list("channels"),
+    lostReasons: list("lostReasons"),
+    hours: normalizeHours(src.hours),
+    slotCapacity: Math.max(1, Math.min(50, Math.round(Number(src.slotCapacity) || DEFAULT_CONFIG.slotCapacity))),
+    presets: { afternoon: time(src.presets?.afternoon, "15:00"), tomorrow: time(src.presets?.tomorrow, "11:00") },
+    confirm: { enabled: src.confirm?.enabled !== false, dayBeforeAt: time(src.confirm?.dayBeforeAt, "17:00") },
+    followUp: {
+      suggestAfterMinutes: Math.max(15, Math.min(7 * 1440, Math.round(Number(src.followUp?.suggestAfterMinutes) || 120))),
+      minGapMinutes: Math.max(0, Math.min(7 * 1440, Math.round(Number(src.followUp?.minGapMinutes ?? 120)))),
+    },
+    reminders: { push: src.reminders?.push !== false, overdueAfterMinutes: Math.max(5, Math.min(1440, Math.round(Number(src.reminders?.overdueAfterMinutes) || 30))) },
+    rules: normalizeRules(src.rules),
+    goals: normalizeGoals(src.goals || {}),
+    goalLog: (Array.isArray(src.goalLog) ? src.goalLog : []).slice(-500),
+    permissions: {
+      managerVerifiesRegistrations: src.permissions?.managerVerifiesRegistrations !== false,
+      managerReassigns: src.permissions?.managerReassigns !== false,
+      managerEditsConfig: src.permissions?.managerEditsConfig === true,
+    },
+  };
+}
+
+// Adds the Desk collections to the CRM state (non-destructive: existing records
+// are never removed or rewritten).
+function normalizeDesk(state) {
+  state.settings = state.settings || {};
+  state.settings.desk = normalizeConfig(state.settings.desk || {});
+  state.deskTasks = Array.isArray(state.deskTasks) ? state.deskTasks : [];
+  state.deskAppointments = Array.isArray(state.deskAppointments) ? state.deskAppointments : [];
+  state.deskNotices = Array.isArray(state.deskNotices) ? state.deskNotices.slice(-400) : [];
+  return state;
+}
+const configOf = (state) => state.settings?.desk || normalizeConfig({});
+
+// Training programmes come from Groupes & paiements (state.programs); extra
+// interests can be added in the Desk settings.
+function formationsOf(state) {
+  const cfg = configOf(state);
+  const programs = (state.programs || []).filter((program) => program.name && program.active !== false).map((program) => ({ id: program.id, name: program.name, program: true }));
+  const names = new Set(programs.map((item) => fold(item.name)));
+  const extras = cfg.extraFormations.filter((name) => !names.has(fold(name))).map((name) => ({ id: `x-${fold(name).replace(/\s+/g, "-").slice(0, 60)}`, name, program: false }));
+  return [...programs, ...extras].map((item) => ({ ...item, rule: cfg.rules[item.id] || null, active: cfg.rules[item.id]?.active !== false }));
+}
+function resolveFormation(state, body) {
+  const all = formationsOf(state);
+  const byId = all.find((item) => item.id === clean(body.formationId, 80));
+  if (byId) return { formationId: byId.id, formation: byId.name };
+  const text = clean(body.formation, 80);
+  if (!text) return { formationId: "", formation: "" };
+  const byName = all.find((item) => fold(item.name) === fold(text));
+  return byName ? { formationId: byName.id, formation: byName.name } : { formationId: "", formation: text };
+}
+
+// ---------------------------------------------------------------- access
+function deskEnabledFor(state, context) {
+  if (process.env.SALES_DESK_DISABLED === "1") return false; // emergency kill switch, no deploy needed
+  // Admin and manager always: they prepare and supervise the rollout.
+  if (context.role === "admin" || context.role === "manager") return true;
+  const cfg = configOf(state);
+  if (context.role !== "sales" || !context.agentId || !cfg.enabled) return false;
+  return !cfg.agents.length || cfg.agents.includes(context.agentId);
+}
+function actorOf(context) {
+  return {
+    role: ROLES.has(context.role) ? context.role : "sales",
+    agentId: context.role === "sales" ? context.agentId || "" : "",
+    by: context.label || context.username || context.role,
+  };
+}
+const isSupervisor = (actor) => actor.role === "admin" || actor.role === "manager";
+function canSeeLead(lead, actor) {
+  if (!lead?.desk || lead.demo) return false;
+  return isSupervisor(actor) || (actor.agentId && lead.agentId === actor.agentId);
+}
+function deskLeads(state) { return (state.crmLeads || []).filter((lead) => lead.desk && !lead.demo); }
+function visibleLeads(state, actor) { return deskLeads(state).filter((lead) => canSeeLead(lead, actor)); }
+function leadForActor(state, leadId, actor) {
+  const lead = (state.crmLeads || []).find((item) => item.id === leadId);
+  // Same answer for "missing" and "not yours": no enumeration of other agents' leads.
+  if (!lead || !canSeeLead(lead, actor)) throw new DeskError(404, "Prospect introuvable");
+  return lead;
+}
+function permission(state, actor, key) {
+  if (actor.role === "admin") return true;
+  return actor.role === "manager" && configOf(state).permissions[key] === true;
+}
+
+// ---------------------------------------------------------------- history (append-only)
+function pushEvent(lead, type, details, actor, source = "human") {
+  lead.history = Array.isArray(lead.history) ? lead.history : [];
+  lead.history.push({ at: nowIso(), type, by: actor?.by || "", byRole: actor?.role || "", source, ...details });
+}
+function touch(lead, actor) {
+  lead.rev = Number(lead.rev || 0) + 1;
+  lead.updatedAt = nowIso();
+  lead.lastEditBy = actor?.by || "";
+}
+// Concurrent editing: the client sends the revision it displayed. A different
+// revision means someone else saved in between: refuse, never overwrite silently.
+function checkRev(lead, rev) {
+  if (rev === undefined || rev === null || rev === "") return;
+  if (Number(rev) !== Number(lead.rev || 0)) {
+    const when = casaTime(lead.updatedAt);
+    throw new DeskError(409, `Cette fiche vient d'être modifiée${lead.lastEditBy ? ` par ${lead.lastEditBy}` : ""}${when ? ` à ${when}` : ""}. Vos changements n'ont pas été enregistrés : vérifiez la fiche puis recommencez.`, { conflict: true, leadId: lead.id, rev: lead.rev || 0 });
+  }
+}
+
+// ---------------------------------------------------------------- phone & duplicates
+function phoneCheck(raw) {
+  const phone = Leads.normalizePhone(raw);
+  if (!phone || phone.length < 8) return { phone: "", error: "Numéro incomplet : saisissez au moins 8 chiffres." };
+  if (phone.length > 15) return { phone: "", error: "Numéro trop long." };
+  if (phone.startsWith("212") && !/^212[5-8]\d{8}$/.test(phone)) return { phone, warning: "Format marocain inhabituel : vérifiez le numéro." };
+  if (!phone.startsWith("212")) return { phone, warning: "Numéro étranger." };
+  return { phone };
+}
+function phoneDisplay(phone) {
+  const digits = String(phone || "");
+  if (/^212\d{9}$/.test(digits)) return `0${digits.slice(3, 4)} ${digits.slice(4, 6)} ${digits.slice(6, 8)} ${digits.slice(8, 10)} ${digits.slice(10, 12)}`;
+  return digits ? `+${digits}` : "";
+}
+function agentName(state, agentId) { return (state.agents || []).find((agent) => agent.id === agentId)?.name || ""; }
+// Every lead (Desk or form/WhatsApp) and every student with this phone. Agents see
+// who owns the record and its stage, not other agents' notes or history.
+function findDuplicates(state, rawPhone, { excludeId = "", actor = null } = {}) {
+  const phone = Leads.normalizePhone(rawPhone);
+  if (!phone || phone.length < 8) return [];
+  const out = [];
+  (state.crmLeads || []).forEach((lead) => {
+    if (lead.demo || lead.id === excludeId || lead.phone !== phone) return;
+    const mine = actor ? (isSupervisor(actor) || lead.agentId === actor.agentId) : true;
+    out.push({
+      kind: "lead", id: lead.id, desk: Boolean(lead.desk), source: lead.desk ? "Sales Desk" : lead.source === "whatsapp" ? "WhatsApp" : "Formulaire Meta",
+      name: clean(lead.name, 60).split(" ")[0] || "", ownerId: lead.agentId || "", ownerName: agentName(state, lead.agentId) || "Non attribué",
+      status: lead.status, stage: STAGES[stageOf(lead)], createdAt: lead.createdAt, formation: mine ? lead.formation || "" : "", mine, canOpen: mine && Boolean(lead.desk),
+    });
+  });
+  (state.students || []).forEach((student) => {
+    if (Leads.normalizePhone(student.phone) !== phone) return;
+    out.push({ kind: "student", id: student.id, name: clean(student.name, 60).split(" ")[0] || "", registeredAt: student.registeredAt || "", ownerName: agentName(state, student.agentId) || "" });
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------- stage helpers
+function stageOf(lead) {
+  if (lead.status !== "registered" && lead.registration?.status === "pending") return "inscription";
+  return STAGE_OF_STATUS[lead.status] || "nouveau";
+}
+function attempts(lead) { return (lead.history || []).filter((item) => item.type === "attempt"); }
+function tasksOf(state, leadId, { open = false, types = null } = {}) {
+  return (state.deskTasks || []).filter((task) => task.leadId === leadId && (!open || task.status === "open") && (!types || types.includes(task.type)));
+}
+function appointmentsOf(state, leadId) {
+  return (state.deskAppointments || []).filter((appt) => appt.leadId === leadId).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+}
+function activeAppointment(state, leadId) {
+  return appointmentsOf(state, leadId).filter((appt) => APPT_ACTIVE.has(appt.status)).pop() || null;
+}
+function computeNextAction(state, lead, nowMs = Date.now()) {
+  if (lead.registration?.status === "pending" && lead.status !== "registered") return { type: "verifier_inscription", dueAt: "" };
+  const appt = activeAppointment(state, lead.id);
+  if (appt && Date.parse(appt.startAt) < nowMs - 30 * MINUTE) return { type: "presence", dueAt: appt.startAt, appointmentId: appt.id };
+  const open = tasksOf(state, lead.id, { open: true }).sort((a, b) => (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
+  const task = open[0];
+  if (task) return { type: task.type === "confirm_rdv" ? "confirmer_rdv" : "rappeler", dueAt: task.dueAt || "", taskId: task.id };
+  if (appt) return { type: "aucune", dueAt: appt.startAt, appointmentId: appt.id };
+  if (lead.doNotContact || CLOSED.has(lead.status)) return { type: "aucune", dueAt: "" };
+  if (["new", "no_answer"].includes(lead.status)) return { type: "appeler", dueAt: "" };
+  return { type: "aucune", dueAt: "" };
+}
+function refreshNextAction(state, lead) { lead.nextAction = computeNextAction(state, lead); }
+
+// ---------------------------------------------------------------- tasks
+function newTask(state, lead, { type, dueAt, note, appointmentId = "" }, actor) {
+  const task = {
+    id: newId("tsk"), leadId: lead.id, agentId: lead.agentId || "", type, dueAt: dueAt || "", status: "open",
+    note: cleanNote(note, 500), appointmentId, createdAt: nowIso(), createdBy: actor.by, history: [], notifiedAt: "", overdueNotifiedAt: "",
+  };
+  state.deskTasks.push(task);
+  return task;
+}
+function closeTasks(state, lead, types, status, actor, note) {
+  const closed = [];
+  tasksOf(state, lead.id, { open: true, types }).forEach((task) => {
+    task.status = status;
+    task[status === "done" ? "doneAt" : "cancelledAt"] = nowIso();
+    task[status === "done" ? "doneBy" : "cancelledBy"] = actor.by;
+    task.history.push({ at: nowIso(), by: actor.by, type: status, note: note || "" });
+    closed.push(task);
+  });
+  return closed;
+}
+// Resolves a callback choice into a UTC time ("" = date à préciser).
+function resolveDue(state, { preset, at }, nowMs = Date.now()) {
+  const cfg = configOf(state);
+  const today = casaDay(nowMs);
+  const roundUp = (ms) => Math.ceil(ms / (5 * MINUTE)) * 5 * MINUTE;
+  if (preset === "unscheduled") return "";
+  if (preset === "30m") return nowIso(roundUp(nowMs + 30 * MINUTE));
+  if (preset === "1h") return nowIso(roundUp(nowMs + HOUR));
+  if (preset === "2h") return nowIso(roundUp(nowMs + 2 * HOUR));
+  if (preset === "afternoon") {
+    const target = Date.parse(casaToUtc(`${today}T${cfg.presets.afternoon}`));
+    if (target - 10 * MINUTE > nowMs) return nowIso(target);
+    const later = roundUp(nowMs + HOUR);
+    if (casaTime(later) > cfg.hours.lastSlot || casaDay(later) !== today) throw new DeskError(400, "L'après-midi est passé : choisissez Demain ou une date précise.");
+    return nowIso(later);
+  }
+  if (preset === "tomorrow") {
+    let day = addDays(today, 1);
+    for (let i = 0; i < 7 && cfg.hours.closedDays.includes(weekdayOf(day)); i += 1) day = addDays(day, 1);
+    return casaToUtc(`${day}T${cfg.presets.tomorrow}`);
+  }
+  const iso = casaToUtc(clean(at, 20));
+  if (!iso) throw new DeskError(400, "Choisissez une date et une heure valides.");
+  const ms = Date.parse(iso);
+  if (ms < nowMs - 5 * MINUTE) throw new DeskError(400, "Cette heure est déjà passée.");
+  if (ms > nowMs + 366 * DAY) throw new DeskError(400, "Choisissez une date dans les 12 prochains mois.");
+  return iso;
+}
+function scheduleCallback(state, lead, payload, actor, { talked = true } = {}) {
+  const dueAt = resolveDue(state, payload);
+  const note = cleanNote(payload.note, 500);
+  const [existing] = tasksOf(state, lead.id, { open: true, types: ["callback", "follow_up"] });
+  let task = existing;
+  if (task) {
+    task.history.push({ at: nowIso(), by: actor.by, type: "rescheduled", from: task.dueAt, to: dueAt, note });
+    task.dueAt = dueAt;
+    task.type = "callback";
+    task.notifiedAt = "";
+    task.overdueNotifiedAt = "";
+    if (note) task.note = note;
+  } else {
+    task = newTask(state, lead, { type: "callback", dueAt, note }, actor);
+  }
+  if (["new", "no_answer", "contacted", "callback"].includes(lead.status)) {
+    Leads.updateLead(state, lead, { status: "callback", callbackAt: dueAt ? casaLocal(dueAt) : "" }, actor.by);
+  } else {
+    lead.callbackAt = dueAt ? casaLocal(dueAt) : "";
+  }
+  if (talked) setOutcome(lead, "callback_requested", actor);
+  pushEvent(lead, "callback_scheduled", { dueAt, unscheduled: !dueAt, taskId: task.id, note }, actor);
+  return task;
+}
+
+// ---------------------------------------------------------------- appointments
+function slotError(state, local, nowMs = Date.now()) {
+  const cfg = configOf(state);
+  const iso = casaToUtc(local);
+  if (!iso) return "Choisissez une date et une heure valides pour le RDV.";
+  const ms = Date.parse(iso);
+  if (ms < nowMs - 5 * MINUTE) return "Cette heure est déjà passée.";
+  if (ms > nowMs + 366 * DAY) return "Choisissez une date dans les 12 prochains mois.";
+  const time = local.slice(11, 16);
+  if (time < cfg.hours.open || time > cfg.hours.lastSlot) return `Le centre reçoit de ${cfg.hours.open} à ${cfg.hours.lastSlot} (dernier RDV).`;
+  if (cfg.hours.closedDays.includes(weekdayOf(local.slice(0, 10)))) return "Le centre est fermé ce jour-là.";
+  return "";
+}
+function conflictsFor(state, local, agentId, excludeIds = []) {
+  const cfg = configOf(state);
+  const same = (state.deskAppointments || []).filter((appt) => APPT_ACTIVE.has(appt.status) && appt.local === local && !excludeIds.includes(appt.id));
+  const out = [];
+  const agentClash = same.filter((appt) => agentId && appt.agentId === agentId);
+  if (agentClash.length) out.push({ type: "agent", message: `${agentName(state, agentId) || "Cet agent"} a déjà un RDV à ${local.slice(11, 16)} ce jour-là.` });
+  if (same.length >= cfg.slotCapacity) out.push({ type: "capacity", message: `Le créneau de ${local.slice(11, 16)} est complet (${same.length}/${cfg.slotCapacity} RDV).` });
+  return out;
+}
+function bookAppointment(state, lead, payload, actor) {
+  const local = clean(payload.at, 20);
+  const error = slotError(state, local);
+  if (error) throw new DeskError(400, error);
+  let agentId = lead.agentId || "";
+  if (isSupervisor(actor) && payload.agentId) {
+    if (!(state.agents || []).some((agent) => agent.id === payload.agentId)) throw new DeskError(400, "Choisissez un agent valide.");
+    agentId = payload.agentId;
+  }
+  const previous = activeAppointment(state, lead.id);
+  const conflicts = conflictsFor(state, local, agentId, previous ? [previous.id] : []);
+  if (conflicts.length && payload.force !== true) throw new DeskError(409, conflicts.map((item) => item.message).join(" "), { conflicts, canForce: true });
+  const note = cleanNote(payload.note, 500);
+  const appt = {
+    id: newId("rdv"), leadId: lead.id, agentId, startAt: casaToUtc(local), local, status: "fixe", note,
+    createdAt: nowIso(), createdBy: actor.by, rescheduledFrom: previous?.id || "", rescheduledTo: "", forced: conflicts.length > 0,
+    history: [{ at: nowIso(), by: actor.by, to: "fixe", note }],
+  };
+  if (previous) {
+    previous.history.push({ at: nowIso(), by: actor.by, from: previous.status, to: "reporte", note: `Reporté au ${frLocal(local)}` });
+    previous.status = "reporte";
+    previous.rescheduledTo = appt.id;
+    closeTasks(state, lead, ["confirm_rdv"], "cancelled", actor, "RDV reporté");
+  }
+  state.deskAppointments.push(appt);
+  // Status through the shared lead logic (bookedAt, outcomes, history); the time is
+  // set here because the Desk opening hours are configurable.
+  if (lead.status !== "booked" && lead.status !== "registered") Leads.updateLead(state, lead, { status: "booked" }, actor.by);
+  lead.appointmentAt = local;
+  lead.remindedAt = "";
+  if (!lead.bookedAt) lead.bookedAt = nowIso();
+  Leads.syncLeadOutcomes(state, lead);
+  closeTasks(state, lead, ["callback", "follow_up"], "done", actor, previous ? "RDV reporté" : "RDV fixé");
+  lead.callbackAt = "";
+  const cfg = configOf(state);
+  const today = casaDay(Date.now());
+  // Confirmation the day before, only when that moment is still ahead: an RDV
+  // booked this evening for tomorrow was just agreed on the phone.
+  const confirmAt = casaToUtc(`${addDays(local.slice(0, 10), -1)}T${cfg.confirm.dayBeforeAt}`);
+  if (cfg.confirm.enabled && local.slice(0, 10) > today && Date.parse(confirmAt) > Date.now()) {
+    newTask(state, lead, { type: "confirm_rdv", dueAt: confirmAt, appointmentId: appt.id, note: `RDV du ${frLocal(local)}` }, actor);
+  }
+  pushEvent(lead, previous ? "rdv_rescheduled" : "rdv_booked", { appointmentId: appt.id, startAt: appt.startAt, from: previous?.startAt || "", agentId, note, forced: appt.forced }, actor);
+  return appt;
+}
+function updateAppointment(state, appt, payload, actor, nowMs = Date.now()) {
+  const lead = leadForActor(state, appt.leadId, actor);
+  checkRev(lead, payload.rev);
+  const action = clean(payload.action, 20);
+  const note = cleanNote(payload.note, 500);
+  const startMs = Date.parse(appt.startAt);
+  const terminalFix = appt.status === "non_presente" && action === "visited"; // arrived late: allowed correction
+  if (!APPT_ACTIVE.has(appt.status) && !terminalFix) throw new DeskError(400, `Ce RDV est déjà « ${APPT_STATUSES[appt.status]} ».`);
+  const setStatus = (to) => {
+    appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to, note });
+    appt.status = to;
+  };
+  let result = appt;
+  if (action === "confirm") {
+    setStatus("confirme");
+    closeTasks(state, lead, ["confirm_rdv"], "done", actor, "RDV confirmé");
+    setOutcome(lead, "answered", actor);
+    pushEvent(lead, "rdv_confirmed", { appointmentId: appt.id, note }, actor);
+  } else if (action === "to_confirm") {
+    setStatus("a_confirmer");
+    pushEvent(lead, "rdv_to_confirm", { appointmentId: appt.id, note }, actor);
+  } else if (action === "reschedule") {
+    result = bookAppointment(state, lead, { at: payload.at, note, agentId: payload.agentId || appt.agentId, force: payload.force }, actor);
+  } else if (action === "cancel") {
+    setStatus("annule");
+    closeTasks(state, lead, ["confirm_rdv"], "cancelled", actor, "RDV annulé");
+    const change = { appointmentAt: "" };
+    if (lead.status === "booked") change.status = "contacted";
+    Leads.updateLead(state, lead, change, actor.by);
+    pushEvent(lead, "rdv_cancelled", { appointmentId: appt.id, startAt: appt.startAt, note }, actor);
+  } else if (action === "no_show") {
+    if (startMs > nowMs) throw new DeskError(400, "Le RDV n'a pas encore eu lieu.");
+    setStatus("non_presente");
+    closeTasks(state, lead, ["confirm_rdv"], "cancelled", actor, "Non présenté");
+    if (lead.status === "booked") Leads.updateLead(state, lead, { status: "callback" }, actor.by);
+    const task = newTask(state, lead, { type: "follow_up", dueAt: nowIso(nowMs), note: "RDV manqué : relancer et proposer une nouvelle date" }, actor);
+    pushEvent(lead, "rdv_no_show", { appointmentId: appt.id, startAt: appt.startAt, taskId: task.id, note }, actor);
+  } else if (action === "visited") {
+    if (startMs > nowMs + 2 * HOUR) throw new DeskError(400, "La visite ne peut être notée qu'à partir du jour du RDV.");
+    setStatus("visite");
+    closeTasks(state, lead, ["confirm_rdv", "follow_up"], "done", actor, "Visite effectuée");
+    if (lead.status !== "registered") Leads.updateLead(state, lead, { status: "visited" }, actor.by);
+    pushEvent(lead, "rdv_attended", { appointmentId: appt.id, startAt: appt.startAt, note }, actor);
+  } else {
+    throw new DeskError(400, "Action inconnue sur le RDV.");
+  }
+  refreshNextAction(state, lead);
+  touch(lead, actor);
+  return { appointment: result, lead };
+}
+
+// ---------------------------------------------------------------- fit (transparent rules)
+function sameCity(a, b) { return fold(a) && fold(a) === fold(b); }
+function fitFor(state, lead) {
+  const rule = configOf(state).rules[lead.formationId] || null;
+  const reasons = [];
+  let geo = "ok";
+  if (rule && !rule.online && rule.cities.length) {
+    if (!lead.city) { geo = "inconnu"; reasons.push("Ville non renseignée"); }
+    else if (!rule.cities.some((city) => sameCity(city, lead.city))) { geo = "hors_zone"; reasons.push(`${lead.formation || "Cette formation"} : villes acceptées ${rule.cities.join(", ")}`); }
+  }
+  let level = "ok";
+  if (rule && rule.levels.length) {
+    if (!lead.level) { level = "inconnu"; reasons.push("Niveau non renseigné"); }
+    else if (!rule.levels.some((item) => fold(item) === fold(lead.level))) { level = "niveau"; reasons.push(`Niveaux acceptés : ${rule.levels.join(", ")}`); }
+  }
+  const result = geo === "hors_zone" || level === "niveau" ? "non_eligible" : geo === "inconnu" || level === "inconnu" ? "a_verifier" : "eligible";
+  if (!rule) reasons.push("Aucune règle pour cette formation : toutes les villes et tous les niveaux sont acceptés.");
+  return { result, geo, level, reasons, rule };
+}
+
+// ---------------------------------------------------------------- status actions
+function setOutcome(lead, code, actor) {
+  lead.outcome = { code, at: nowIso(), by: actor.by };
+}
+function setQualification(lead, code, reason, actor) {
+  const from = lead.qualification?.code || "";
+  lead.qualification = { code, reason: clean(reason, 120), at: nowIso(), by: actor.by };
+  if (from !== code) pushEvent(lead, "qualification", { from, to: code, reason: clean(reason, 120) }, actor);
+}
+function recordAttempt(lead, outcome, actor, note) {
+  lead.callAttempts = Number(lead.callAttempts || 0) + 1;
+  lead.lastCallAt = nowIso();
+  if (!UNREACHED.has(outcome) && outcome !== "wrong_number") lead.lastContactAt = nowIso();
+  setOutcome(lead, outcome, actor);
+  pushEvent(lead, "attempt", { outcome, note }, actor);
+}
+function cancelOpenWork(state, lead, actor, reason) {
+  closeTasks(state, lead, null, "cancelled", actor, reason);
+  const appt = activeAppointment(state, lead.id);
+  if (appt) {
+    appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to: "annule", note: reason });
+    appt.status = "annule";
+  }
+  if (lead.appointmentAt && appt) lead.appointmentAt = "";
+  lead.callbackAt = "";
+}
+
+// The one entry point behind the familiar paper words (RDV, BV, À rappeler…).
+// Returns { lead, appointment?, task?, suggestion?, info? }.
+function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
+  const action = clean(payload.action, 30);
+  if (!ACTIONS.includes(action)) throw new DeskError(400, "Statut inconnu.");
+  checkRev(lead, payload.rev);
+  const note = cleanNote(payload.note, 1000);
+  const out = { lead };
+  const prevStatus = lead.status;
+  switch (action) {
+    case "rdv": {
+      // Booking first: a refused slot (hours, conflict) leaves the lead untouched.
+      out.appointment = bookAppointment(state, lead, payload, actor);
+      recordAttempt(lead, "answered", actor, note);
+      break;
+    }
+    case "bv":
+    case "no_answer":
+    case "busy": {
+      const outcome = action === "bv" ? "voicemail" : action;
+      if (lead.status === "new") Leads.updateLead(state, lead, { status: "no_answer" }, actor.by);
+      if (lead.status === "no_answer" && prevStatus === "new") lead.callAttempts = Math.max(0, Number(lead.callAttempts || 0) - 1); // updateLead already counted it
+      recordAttempt(lead, outcome, actor, note);
+      // A suggestion only: nothing is scheduled without the agent's click.
+      const cfg = configOf(state);
+      out.suggestion = { preset: "custom", at: casaLocal(Math.ceil((nowMs + cfg.followUp.suggestAfterMinutes * MINUTE) / (5 * MINUTE)) * 5 * MINUTE), label: `Rappeler dans ${Math.round(cfg.followUp.suggestAfterMinutes / 60) || 1} h ?` };
+      break;
+    }
+    case "callback": {
+      const talked = payload.talked !== false;
+      if (talked) recordAttempt(lead, "callback_requested", actor, note);
+      out.task = scheduleCallback(state, lead, payload, actor, { talked });
+      break;
+    }
+    case "interested": {
+      recordAttempt(lead, "answered", actor, note);
+      if (["new", "no_answer", "callback"].includes(lead.status)) Leads.updateLead(state, lead, { status: "contacted" }, actor.by);
+      const done = closeTasks(state, lead, ["callback", "follow_up"], "done", actor, "Rappel effectué : a répondu");
+      if (done.length) pushEvent(lead, "callback_completed", { taskId: done[0].id }, actor);
+      break;
+    }
+    case "not_interested": {
+      recordAttempt(lead, "not_interested", actor, note);
+      const reason = clean(payload.reason, 60);
+      Leads.updateLead(state, lead, { status: "not_interested", lostReason: reason }, actor.by);
+      lead.lostReasonCode = reason;
+      setQualification(lead, "non_interesse", reason, actor);
+      if (payload.doNotContact === true && !lead.doNotContact) {
+        lead.doNotContact = true;
+        lead.doNotContactAt = nowIso();
+        pushEvent(lead, "do_not_contact", { on: true }, actor);
+      }
+      cancelOpenWork(state, lead, actor, "Pas intéressé");
+      break;
+    }
+    case "other_city": {
+      const city = clean(payload.city, 60);
+      if (!city) throw new DeskError(400, "Indiquez la ville du prospect.");
+      if (city !== lead.city) { pushEvent(lead, "edited", { field: "city", from: lead.city || "", to: city }, actor); lead.city = city; }
+      const fit = fitFor(state, lead);
+      out.fit = fit;
+      if (fit.geo === "hors_zone") {
+        Leads.updateLead(state, lead, { status: "other_city", lostReason: `Hors zone (${city})` }, actor.by);
+        setQualification(lead, "hors_zone", city, actor);
+        cancelOpenWork(state, lead, actor, "Hors zone");
+      } else {
+        out.info = `${city} est acceptée pour ${lead.formation || "cette formation"} : le prospect reste actif.`;
+      }
+      break;
+    }
+    case "wrong_number": {
+      recordAttempt(lead, "wrong_number", actor, note);
+      Leads.updateLead(state, lead, { status: "wrong_number" }, actor.by);
+      setQualification(lead, "numero_invalide", "", actor);
+      cancelOpenWork(state, lead, actor, "Numéro incorrect");
+      break;
+    }
+    case "not_qualified": {
+      const code = ["mauvais_profil", "mauvaise_formation", "autre"].includes(payload.qualification) ? payload.qualification : "autre";
+      Leads.updateLead(state, lead, { status: "not_qualified", lostReason: QUALIFICATIONS[code] }, actor.by);
+      setQualification(lead, code, payload.reason, actor);
+      cancelOpenWork(state, lead, actor, "Non qualifié");
+      break;
+    }
+    case "registered": {
+      // "Inscrit" chosen by an agent is a request, not revenue: an authorised role
+      // links it to a real student record (Groupes & paiements) before the CRM
+      // treats the lead as registered.
+      if (lead.status === "registered" || lead.registration?.status === "verified") { out.info = "Inscription déjà vérifiée."; break; }
+      if (lead.registration?.status !== "pending") {
+        lead.registration = { status: "pending", requestedAt: nowIso(), requestedBy: actor.by, note };
+        pushEvent(lead, "registration_requested", { note }, actor);
+        addNotice(state, { to: "managers", type: "registration", leadId: lead.id, text: `${actor.by} indique une inscription : à vérifier dans Groupes & paiements.` });
+      }
+      out.info = "Inscription notée « à vérifier ». Elle comptera comme inscrite une fois liée à la fiche étudiant et au paiement.";
+      break;
+    }
+    case "note": {
+      if (!note) throw new DeskError(400, "La note est vide.");
+      pushEvent(lead, "note", { note }, actor);
+      break;
+    }
+    default:
+      break;
+  }
+  if (note && action !== "note" && !["rdv", "callback", "bv", "no_answer", "busy", "interested", "not_interested", "wrong_number", "registered"].includes(action)) pushEvent(lead, "note", { note }, actor);
+  refreshNextAction(state, lead);
+  touch(lead, actor);
+  return out;
+}
+
+// ---------------------------------------------------------------- create / edit
+function createProspect(state, body, actor) {
+  const cfg = configOf(state);
+  const clientRef = clean(body.clientRef, 64);
+  if (clientRef) {
+    // Double submit on a slow network: return the lead already created.
+    const already = deskLeads(state).find((lead) => lead.clientRef === clientRef && canSeeLead(lead, actor));
+    if (already) return { lead: already, replay: true };
+  }
+  const check = phoneCheck(body.phone);
+  if (check.error) throw new DeskError(400, check.error, { field: "phone" });
+  const duplicates = findDuplicates(state, check.phone, { actor });
+  const leadDupes = duplicates.filter((item) => item.kind === "lead");
+  if (leadDupes.length && !(isSupervisor(actor) && body.force === true)) {
+    throw new DeskError(409, "Ce numéro existe déjà dans le CRM.", { duplicates });
+  }
+  const studentDupes = duplicates.filter((item) => item.kind === "student");
+  if (studentDupes.length && body.confirmStudent !== true) {
+    throw new DeskError(409, "Ce numéro appartient déjà à un étudiant inscrit.", { duplicates, student: true });
+  }
+  let agentId = actor.agentId;
+  if (isSupervisor(actor)) {
+    agentId = clean(body.agentId, 80);
+    if (agentId && !(state.agents || []).some((agent) => agent.id === agentId)) throw new DeskError(400, "Choisissez un agent valide.");
+  }
+  if (!isSupervisor(actor) && !agentId) throw new DeskError(403, "Ce compte n'est relié à aucun agent.");
+  const at = nowIso();
+  const { formationId, formation } = resolveFormation(state, body);
+  const channel = cfg.channels.find((item) => fold(item) === fold(body.channel)) || clean(body.channel, 40) || "";
+  const lead = {
+    id: newId("lea"), desk: true, source: "desk", channel, externalId: "", clientRef,
+    phone: check.phone, phoneRaw: clean(body.phone, 40), name: clean(body.name, 80), email: "",
+    city: clean(body.city, 60), level: clean(body.level, 60), formationId, formation,
+    interests: formation ? [{ formationId, formation, at, by: actor.by }] : [],
+    createdAt: at, firstReceivedAt: at, status: "new", statusAt: at, agentId, assignedAt: agentId ? at : "",
+    appointmentAt: "", bookedAt: "", remindedAt: "", callbackAt: "", callAttempts: 0, notes: "",
+    creativeId: "", adSetId: "", campaignId: "", attributionSource: "",
+    // Provenance: only what the agent declared. No campaign or placement is inferred.
+    attribution: { provenance: "declared_by_agent", channel },
+    outcome: null, qualification: null, nextAction: { type: "appeler", dueAt: "" }, doNotContact: false, registration: null,
+    history: [], rev: 0, updatedAt: at, lastEditBy: actor.by,
+  };
+  pushEvent(lead, "created", { channel, agentId, phoneWarning: check.warning || "" }, actor);
+  if (agentId && agentId !== actor.agentId) pushEvent(lead, "assigned", { to: agentId, toName: agentName(state, agentId) }, actor);
+  state.crmLeads.push(lead);
+  const note = cleanNote(body.note, 1000);
+  let result = { lead };
+  if (body.action) {
+    result = applyAction(state, lead, { ...(body.actionPayload || {}), action: body.action, note }, actor);
+  } else {
+    if (note) pushEvent(lead, "note", { note }, actor);
+    refreshNextAction(state, lead);
+    touch(lead, actor);
+  }
+  if (agentId && agentId !== actor.agentId) addNotice(state, { to: agentId, type: "assigned", leadId: lead.id, text: `Nouveau prospect attribué par ${actor.by}.` });
+  return { ...result, lead, warning: check.warning || "", duplicates: studentDupes };
+}
+
+const EDITABLE = ["phone", "name", "level", "formation", "city", "channel", "notes"];
+function editProspect(state, lead, body, actor) {
+  checkRev(lead, body.rev);
+  const changes = [];
+  const set = (field, value) => {
+    const from = lead[field] ?? "";
+    if (String(from) === String(value)) return;
+    lead[field] = value;
+    changes.push({ field, from: field === "notes" ? "" : from, to: field === "notes" ? "" : value });
+  };
+  if (body.phone !== undefined) {
+    const check = phoneCheck(body.phone);
+    if (check.error) throw new DeskError(400, check.error, { field: "phone" });
+    if (check.phone !== lead.phone) {
+      const dupes = findDuplicates(state, check.phone, { excludeId: lead.id, actor }).filter((item) => item.kind === "lead");
+      if (dupes.length) throw new DeskError(409, "Ce numéro existe déjà dans le CRM.", { duplicates: dupes, field: "phone" });
+      lead.phoneRaw = clean(body.phone, 40);
+    }
+    set("phone", check.phone);
+  }
+  if (body.name !== undefined) set("name", clean(body.name, 80));
+  if (body.level !== undefined) set("level", clean(body.level, 60));
+  if (body.city !== undefined) set("city", clean(body.city, 60));
+  if (body.channel !== undefined) set("channel", clean(body.channel, 40));
+  if (body.notes !== undefined) set("notes", cleanNote(body.notes, 1000));
+  if (body.formation !== undefined || body.formationId !== undefined) {
+    const { formationId, formation } = resolveFormation(state, body);
+    set("formationId", formationId);
+    set("formation", formation);
+    if (formation && !(lead.interests || []).some((item) => fold(item.formation) === fold(formation))) {
+      lead.interests = [...(lead.interests || []), { formationId, formation, at: nowIso(), by: actor.by }];
+    }
+  }
+  if (body.doNotContact !== undefined) {
+    const on = body.doNotContact === true;
+    if (on !== Boolean(lead.doNotContact)) {
+      lead.doNotContact = on;
+      lead.doNotContactAt = on ? nowIso() : "";
+      pushEvent(lead, "do_not_contact", { on }, actor);
+      if (on) cancelOpenWork(state, lead, actor, "Ne plus contacter");
+    }
+  }
+  changes.forEach((change) => pushEvent(lead, "edited", change, actor));
+  if (changes.length || body.doNotContact !== undefined) {
+    refreshNextAction(state, lead);
+    touch(lead, actor);
+  }
+  return { lead, changed: changes.map((item) => item.field) };
+}
+// One contact, several course interests (e.g. Comptabilité, then Executive RH).
+function addInterest(state, lead, body, actor) {
+  checkRev(lead, body.rev);
+  const { formationId, formation } = resolveFormation(state, body);
+  if (!formation) throw new DeskError(400, "Choisissez une formation.");
+  if (!(lead.interests || []).some((item) => fold(item.formation) === fold(formation))) {
+    lead.interests = [...(lead.interests || []), { formationId, formation, at: nowIso(), by: actor.by }];
+    pushEvent(lead, "interest_added", { formation }, actor);
+    if (!lead.formation) { lead.formation = formation; lead.formationId = formationId; }
+    touch(lead, actor);
+  }
+  return { lead };
+}
+function logTap(state, lead, channel, actor) {
+  const kind = channel === "whatsapp" ? "whatsapp" : "call";
+  // A tap only proves a link was opened, never that a conversation happened.
+  if (kind === "call") lead.lastTapAt = nowIso(); else lead.lastWhatsappAt = nowIso();
+  pushEvent(lead, "tap", { channel: kind }, actor);
+  return { lead };
+}
+function updateTask(state, task, payload, actor) {
+  const lead = leadForActor(state, task.leadId, actor);
+  if (task.status !== "open") throw new DeskError(400, "Cette tâche est déjà clôturée.");
+  const action = clean(payload.action, 20);
+  const note = cleanNote(payload.note, 500);
+  if (action === "done") {
+    task.status = "done"; task.doneAt = nowIso(); task.doneBy = actor.by;
+    task.history.push({ at: nowIso(), by: actor.by, type: "done", note });
+    pushEvent(lead, "task_done", { taskId: task.id, taskType: task.type, note }, actor);
+  } else if (action === "cancel") {
+    task.status = "cancelled"; task.cancelledAt = nowIso(); task.cancelledBy = actor.by;
+    task.history.push({ at: nowIso(), by: actor.by, type: "cancelled", note });
+    pushEvent(lead, "task_cancelled", { taskId: task.id, taskType: task.type, note }, actor);
+    if (task.type === "callback" && lead.callbackAt) lead.callbackAt = "";
+  } else if (action === "snooze" || action === "reschedule") {
+    const dueAt = resolveDue(state, { preset: payload.preset, at: payload.at });
+    task.history.push({ at: nowIso(), by: actor.by, type: action, from: task.dueAt, to: dueAt, note });
+    task.dueAt = dueAt;
+    task.snoozed = Number(task.snoozed || 0) + (action === "snooze" ? 1 : 0);
+    task.notifiedAt = "";
+    task.overdueNotifiedAt = "";
+    if (task.type === "callback") lead.callbackAt = dueAt ? casaLocal(dueAt) : "";
+    pushEvent(lead, "task_rescheduled", { taskId: task.id, taskType: task.type, dueAt, note }, actor);
+  } else {
+    throw new DeskError(400, "Action inconnue sur la tâche.");
+  }
+  refreshNextAction(state, lead);
+  touch(lead, actor);
+  return { task, lead };
+}
+
+// ---------------------------------------------------------------- supervision
+function assignLead(state, lead, agentId, actor) {
+  if (!permission(state, actor, "managerReassigns")) throw new DeskError(403, "Réservé au responsable.");
+  if (agentId && !(state.agents || []).some((agent) => agent.id === agentId)) throw new DeskError(400, "Choisissez un agent valide.");
+  if (agentId === (lead.agentId || "")) return { lead, moved: false };
+  const from = lead.agentId || "";
+  lead.agentId = agentId;
+  lead.assignedAt = nowIso();
+  tasksOf(state, lead.id, { open: true }).forEach((task) => { task.agentId = agentId; });
+  appointmentsOf(state, lead.id).filter((appt) => APPT_ACTIVE.has(appt.status)).forEach((appt) => { appt.agentId = agentId; });
+  pushEvent(lead, "reassigned", { from, fromName: agentName(state, from), to: agentId, toName: agentName(state, agentId) }, actor);
+  if (agentId) addNotice(state, { to: agentId, type: "assigned", leadId: lead.id, text: `Prospect attribué par ${actor.by}.` });
+  touch(lead, actor);
+  return { lead, moved: true };
+}
+function paymentsFor(state, studentId) {
+  const student = (state.students || []).find((item) => item.id === studentId);
+  if (!student) return null;
+  const paid = (state.payments || []).filter((payment) => payment.studentId === studentId && payment.status !== "cancelled" && payment.status !== "refunded")
+    .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+  const total = Number(student.totalDue) || 0;
+  return { studentId, studentName: student.name, registeredAt: student.registeredAt, programId: student.programId, total, paid, remaining: Math.max(0, total - paid), paidAny: paid > 0 };
+}
+function verifyRegistration(state, lead, body, actor) {
+  if (!permission(state, actor, "managerVerifiesRegistrations")) throw new DeskError(403, "Seul un rôle autorisé peut vérifier une inscription.");
+  checkRev(lead, body.rev);
+  if (body.decision === "reject") {
+    if (lead.registration?.status !== "pending") throw new DeskError(400, "Aucune inscription en attente.");
+    lead.registration = { ...lead.registration, status: "rejected", decidedAt: nowIso(), decidedBy: actor.by, reason: clean(body.reason, 200) };
+    pushEvent(lead, "registration_rejected", { reason: clean(body.reason, 200) }, actor);
+    refreshNextAction(state, lead);
+    touch(lead, actor);
+    return { lead };
+  }
+  const student = (state.students || []).find((item) => item.id === clean(body.studentId, 80));
+  if (!student) throw new DeskError(400, "Choisissez la fiche étudiant (Groupes & paiements).");
+  const other = (state.crmLeads || []).find((item) => item.id !== lead.id && item.studentId === student.id);
+  if (other) throw new DeskError(409, "Cette fiche étudiant est déjà liée à un autre prospect.");
+  if (student.crmLeadId && student.crmLeadId !== lead.id) throw new DeskError(409, "Cette fiche étudiant est déjà liée à un autre prospect.");
+  lead.studentId = student.id;
+  student.crmLeadId = lead.id; // additive link, nothing else on the student changes
+  lead.registration = { ...(lead.registration || {}), status: "verified", decidedAt: nowIso(), decidedBy: actor.by, studentId: student.id };
+  if (lead.status !== "registered") Leads.updateLead(state, lead, { status: "registered" }, actor.by);
+  closeTasks(state, lead, null, "done", actor, "Inscription vérifiée");
+  pushEvent(lead, "registration_verified", { studentId: student.id, paidAny: Boolean(paymentsFor(state, student.id)?.paidAny) }, actor);
+  refreshNextAction(state, lead);
+  touch(lead, actor);
+  return { lead, payment: paymentsFor(state, student.id) };
+}
+
+// ---------------------------------------------------------------- notices & reminders
+function addNotice(state, { to, type, text, leadId = "" }) {
+  state.deskNotices = Array.isArray(state.deskNotices) ? state.deskNotices : [];
+  state.deskNotices.push({ id: newId("ntc"), to, type, text: clean(text, 200), leadId, at: nowIso(), readAt: "" });
+  if (state.deskNotices.length > 400) state.deskNotices = state.deskNotices.slice(-400);
+}
+function noticesFor(state, actor) {
+  return (state.deskNotices || []).filter((notice) => (isSupervisor(actor) ? notice.to === "managers" : notice.to === actor.agentId));
+}
+// Server worker: tasks reaching their time (and overdue ones, once) become push
+// jobs. Idempotent: each task is marked so a restart or a retry never repeats it.
+function collectReminders(state, nowMs = Date.now()) {
+  const cfg = configOf(state);
+  const jobs = [];
+  (state.deskTasks || []).forEach((task) => {
+    if (task.status !== "open" || !task.dueAt || !task.agentId) return;
+    const due = Date.parse(task.dueAt);
+    if (!Number.isFinite(due) || due > nowMs) return;
+    const lead = (state.crmLeads || []).find((item) => item.id === task.leadId);
+    if (!lead || !lead.desk) return;
+    const firstName = clean(lead.name, 40).split(" ")[0] || "un prospect";
+    if (!task.notifiedAt) {
+      if (nowMs - due > 6 * HOUR) { task.notifiedAt = nowIso(nowMs); return; } // too old: listed in the CRM, no late push
+      task.notifiedAt = nowIso(nowMs);
+      jobs.push({ taskId: task.id, agentId: task.agentId, leadId: lead.id, kind: "due", title: `⏰ ${TASK_TYPES[task.type] || "Rappel"} : ${firstName}`, body: `Prévu à ${casaTime(task.dueAt)}. Ouvrez le Sales Desk.` });
+    } else if (!task.overdueNotifiedAt && nowMs - due >= cfg.reminders.overdueAfterMinutes * MINUTE && nowMs - due < 12 * HOUR) {
+      task.overdueNotifiedAt = nowIso(nowMs);
+      jobs.push({ taskId: task.id, agentId: task.agentId, leadId: lead.id, kind: "overdue", title: `🔴 En retard : ${firstName}`, body: `${TASK_TYPES[task.type] || "Rappel"} prévu à ${casaTime(task.dueAt)}.` });
+    }
+  });
+  return jobs;
+}
+
+// ---------------------------------------------------------------- filters & queue
+const FILTERS = [
+  ["tous", "Tous"], ["nouveaux", "Nouveaux"], ["a_contacter", "À contacter"], ["a_rappeler", "À rappeler"],
+  ["rappels_retard", "Rappels en retard"], ["rdv_aujourdhui", "RDV aujourd'hui"], ["rdv_a_venir", "RDV à venir"],
+  ["rdv_manques", "RDV manqués"], ["visites", "Visités"], ["inscrits", "Inscrits"], ["sans_reponse", "Sans réponse / BV"],
+  ["non_interesses", "Non intéressés"], ["hors_zone", "Hors zone"],
+];
+function flagsFor(state, lead, nowMs = Date.now(), cache = null) {
+  const today = casaDay(nowMs);
+  const tasks = cache?.tasks.get(lead.id) || tasksOf(state, lead.id, { open: true });
+  const appts = cache?.appts.get(lead.id) || appointmentsOf(state, lead.id);
+  const flags = ["tous"];
+  const attemptsCount = cache ? (lead.callAttempts || 0) : attempts(lead).length;
+  const active = appts.filter((appt) => APPT_ACTIVE.has(appt.status));
+  if (lead.status === "new" && !attemptsCount && !lead.callAttempts) flags.push("nouveaux");
+  if (["new", "no_answer"].includes(lead.status) && !lead.doNotContact && !active.length) flags.push("a_contacter");
+  const callbacks = tasks.filter((task) => task.status === "open" && ["callback", "follow_up"].includes(task.type));
+  if (callbacks.length) flags.push("a_rappeler");
+  if (tasks.some((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) < nowMs)) flags.push("rappels_retard");
+  if (appts.some((appt) => appt.local?.slice(0, 10) === today && !["annule", "reporte"].includes(appt.status))) flags.push("rdv_aujourdhui");
+  if (active.some((appt) => Date.parse(appt.startAt) > nowMs)) flags.push("rdv_a_venir");
+  const last = appts[appts.length - 1];
+  if (last && last.status === "non_presente" && !active.length && lead.status !== "visited" && lead.status !== "registered") flags.push("rdv_manques");
+  if (lead.status === "visited") flags.push("visites");
+  if (lead.status === "registered" || lead.registration?.status === "pending") flags.push("inscrits");
+  if (UNREACHED.has(lead.outcome?.code) && !CLOSED.has(lead.status)) flags.push("sans_reponse");
+  if (lead.status === "not_interested") flags.push("non_interesses");
+  if (lead.status === "other_city" || lead.qualification?.code === "hors_zone") flags.push("hors_zone");
+  return flags;
+}
+function indexBy(list, key) {
+  const map = new Map();
+  list.forEach((item) => { const id = item[key]; if (!map.has(id)) map.set(id, []); map.get(id).push(item); });
+  return map;
+}
+// PROSPECT SUIVANT: one ordered list with the reason for each place, so the agent
+// (and the manager) can see why. Groups, in order:
+// 1 overdue commitments, 2 callbacks due now, 3 RDV confirmations,
+// 4 new uncontacted (oldest first, so older leads are never skipped),
+// 5 regular follow-ups (longest without contact first).
+function buildQueue(state, actor, nowMs = Date.now()) {
+  const cfg = configOf(state);
+  const leads = visibleLeads(state, actor).filter((lead) => !lead.doNotContact && !CLOSED.has(lead.status));
+  const ids = new Set(leads.map((lead) => lead.id));
+  const byId = new Map(leads.map((lead) => [lead.id, lead]));
+  const tasks = (state.deskTasks || []).filter((task) => task.status === "open" && ids.has(task.leadId));
+  const items = [];
+  const seen = new Set();
+  const add = (lead, group, reason, extra = {}) => {
+    if (!lead || seen.has(lead.id)) return;
+    seen.add(lead.id);
+    items.push({ leadId: lead.id, group, reason, ...extra });
+  };
+  const ago = (ms) => {
+    const minutes = Math.max(0, Math.round(ms / MINUTE));
+    if (minutes < 60) return `${minutes} min`;
+    if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h`;
+    return `${Math.round(minutes / 1440)} j`;
+  };
+  const dated = tasks.filter((task) => task.dueAt).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  // 1. Overdue: tasks more than 15 min late, and past RDVs without attendance.
+  const pastAppts = (state.deskAppointments || []).filter((appt) => ids.has(appt.leadId) && APPT_ACTIVE.has(appt.status) && Date.parse(appt.startAt) < nowMs - 30 * MINUTE);
+  const overdue = [
+    ...dated.filter((task) => Date.parse(task.dueAt) < nowMs - 15 * MINUTE).map((task) => ({ at: task.dueAt, task })),
+    ...pastAppts.map((appt) => ({ at: appt.startAt, appt })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  overdue.forEach(({ task, appt, at }) => {
+    if (task) add(byId.get(task.leadId), 1, `En retard de ${ago(nowMs - Date.parse(at))} : ${TASK_TYPES[task.type]}`, { taskId: task.id });
+    else add(byId.get(appt.leadId), 1, `RDV de ${casaTime(appt.startAt)} passé : noter la présence`, { appointmentId: appt.id });
+  });
+  // 2. Callbacks due now (within 15 minutes either side).
+  dated.filter((task) => task.type !== "confirm_rdv" && Math.abs(Date.parse(task.dueAt) - nowMs) <= 15 * MINUTE)
+    .forEach((task) => add(byId.get(task.leadId), 2, `${TASK_TYPES[task.type]} prévu à ${casaTime(task.dueAt)}`, { taskId: task.id }));
+  // 3. RDV confirmations that are due.
+  dated.filter((task) => task.type === "confirm_rdv" && Date.parse(task.dueAt) <= nowMs + 15 * MINUTE)
+    .forEach((task) => add(byId.get(task.leadId), 3, `Confirmer le RDV (${task.note || ""})`.replace(" ()", ""), { taskId: task.id }));
+  // 4. New, never attempted, oldest first. A lead that asked to be called later waits for its time.
+  leads.filter((lead) => lead.status === "new" && !lead.callAttempts && !(Date.parse(lead.dueAt || "") > nowMs))
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+    .forEach((lead, index, list) => add(lead, 4, `Nouveau, en attente depuis ${ago(nowMs - Date.parse(lead.createdAt))}${index === 0 && list.length > 1 ? " (le plus ancien)" : ""}`));
+  // 5. Follow-ups: no future commitment, last contact long enough ago.
+  const busy = new Set(tasks.filter((task) => task.dueAt && Date.parse(task.dueAt) > nowMs + 15 * MINUTE).map((task) => task.leadId));
+  (state.deskAppointments || []).filter((appt) => APPT_ACTIVE.has(appt.status) && Date.parse(appt.startAt) >= nowMs - 30 * MINUTE).forEach((appt) => busy.add(appt.leadId));
+  leads.filter((lead) => ["no_answer", "contacted", "callback"].includes(lead.status) && !busy.has(lead.id))
+    .map((lead) => ({ lead, last: Date.parse(lead.lastCallAt || lead.lastContactAt || lead.statusAt || lead.createdAt) || 0 }))
+    .filter((row) => nowMs - row.last >= cfg.followUp.minGapMinutes * MINUTE)
+    .sort((a, b) => a.last - b.last)
+    .forEach((row) => add(row.lead, 5, `Relance : dernier contact il y a ${ago(nowMs - row.last)}`));
+  // Unscheduled callbacks ("date à préciser") stay in their own queue, listed after.
+  tasks.filter((task) => !task.dueAt).forEach((task) => add(byId.get(task.leadId), 6, "Rappel sans date : à préciser", { taskId: task.id }));
+  return items.slice(0, 300);
+}
+
+// ---------------------------------------------------------------- metrics
+function inRange(iso, from, to) { const day = casaDay(iso); return Boolean(day) && day >= from && day <= to; }
+function periodBounds(nowMs = Date.now()) {
+  const today = casaDay(nowMs);
+  return { today, weekFrom: weekStart(today), monthFrom: `${today.slice(0, 7)}-01` };
+}
+function agentNumbers(state, leads, from, to, nowMs = Date.now()) {
+  const ids = new Set(leads.map((lead) => lead.id));
+  const tasks = (state.deskTasks || []).filter((task) => ids.has(task.leadId));
+  const appts = (state.deskAppointments || []).filter((appt) => ids.has(appt.leadId));
+  const contacted = leads.filter((lead) => (lead.history || []).some((item) => item.type === "attempt" && inRange(item.at, from, to))).length;
+  const reached = leads.filter((lead) => (lead.history || []).some((item) => item.type === "attempt" && !UNREACHED.has(item.outcome) && item.outcome !== "wrong_number" && inRange(item.at, from, to))).length;
+  const booked = appts.filter((appt) => !appt.rescheduledFrom && inRange(appt.createdAt, from, to));
+  const pastInRange = appts.filter((appt) => inRange(appt.startAt, from, to) && Date.parse(appt.startAt) <= nowMs);
+  const attended = pastInRange.filter((appt) => appt.status === "visite").length;
+  const noShow = pastInRange.filter((appt) => appt.status === "non_presente").length;
+  const verified = leads.filter((lead) => lead.registration?.status === "verified" && inRange(lead.registration.decidedAt, from, to)).length;
+  const firstResponses = leads.map((lead) => {
+    const first = (lead.history || []).find((item) => item.type === "attempt");
+    const start = Date.parse(lead.assignedAt || lead.createdAt);
+    return first && inRange(lead.createdAt, from, to) ? Math.max(0, Date.parse(first.at) - start) : null;
+  }).filter((value) => value !== null).sort((a, b) => a - b);
+  return {
+    assigned: leads.filter((lead) => inRange(lead.assignedAt || lead.createdAt, from, to)).length,
+    awaitingFirstContact: leads.filter((lead) => lead.status === "new" && !lead.callAttempts).length,
+    contacted,
+    reached,
+    callbacksCompleted: tasks.filter((task) => ["callback", "follow_up"].includes(task.type) && task.status === "done" && inRange(task.doneAt, from, to)).length,
+    callbacksOverdue: tasks.filter((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) < nowMs).length,
+    callbacksUnscheduled: tasks.filter((task) => task.status === "open" && !task.dueAt).length,
+    rdvBooked: booked.length,
+    rdvAttended: attended,
+    rdvNoShow: noShow,
+    attendanceRate: attended + noShow ? attended / (attended + noShow) : null,
+    verifiedRegistrations: verified,
+    pendingRegistrations: leads.filter((lead) => lead.registration?.status === "pending").length,
+    firstResponseMedianMinutes: firstResponses.length ? Math.round(firstResponses[Math.floor(firstResponses.length / 2)] / MINUTE) : null,
+    firstResponseSample: firstResponses.length,
+    rdvRate: reached ? booked.length / reached : null,
+  };
+}
+function goalsFor(state, agentId) {
+  const goals = configOf(state).goals;
+  const own = goals.agents[agentId];
+  return own && GOAL_FIELDS.some((field) => own[field]) ? own : goals.team;
+}
+function agentDashboard(state, actor, nowMs = Date.now()) {
+  const { today, weekFrom, monthFrom } = periodBounds(nowMs);
+  const leads = visibleLeads(state, actor);
+  const goals = goalsFor(state, actor.agentId);
+  const day = agentNumbers(state, leads, today, today, nowMs);
+  const week = agentNumbers(state, leads, weekFrom, today, nowMs);
+  const month = agentNumbers(state, leads, monthFrom, today, nowMs);
+  return {
+    today: day, week, month,
+    goals,
+    progress: {
+      dailyContacts: { value: day.contacted, target: goals.dailyContacts },
+      weeklyRdv: { value: week.rdvBooked, target: goals.weeklyRdv },
+      monthlyRegistrations: { value: month.verifiedRegistrations, target: goals.monthlyRegistrations },
+    },
+  };
+}
+function teamDashboard(state, { from, to } = {}, nowMs = Date.now()) {
+  const { today, monthFrom } = periodBounds(nowMs);
+  const start = DAY_RE.test(from || "") ? from : monthFrom;
+  const end = DAY_RE.test(to || "") ? to : today;
+  const leads = deskLeads(state);
+  const agents = (state.agents || []).filter((agent) => agent.active !== false || leads.some((lead) => lead.agentId === agent.id));
+  const rows = agents.map((agent) => {
+    const mine = leads.filter((lead) => lead.agentId === agent.id);
+    return { agentId: agent.id, name: agent.name, open: mine.filter((lead) => !CLOSED.has(lead.status)).length, ...agentNumbers(state, mine, start, end, nowMs), goals: goalsFor(state, agent.id) };
+  });
+  const open = leads.filter((lead) => !CLOSED.has(lead.status) && !lead.doNotContact);
+  const aging = { "0-1 j": 0, "2-3 j": 0, "4-7 j": 0, "8-14 j": 0, "15 j et +": 0 };
+  open.forEach((lead) => {
+    const last = Date.parse(lead.lastCallAt || lead.lastContactAt || lead.createdAt) || nowMs;
+    const days = Math.floor((nowMs - last) / DAY);
+    const key = days <= 1 ? "0-1 j" : days <= 3 ? "2-3 j" : days <= 7 ? "4-7 j" : days <= 14 ? "8-14 j" : "15 j et +";
+    aging[key] += 1;
+  });
+  const lost = {};
+  leads.filter((lead) => CLOSED.has(lead.status) && lead.status !== "registered" && inRange(lead.statusAt, start, end)).forEach((lead) => {
+    const key = lead.status === "not_interested" ? `Pas intéressé : ${lead.lostReasonCode || lead.lostReason || "sans raison"}` : lead.status === "other_city" ? "Hors zone" : lead.status === "wrong_number" ? "Numéro incorrect" : `Non qualifié : ${QUALIFICATIONS[lead.qualification?.code] || "autre"}`;
+    lost[key] = (lost[key] || 0) + 1;
+  });
+  const overdueTasks = (state.deskTasks || []).filter((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) < nowMs)
+    .map((task) => ({ ...task, leadName: leads.find((lead) => lead.id === task.leadId)?.name || "", agentName: agentName(state, task.agentId) }))
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  const pending = leads.filter((lead) => lead.registration?.status === "pending").map((lead) => ({
+    leadId: lead.id, name: lead.name, phone: lead.phone, agentName: agentName(state, lead.agentId), requestedAt: lead.registration.requestedAt, requestedBy: lead.registration.requestedBy, formation: lead.formation,
+    candidates: (state.students || []).filter((student) => Leads.normalizePhone(student.phone) === lead.phone && !student.crmLeadId).map((student) => ({ id: student.id, name: student.name, registeredAt: student.registeredAt })),
+  }));
+  return {
+    from: start, to: end, rows,
+    unassigned: open.filter((lead) => !lead.agentId).length,
+    totals: agentNumbers(state, leads, start, end, nowMs),
+    aging, lost, overdueTasks: overdueTasks.slice(0, 100), pendingRegistrations: pending,
+  };
+}
+
+// Marketing funnel over every lead source. Meta leads keep their verified ids;
+// Desk leads only carry what the agent declared. Spend comes from the existing
+// ad-spend logs; with no spend in the period, costs are "unavailable", not 0.
+function spendInRange(state, from, to) {
+  let total = 0;
+  let rows = 0;
+  const byCampaign = {};
+  const creatives = new Map((state.creatives || []).map((item) => [item.id, item]));
+  const adSets = new Map((state.adSets || []).map((item) => [item.id, item]));
+  (state.dailyLogs || []).forEach((log) => {
+    const start = log.reportingStart || log.date;
+    const end = log.reportingEnd || log.date || start;
+    if (!DAY_RE.test(start || "") || !DAY_RE.test(end || "")) return;
+    const spend = Number(log.spend) || 0;
+    if (!spend || end < from || start > to) return;
+    const span = Math.round((Date.parse(end) - Date.parse(start)) / DAY) + 1;
+    const lo = start > from ? start : from;
+    const hi = end < to ? end : to;
+    const overlap = Math.round((Date.parse(hi) - Date.parse(lo)) / DAY) + 1;
+    const part = span > 0 ? (spend * overlap) / span : spend;
+    total += part;
+    rows += 1;
+    const creative = creatives.get(log.creativeId);
+    const campaignId = log.campaignId || adSets.get(log.adSetId || creative?.adSetId)?.campaignId || "";
+    byCampaign[campaignId] = (byCampaign[campaignId] || 0) + part;
+  });
+  return { total: Math.round(total * 100) / 100, rows, byCampaign };
+}
+function marketingReport(state, { from, to } = {}, nowMs = Date.now()) {
+  const { today, monthFrom } = periodBounds(nowMs);
+  const start = DAY_RE.test(from || "") ? from : monthFrom;
+  const end = DAY_RE.test(to || "") ? to : today;
+  const leads = (state.crmLeads || []).filter((lead) => !lead.demo && inRange(lead.createdAt, start, end));
+  const studentOf = (lead) => lead.studentId || (state.students || []).find((student) => student.crmLeadId === lead.id)?.id || "";
+  const reachedLead = (lead) => (lead.history || []).some((item) => (item.type === "attempt" && !UNREACHED.has(item.outcome) && item.outcome !== "wrong_number") || item.contact || (item.type === "updated" && item.status && !["new", "no_answer", "wrong_number"].includes(item.status.to)))
+    || ["contacted", "callback", "booked", "visited", "registered", "not_interested", "other_city", "not_qualified"].includes(lead.status);
+  const attemptedLead = (lead) => reachedLead(lead) || Number(lead.callAttempts || 0) > 0 || (lead.history || []).some((item) => item.type === "attempt");
+  const qualifiedLead = (lead) => Leads.leadHadRdv(lead) || Boolean(lead.visitedAt) || lead.status === "registered" || lead.qualification?.code === "qualifie";
+  const summarize = (list, spend) => {
+    const n = list.length;
+    const reached = list.filter(reachedLead).length;
+    const attempted = list.filter(attemptedLead).length;
+    const qualified = list.filter(qualifiedLead).length;
+    const rdv = list.filter((lead) => Leads.leadHadRdv(lead) || lead.bookedAt).length;
+    const visits = list.filter((lead) => lead.visitedAt || lead.status === "visited" || lead.status === "registered").length;
+    const linked = list.filter((lead) => studentOf(lead));
+    const declaredOnly = list.filter((lead) => lead.status === "registered" && !studentOf(lead)).length;
+    const pay = linked.map((lead) => paymentsFor(state, studentOf(lead))).filter(Boolean);
+    const paidRegs = pay.filter((item) => item.paidAny).length;
+    const collected = pay.reduce((sum, item) => sum + item.paid, 0);
+    const outstanding = pay.reduce((sum, item) => sum + item.remaining, 0);
+    const wrongCity = list.filter((lead) => lead.status === "other_city" || lead.qualification?.code === "hors_zone").length;
+    const unfit = list.filter((lead) => lead.status === "not_qualified" || ["mauvais_profil", "mauvaise_formation"].includes(lead.qualification?.code)).length;
+    const unreachable = list.filter((lead) => lead.status === "wrong_number" || (!reachedLead(lead) && Number(lead.callAttempts || 0) >= 3)).length;
+    const rate = (a, b) => (b ? a / b : null);
+    const cost = (count) => (spend === null || spend === undefined ? null : count ? spend / count : null);
+    return {
+      leads: n, attempted, reached, qualified, rdv, visits,
+      verifiedRegistrations: linked.length, paidRegistrations: paidRegs, declaredNotVerified: declaredOnly,
+      collected: Math.round(collected * 100) / 100, outstanding: Math.round(outstanding * 100) / 100,
+      rates: {
+        qualified: rate(qualified, n), contact: rate(reached, n), booking: rate(rdv, reached), attendance: rate(visits, rdv),
+        registration: rate(linked.length, n), unreachable: rate(unreachable, n), wrongCity: rate(wrongCity, n), unfit: rate(unfit, n),
+      },
+      fit: { judged: wrongCity + unfit + qualified, wrongCity, unfit, qualified },
+      contactability: { attempted, reached, unreachable },
+      spend: spend === undefined ? null : spend,
+      costs: { lead: cost(n), qualified: cost(qualified), rdv: cost(rdv), visit: cost(visits), paidRegistration: cost(paidRegs) },
+      roas: spend ? collected / spend : null,
+    };
+  };
+  const spend = spendInRange(state, start, end);
+  const isAd = (lead) => !lead.desk && (lead.source === "form" || lead.source === "whatsapp");
+  const adLeads = leads.filter(isAd);
+  const groups = [
+    { key: "meta", label: "Publicité Meta (formulaire + WhatsApp)", ...summarize(adLeads, spend.rows ? spend.total : null) },
+    { key: "desk", label: "Sales Desk (source déclarée par l'agent)", ...summarize(leads.filter((lead) => lead.desk), undefined) },
+  ];
+  const campaigns = new Map((state.campaigns || []).map((item) => [item.id, item]));
+  const byCampaign = {};
+  adLeads.forEach((lead) => { const key = lead.campaignId || ""; (byCampaign[key] = byCampaign[key] || []).push(lead); });
+  const campaignRows = Object.entries(byCampaign).map(([id, list]) => ({
+    campaignId: id, name: id ? campaigns.get(id)?.name || id : "Sans campagne identifiée",
+    ...summarize(list, spend.rows ? (spend.byCampaign[id] ?? null) : null),
+  })).sort((a, b) => b.leads - a.leads);
+  const provenance = { api: 0, manual: 0, form: 0, none: 0, declared: 0 };
+  leads.forEach((lead) => {
+    if (lead.desk) provenance.declared += 1;
+    else if (lead.attributionSource === "api") provenance.api += 1;
+    else if (lead.attributionSource === "manual") provenance.manual += 1;
+    else if (lead.source === "form" && lead.meta?.campaignId) provenance.form += 1;
+    else provenance.none += 1;
+  });
+  const objections = {};
+  leads.filter((lead) => lead.status === "not_interested").forEach((lead) => { const key = lead.lostReasonCode || lead.lostReason || "Sans raison"; objections[key] = (objections[key] || 0) + 1; });
+  const byChannel = {};
+  leads.filter((lead) => lead.desk).forEach((lead) => { const key = lead.channel || "Non précisé"; (byChannel[key] = byChannel[key] || []).push(lead); });
+  return {
+    from: start, to: end,
+    spend: { available: spend.rows > 0, total: spend.rows ? spend.total : null, rows: spend.rows },
+    total: summarize(leads, undefined), groups, campaigns: campaignRows,
+    deskChannels: Object.entries(byChannel).map(([channel, list]) => ({ channel, ...summarize(list, undefined) })),
+    provenance, objections,
+    placementNote: "Le placement (Facebook, Instagram…) n'existe que dans les rapports agrégés de Meta : il n'est jamais attribué à un prospect.",
+  };
+}
+
+// ---------------------------------------------------------------- config & goals
+function updateConfig(state, body, actor) {
+  if (!(actor.role === "admin" || permission(state, actor, "managerEditsConfig"))) throw new DeskError(403, "Réservé à l'administrateur.");
+  const current = configOf(state);
+  const next = { ...current };
+  ["enabled", "agents", "cities", "levels", "extraFormations", "channels", "lostReasons", "hours", "slotCapacity", "presets", "confirm", "followUp", "reminders", "rules"].forEach((key) => {
+    if (body[key] !== undefined) next[key] = body[key];
+  });
+  if (body.permissions !== undefined && actor.role === "admin") next.permissions = { ...current.permissions, ...body.permissions };
+  if (body.goals !== undefined) {
+    const goals = normalizeGoals(body.goals);
+    const log = [...current.goalLog];
+    const diff = (scope, before = {}, after = {}) => GOAL_FIELDS.forEach((field) => {
+      if (Number(before[field] || 0) !== Number(after[field] || 0)) log.push({ at: nowIso(), by: actor.by, scope, field, from: Number(before[field] || 0), to: Number(after[field] || 0) });
+    });
+    diff("team", current.goals.team, goals.team);
+    new Set([...Object.keys(current.goals.agents), ...Object.keys(goals.agents)]).forEach((agentId) => diff(agentId, current.goals.agents[agentId], goals.agents[agentId]));
+    next.goals = goals;
+    next.goalLog = log;
+  }
+  state.settings.desk = normalizeConfig(next);
+  return state.settings.desk;
+}
+
+// ---------------------------------------------------------------- paper backfill
+const PAPER_STATUS = [
+  [/^rdv\b/i, "rdv_nodate"], [/^(bv|boite|boîte)/i, "bv"], [/^(sans r|sr\b|pas de r)/i, "no_answer"], [/rappel/i, "callback"],
+  [/(pas int|non int)/i, "not_interested"], [/(autre ville|hors zone)/i, "other_city"], [/inscri/i, "registered"],
+];
+function parsePaperRows(text) {
+  const lines = String(text || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 301);
+  const delimiter = lines.some((line) => line.includes("\t")) ? "\t" : lines.some((line) => line.includes(";")) ? ";" : ",";
+  const rows = lines.map((line) => line.split(delimiter).map((cell) => cell.trim()));
+  if (rows.length && /t[ée]l[ée]phone|phone/i.test(rows[0].join(" "))) rows.shift();
+  return rows.map((cells) => {
+    const offset = /^\d{1,3}$/.test(cells[0] || "") && (cells[1] || "").replace(/\D/g, "").length >= 8 ? 1 : 0; // a leading N° column
+    const [phone, name, level, formation, city, ...rest] = cells.slice(offset);
+    return { phone: phone || "", name: name || "", level: level || "", formation: formation || "", city: city || "", status: rest.join(" ").trim() };
+  });
+}
+function importPaperRows(state, text, actor, { dryRun = false } = {}) {
+  const rows = parsePaperRows(text);
+  if (!rows.length) throw new DeskError(400, "Collez au moins une ligne (Téléphone, Nom, Niveau, Formation, Ville, Statut).");
+  if (rows.length > 300) throw new DeskError(400, "300 lignes maximum par import.");
+  const report = { created: 0, duplicates: [], errors: [], rows: rows.length };
+  const seen = new Set();
+  rows.forEach((row, index) => {
+    const line = index + 1;
+    const check = phoneCheck(row.phone);
+    if (check.error) { report.errors.push({ line, phone: row.phone, error: check.error }); return; }
+    if (seen.has(check.phone)) { report.duplicates.push({ line, phone: row.phone, owner: "même import" }); return; }
+    seen.add(check.phone);
+    const dupes = findDuplicates(state, check.phone, { actor }).filter((item) => item.kind === "lead");
+    if (dupes.length) { report.duplicates.push({ line, phone: row.phone, owner: dupes[0].ownerName }); return; }
+    if (dryRun) { report.created += 1; return; }
+    const { lead } = createProspect(state, { phone: row.phone, name: row.name, level: row.level, formation: row.formation, city: row.city, channel: "Fiche papier", confirmStudent: true }, actor);
+    const status = PAPER_STATUS.find(([re]) => re.test(row.status))?.[1] || "";
+    const note = row.status ? `Statut sur papier : ${row.status}` : "";
+    try {
+      if (status === "rdv_nodate") applyAction(state, lead, { action: "callback", preset: "unscheduled", talked: false, note: `${note} (date du RDV non saisie : à fixer)` }, actor);
+      else if (status === "other_city") applyAction(state, lead, { action: "other_city", city: row.city || "Autre", note }, actor);
+      else if (status === "not_interested") applyAction(state, lead, { action: "not_interested", note }, actor);
+      else if (status === "callback") applyAction(state, lead, { action: "callback", preset: "unscheduled", note }, actor);
+      else if (status) applyAction(state, lead, { action: status, note }, actor);
+      else if (note) applyAction(state, lead, { action: "note", note }, actor);
+    } catch (error) {
+      report.errors.push({ line, phone: row.phone, error: `Créé, statut non appliqué : ${error.message}` });
+    }
+    report.created += 1;
+  });
+  return report;
+}
+
+// ---------------------------------------------------------------- payload for the UI
+function leadView(state, lead, nowMs, cache) {
+  const view = {
+    id: lead.id, rev: lead.rev || 0, phone: lead.phone, phoneDisplay: phoneDisplay(lead.phone), phoneRaw: lead.phoneRaw || "",
+    name: lead.name || "", level: lead.level || "", formationId: lead.formationId || "", formation: lead.formation || "", city: lead.city || "",
+    channel: lead.channel || "", notes: lead.notes || "", interests: lead.interests || [],
+    status: lead.status, stage: stageOf(lead), outcome: lead.outcome || null, qualification: lead.qualification || null,
+    nextAction: computeNextAction(state, lead, nowMs), doNotContact: Boolean(lead.doNotContact),
+    registration: lead.registration || null, studentId: lead.studentId || "",
+    agentId: lead.agentId || "", createdAt: lead.createdAt, updatedAt: lead.updatedAt, lastEditBy: lead.lastEditBy || "",
+    callAttempts: Number(lead.callAttempts || 0), lastCallAt: lead.lastCallAt || "", lostReason: lead.lostReason || "",
+    flags: flagsFor(state, lead, nowMs, cache),
+  };
+  return view;
+}
+function deskPayload(state, actor, nowMs = Date.now()) {
+  const leads = visibleLeads(state, actor);
+  const ids = new Set(leads.map((lead) => lead.id));
+  const tasks = (state.deskTasks || []).filter((task) => ids.has(task.leadId) && (task.status === "open" || Date.parse(task.doneAt || task.cancelledAt || 0) > nowMs - 7 * DAY));
+  const appts = (state.deskAppointments || []).filter((appt) => ids.has(appt.leadId));
+  const cache = { tasks: indexBy(tasks.filter((task) => task.status === "open"), "leadId"), appts: indexBy([...appts].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))), "leadId") };
+  const cfg = configOf(state);
+  // Agents see other agents' RDV slots only as "busy" (no name, no phone).
+  const busy = isSupervisor(actor) ? [] : (state.deskAppointments || []).filter((appt) => APPT_ACTIVE.has(appt.status) && !ids.has(appt.leadId) && Date.parse(appt.startAt) > nowMs - DAY).map((appt) => ({ local: appt.local }));
+  const notices = noticesFor(state, actor).slice(-60);
+  return {
+    now: nowIso(nowMs), today: casaDay(nowMs), nowLocal: casaLocal(nowMs),
+    me: { role: actor.role, agentId: actor.agentId, name: actor.by, supervisor: isSupervisor(actor), canVerify: permission(state, actor, "managerVerifiesRegistrations"), canReassign: permission(state, actor, "managerReassigns"), canConfigure: actor.role === "admin" || permission(state, actor, "managerEditsConfig"), canMarketing: actor.role === "admin" },
+    config: {
+      enabled: cfg.enabled, agents: actor.role === "admin" ? cfg.agents : [], cities: cfg.cities, levels: cfg.levels, channels: cfg.channels, lostReasons: cfg.lostReasons,
+      hours: cfg.hours, slotCapacity: cfg.slotCapacity, presets: cfg.presets, confirm: cfg.confirm, followUp: cfg.followUp, reminders: cfg.reminders,
+      extraFormations: cfg.extraFormations, rules: cfg.rules, goals: isSupervisor(actor) ? cfg.goals : { team: goalsFor(state, actor.agentId), agents: {} },
+      goalLog: actor.role === "admin" ? cfg.goalLog.slice(-60) : [], permissions: actor.role === "admin" ? cfg.permissions : {},
+    },
+    vocab: { stages: STAGES, outcomes: OUTCOMES, qualifications: QUALIFICATIONS, nextActions: NEXT_ACTIONS, appointmentStatuses: APPT_STATUSES, taskTypes: TASK_TYPES, filters: FILTERS },
+    formations: formationsOf(state).map(({ id, name, active, rule }) => ({ id, name, active, rule })),
+    agents: (state.agents || []).filter((agent) => isSupervisor(actor) || agent.id === actor.agentId).map((agent) => ({ id: agent.id, name: agent.name, active: agent.active !== false })),
+    leads: leads.map((lead) => leadView(state, lead, nowMs, cache)),
+    tasks, appointments: appts, busy,
+    queue: buildQueue(state, actor, nowMs),
+    notices,
+    stats: actor.role === "sales" ? agentDashboard(state, actor, nowMs) : null,
+  };
+}
+function leadDetail(state, lead, actor) {
+  return {
+    lead: leadView(state, lead, Date.now()),
+    history: (lead.history || []).slice(-300),
+    tasks: tasksOf(state, lead.id),
+    appointments: appointmentsOf(state, lead.id),
+    fit: fitFor(state, lead),
+    payment: lead.studentId && isSupervisor(actor) ? paymentsFor(state, lead.studentId) : lead.studentId ? { linked: true } : null,
+    studentCandidates: isSupervisor(actor) && lead.registration?.status === "pending"
+      ? (state.students || []).filter((student) => !student.crmLeadId && (Leads.normalizePhone(student.phone) === lead.phone || fold(student.name) === fold(lead.name))).map((student) => ({ id: student.id, name: student.name, registeredAt: student.registeredAt, phone: student.phone }))
+      : [],
+  };
+}
+
+module.exports = {
+  DeskError, DEFAULT_CONFIG, STAGES, OUTCOMES, QUALIFICATIONS, NEXT_ACTIONS, APPT_STATUSES, TASK_TYPES, FILTERS, ACTIONS,
+  casaLocal, casaDay, casaTime, casaToUtc, addDays, weekStart,
+  normalizeConfig, normalizeDesk, configOf, formationsOf, deskEnabledFor, actorOf, canSeeLead, visibleLeads, leadForActor, deskLeads,
+  phoneCheck, phoneDisplay, findDuplicates, stageOf, computeNextAction, fitFor,
+  createProspect, editProspect, addInterest, logTap, applyAction, scheduleCallback, bookAppointment, updateAppointment, updateTask, conflictsFor, slotError, resolveDue,
+  assignLead, verifyRegistration, paymentsFor, addNotice, noticesFor, collectReminders,
+  flagsFor, buildQueue, agentDashboard, teamDashboard, marketingReport, spendInRange, updateConfig, parsePaperRows, importPaperRows,
+  deskPayload, leadDetail,
+};

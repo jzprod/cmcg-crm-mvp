@@ -314,10 +314,13 @@ test("duplicate and concurrent CRM updates produce a single write", async (t) =>
 
 test("a status changed between queueing and writing is re-evaluated (no stale write)", async (t) => {
   const ctx = await setup(t, { leads: [formLead(3601)], rows: [row("3601")] });
-  await ctx.agent("lea_3601", { appointmentAt: "2026-11-20T15:00" });
+  // An appointment that is still ahead (a fixed date would turn into the past and
+  // change the meaning of the test).
+  const ahead = `${new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)}T15:00`;
+  await ctx.agent("lea_3601", { appointmentAt: ahead });
   await ctx.feedback.reconcile();
   // Cancelled before the appointment, before the queue ran.
-  await ctx.mutate((s) => { const lead = s.crmLeads[0]; lead.status = "callback"; lead.statusAt = new Date().toISOString(); lead.appointmentAt = "2026-11-20T15:00"; });
+  await ctx.mutate((s) => { const lead = s.crmLeads[0]; lead.status = "callback"; lead.statusAt = new Date().toISOString(); lead.appointmentAt = ahead; });
   await ctx.feedback.processDue();
   assert.equal(ctx.sheet.calls.writes.length, 0);
   assert.equal((await ctx.jobs("lea_3601"))[0].status, "superseded");

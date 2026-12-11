@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const { createStorage } = require("./storage");
 const { buildReport, toCsv, toMarkdown, todayIn } = require("./report");
 const Leads = require("./leads");
+const Desk = require("./desk");
 const Push = require("./push");
 const { createIntegrations, normalizeIntegrationSettings } = require("./integrations");
 
@@ -174,6 +175,7 @@ function normalizeState(input) {
   });
   state.agents.forEach((agent) => { agent.aliases = cleanAliases(agent.aliases); });
   rematchImportedAdSets(state); // keeps assignments in step with the current matching rules
+  Desk.normalizeDesk(state); // Sales Desk: tasks, appointments, notices, settings (additive)
   return state;
 }
 
@@ -288,7 +290,7 @@ function downloadJson(res, state) {
 }
 
 function hasAuth() {
-  return Boolean((process.env.CRM_USER && process.env.CRM_PASSWORD) || (process.env.CRM_SALES_USER && process.env.CRM_SALES_PASSWORD));
+  return Boolean((process.env.CRM_USER && process.env.CRM_PASSWORD) || (process.env.CRM_SALES_USER && process.env.CRM_SALES_PASSWORD) || (process.env.CRM_MANAGER_USER && process.env.CRM_MANAGER_PASSWORD));
 }
 
 function basicCredentials(req) {
@@ -304,6 +306,10 @@ function configuredAuthUsers() {
   const users = [];
   if (process.env.CRM_USER && process.env.CRM_PASSWORD) {
     users.push({ role: "admin", username: process.env.CRM_USER, password: process.env.CRM_PASSWORD, label: "Admin" });
+  }
+  // Sales manager (Sales Desk supervision only: no advertising, integrations or settings).
+  if (process.env.CRM_MANAGER_USER && process.env.CRM_MANAGER_PASSWORD) {
+    users.push({ role: "manager", username: process.env.CRM_MANAGER_USER, password: process.env.CRM_MANAGER_PASSWORD, label: cleanText(process.env.CRM_MANAGER_LABEL || "Responsable commercial") });
   }
   if (process.env.CRM_SALES_USER && process.env.CRM_SALES_PASSWORD) {
     users.push({
@@ -410,8 +416,17 @@ function requireConfiguredAuthForStudentData(res, pathname) {
   });
 }
 
+// The sales manager works in the Sales Desk only.
+function managerCanAccessApi(method, pathname) {
+  if (method === "GET" && pathname === "/api/state") return true;
+  if (/^\/api\/desk\//.test(pathname)) return true;
+  return method === "POST" && /^\/api\/push\/(?:subscribe|unsubscribe|test)$/.test(pathname);
+}
+
 function salesCanAccessApi(method, pathname, context = {}) {
   if (method === "GET" && pathname === "/api/state") return true;
+  // Sales Desk routes check the feature flag and lead ownership themselves.
+  if (/^\/api\/desk\//.test(pathname)) return true;
   // Agents who log in with their personal link only work on their leads.
   if (context.linkLogin) {
     if ((method === "PATCH" || method === "POST") && /^\/api\/crm-leads(?:\/[^/]+)?$/.test(pathname) && !/\/(?:import|redistribute)$/.test(pathname)) return true;
@@ -432,7 +447,7 @@ function publicUser(context) {
   return {
     role: context.role,
     username: context.username,
-    label: context.label || (context.role === "admin" ? "Admin" : context.agentName || "Sales agent"),
+    label: context.label || (context.role === "admin" ? "Admin" : context.role === "manager" ? "Responsable commercial" : context.agentName || "Sales agent"),
     agentId: context.agentId || "",
     agentName: context.agentName || "",
     canSeeAdvertising: context.role === "admin",
@@ -441,6 +456,13 @@ function publicUser(context) {
 }
 
 function stateForUser(state, context) {
+  if (context.role === "manager") {
+    // Same stripped view as a link-login agent (no ads, students or payments), with
+    // the agent names the Sales Desk needs. Desk data comes from /api/desk/data.
+    const safe = stateForUser(state, { role: "sales", agentId: "", linkLogin: true });
+    safe.agents = state.agents.map(({ accessToken, ...agent }) => agent);
+    return safe;
+  }
   if (context.role !== "sales") return state;
   const safe = JSON.parse(JSON.stringify(state));
   const studentIds = new Set(
@@ -1409,6 +1431,174 @@ function handleWhatsappWebhook(req, res, url) {
   });
 }
 
+// ---------------------------------------------------------------- Sales Desk API
+// Every rule (ownership, roles, feature flag, concurrency) is enforced here and in
+// desk.js, never only in the browser.
+const deskRate = new Map();
+function deskRateLimited(key, limit, windowMs = 60 * 1000) {
+  const nowMs = Date.now();
+  const hits = (deskRate.get(key) || []).filter((at) => nowMs - at < windowMs);
+  hits.push(nowMs);
+  deskRate.set(key, hits);
+  if (deskRate.size > 5000) deskRate.clear();
+  return hits.length > limit;
+}
+// CSRF: writes need the header the Desk UI sets (a cross-site form cannot send it
+// without a CORS preflight, which this server never grants) and, when the browser
+// sends one, a same-origin Origin header. Basic-auth and the agent cookie are both
+// sent automatically by browsers, so this matters for both logins.
+function deskCsrfOk(req) {
+  if (req.headers["x-cmcg-desk"] !== "1") return false;
+  const origin = req.headers.origin;
+  if (!origin || origin === "null") return !origin;
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
+}
+async function handleDeskApi(req, res, url, state, context) {
+  const method = req.method;
+  if (!Desk.deskEnabledFor(state, context)) return json(res, 403, { error: "Le Sales Desk n'est pas activé pour ce compte." });
+  if (context.role === "sales" && !context.agentId) return json(res, 403, { error: "Ce compte n'est relié à aucun agent." });
+  const actor = Desk.actorOf(context);
+  const userKey = `${context.role}:${context.agentId || context.username}`;
+  if (method !== "GET") {
+    if (!hasAuth()) return json(res, 403, { error: "Configurez CRM_USER et CRM_PASSWORD avant d'enregistrer des prospects." });
+    if (!deskCsrfOk(req)) return json(res, 403, { error: "Requête refusée (protection CSRF). Rechargez la page." });
+    if (deskRateLimited(`w:${userKey}`, 240)) return json(res, 429, { error: "Trop de requêtes. Patientez quelques secondes." });
+  }
+  const path = url.pathname.slice("/api/desk".length);
+  const view = (lead) => Desk.leadDetail(state, lead, actor);
+  const save = () => storage.write(state);
+  try {
+    if (method === "GET" && path === "/data") return json(res, 200, Desk.deskPayload(state, actor));
+    if (method === "GET" && path === "/duplicates") {
+      if (deskRateLimited(`d:${userKey}`, 90)) return json(res, 429, { error: "Trop de recherches. Patientez quelques secondes." });
+      const phone = String(url.searchParams.get("phone") || "").slice(0, 40);
+      return json(res, 200, { check: Desk.phoneCheck(phone), duplicates: Desk.findDuplicates(state, phone, { actor, excludeId: cleanText(url.searchParams.get("exclude")) }) });
+    }
+    if (method === "POST" && path === "/leads") {
+      const result = Desk.createProspect(state, await parseBody(req), actor);
+      if (!result.replay) await save();
+      return json(res, result.replay ? 200 : 201, { ...view(result.lead), warning: result.warning || "", info: result.info || "", suggestion: result.suggestion || null, replay: Boolean(result.replay) });
+    }
+    if (method === "POST" && path === "/import") {
+      const body = await parseBody(req);
+      if (deskRateLimited(`i:${userKey}`, 10)) return json(res, 429, { error: "Trop d'imports. Patientez une minute." });
+      const report = Desk.importPaperRows(state, String(body.text || "").slice(0, 200000), actor, { dryRun: body.dryRun === true });
+      if (!body.dryRun && report.created) await save();
+      return json(res, 200, report);
+    }
+    if (method === "POST" && path === "/notices/read") {
+      const body = await parseBody(req);
+      const ids = new Set(Array.isArray(body.ids) ? body.ids.map(String) : []);
+      Desk.noticesFor(state, actor).forEach((notice) => { if ((!ids.size || ids.has(notice.id)) && !notice.readAt) notice.readAt = now(); });
+      await save();
+      return json(res, 200, { ok: true });
+    }
+    if (method === "GET" && path === "/team") {
+      if (!(actor.role === "admin" || actor.role === "manager")) return json(res, 403, { error: "Réservé au responsable." });
+      return json(res, 200, Desk.teamDashboard(state, { from: url.searchParams.get("from"), to: url.searchParams.get("to") }));
+    }
+    if (method === "GET" && path === "/marketing") {
+      if (actor.role !== "admin") return json(res, 403, { error: "Réservé au marketing / administrateur." });
+      return json(res, 200, Desk.marketingReport(state, { from: url.searchParams.get("from"), to: url.searchParams.get("to") }));
+    }
+    if (method === "POST" && path === "/config") {
+      const config = Desk.updateConfig(state, await parseBody(req), actor);
+      await save();
+      return json(res, 200, { config });
+    }
+    if (method === "POST" && path === "/assign") {
+      const body = await parseBody(req);
+      const ids = Array.isArray(body.leadIds) ? body.leadIds.map(String).slice(0, 500) : [];
+      let moved = 0;
+      ids.forEach((leadId) => { if (Desk.assignLead(state, Desk.leadForActor(state, leadId, actor), cleanText(body.agentId), actor).moved) moved += 1; });
+      if (moved) await save();
+      return json(res, 200, { moved });
+    }
+    const leadMatch = path.match(/^\/leads\/([\w-]{1,80})(?:\/(action|interest|tap|assign|registration))?$/);
+    if (leadMatch) {
+      const lead = Desk.leadForActor(state, leadMatch[1], actor);
+      const sub = leadMatch[2] || "";
+      if (method === "GET" && !sub) return json(res, 200, view(lead));
+      const body = method === "GET" ? {} : await parseBody(req);
+      let result = null;
+      if (method === "PATCH" && !sub) result = Desk.editProspect(state, lead, body, actor);
+      else if (method === "POST" && sub === "action") result = Desk.applyAction(state, lead, body, actor);
+      else if (method === "POST" && sub === "interest") result = Desk.addInterest(state, lead, body, actor);
+      else if (method === "POST" && sub === "tap") result = Desk.logTap(state, lead, cleanText(body.channel), actor);
+      else if (method === "POST" && sub === "assign") result = Desk.assignLead(state, lead, cleanText(body.agentId), actor);
+      else if (method === "POST" && sub === "registration") result = Desk.verifyRegistration(state, lead, body, actor);
+      if (!result) return json(res, 404, { error: "Route inconnue" });
+      await save();
+      return json(res, 200, { ...view(lead), info: result.info || "", suggestion: result.suggestion || null, fitCheck: result.fit || null, changed: result.changed || [] });
+    }
+    const taskMatch = path.match(/^\/tasks\/([\w-]{1,80})$/);
+    if (taskMatch && method === "POST") {
+      const task = (state.deskTasks || []).find((item) => item.id === taskMatch[1]);
+      if (!task) return json(res, 404, { error: "Tâche introuvable" });
+      const result = Desk.updateTask(state, task, await parseBody(req), actor);
+      await save();
+      return json(res, 200, { task: result.task, ...view(result.lead) });
+    }
+    const apptMatch = path.match(/^\/appointments\/([\w-]{1,80})$/);
+    if (apptMatch && method === "POST") {
+      const appt = (state.deskAppointments || []).find((item) => item.id === apptMatch[1]);
+      if (!appt) return json(res, 404, { error: "RDV introuvable" });
+      const result = Desk.updateAppointment(state, appt, await parseBody(req), actor);
+      await save();
+      return json(res, 200, { appointment: result.appointment, ...view(result.lead) });
+    }
+    return json(res, 404, { error: "Route inconnue" });
+  } catch (error) {
+    if (error instanceof Desk.DeskError) return json(res, error.status, { error: error.message, ...error.extra });
+    if (error instanceof SyntaxError) return json(res, 400, { error: "Requête invalide" });
+    throw error;
+  }
+}
+
+let deskRemindersRunning = false;
+async function runDeskReminders() {
+  if (!storageReady || deskRemindersRunning || process.env.SALES_DESK_DISABLED === "1") return;
+  deskRemindersRunning = true;
+  try {
+    let jobs = [];
+    let snapshot = null;
+    const release = await acquireMutationLock();
+    try {
+      const state = await storage.read();
+      jobs = Desk.collectReminders(state);
+      if (jobs.length) await storage.write(state); // marks each task as notified: never pushed twice
+      snapshot = state;
+    } finally {
+      release();
+    }
+    if (!jobs.length || !snapshot?.push?.publicKey || !Desk.configOf(snapshot).reminders.push) return;
+    const gone = [];
+    for (const job of jobs) {
+      // Desk switched off for this agent (rollback or not in the rollout): no push to a screen they cannot open.
+      if (!Desk.deskEnabledFor(snapshot, { role: "sales", agentId: job.agentId })) continue;
+      const targets = (snapshot.push.subscriptions || []).filter((item) => item.owner === job.agentId);
+      if (!targets.length) continue;
+      // Privacy: first name and time only, no phone number on the lock screen.
+      const result = await sendPushAll(snapshot, targets, { title: job.title, body: job.body, tag: `desk-${job.taskId}`, url: `/#view=desk&lead=${job.leadId}`, dir: "ltr", lang: "fr" });
+      gone.push(...result.gone);
+    }
+    if (gone.length) {
+      const release2 = await acquireMutationLock();
+      try {
+        const state = await storage.read();
+        state.push.subscriptions = (state.push.subscriptions || []).filter((item) => !gone.includes(item.endpoint));
+        await storage.write(state);
+      } finally {
+        release2();
+      }
+    }
+  } catch (error) {
+    console.error("Desk reminders failed:", error.message);
+  } finally {
+    deskRemindersRunning = false;
+  }
+}
+
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const method = req.method;
@@ -1416,6 +1606,9 @@ async function handleApi(req, res) {
   if (method === "GET" && url.pathname === "/api/public/lead-agent") return handlePublicLeadAgent(req, res, url);
   const initialAuth = requireAuth(req, res);
   if (!initialAuth) return;
+  if (initialAuth.role === "manager" && !managerCanAccessApi(method, url.pathname)) {
+    return json(res, 403, { error: "Ce compte a accès au Sales Desk uniquement." });
+  }
 
   if (!storageReady) {
     return json(res, 503, {
@@ -1439,6 +1632,7 @@ async function handleApi(req, res) {
       return json(res, 403, { error: "This login can only access student operations." });
     }
     if (context.role === "sales" && context.agentId) agentLastSeen.set(context.agentId, now());
+    if (url.pathname.startsWith("/api/desk/")) return await handleDeskApi(req, res, url, state, context);
     if (method === "GET" && url.pathname === "/api/state") {
       const sensitiveLocked = !hasAuth() && hasSensitiveStudentData(state);
       return json(res, 200, {
@@ -1447,7 +1641,8 @@ async function handleApi(req, res) {
         authEnabled: hasAuth(),
         sensitiveLocked,
         currentUser: publicUser(context),
-        leadSheetSync: context.role === "sales" ? null : lastSheetSync,
+        deskAccess: Desk.deskEnabledFor(state, context),
+        leadSheetSync: context.role === "sales" || context.role === "manager" ? null : lastSheetSync,
         leadStats: sensitiveLocked ? [] : Leads.leadStats(state).map((row) => ({ ...row, lastSeenAt: agentLastSeen.get(row.agentId) || "" })),
         security: { operationsPath: "/groups", studentDataRequiresAuth: true },
         storage: storage.info(),
@@ -2194,7 +2389,7 @@ async function handleApi(req, res) {
     if (method === "POST" && url.pathname === "/api/crm-leads/redistribute") {
       if (!isAdmin) return json(res, 403, { error: "Only an admin can distribute leads" });
       let assigned = 0;
-      state.crmLeads.filter((lead) => !lead.agentId && !Leads.CLOSED_STATUSES.has(lead.status)).forEach((lead) => {
+      state.crmLeads.filter((lead) => !lead.agentId && !lead.desk && !Leads.CLOSED_STATUSES.has(lead.status)).forEach((lead) => {
         const agentId = Leads.pickAgent(state, lead, { ...state.settings.leadDistribution, mode: state.settings.leadDistribution.mode === "manual" ? "balanced" : state.settings.leadDistribution.mode });
         if (!agentId) return;
         lead.agentId = agentId;
@@ -2528,6 +2723,7 @@ function withoutPush(state) {
 }
 function pushOwner(context) {
   if (context.role === "sales") return context.agentId || "";
+  if (context.role === "manager") return "manager";
   return "admin";
 }
 function ensurePushKeys(state) {
@@ -2574,7 +2770,7 @@ async function runLeadAlerts() {
       const nowMs = Date.now();
       const awake = moroccoHour() >= 9 && moroccoHour() < 21;
       (state.crmLeads || []).forEach((lead) => {
-        if (lead.demo || lead.status !== "new" || !lead.agentId) return;
+        if (lead.demo || lead.desk || lead.status !== "new" || !lead.agentId) return; // Desk prospects: own reminders
         // A lead who chose a call time in the form rings from the start of that window, not before.
         const due = Date.parse(lead.dueAt || "") || 0;
         const start = Math.max(Date.parse(lead.assignedAt || lead.createdAt) || 0, due);
@@ -2766,6 +2962,7 @@ storage.init().then(async () => {
   if (process.env.CRM_PUSH !== "0") {
     runLeadAlerts().catch(() => {});
     setInterval(() => runLeadAlerts().catch(() => {}), 30 * 1000).unref();
+    setInterval(() => runDeskReminders().catch(() => {}), 30 * 1000).unref();
   }
   if (process.env.CRM_SHEET_SYNC !== "0") {
     syncLeadSheet().catch(() => {});
