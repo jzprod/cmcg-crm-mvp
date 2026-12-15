@@ -20,7 +20,7 @@
   const sup = () => Boolean(D.data?.me?.supervisor);
   const byId = () => D.byId || new Map();
 
-  const STATUS_LABEL = { new: "Nouveau", no_answer: "Sans réponse", callback: "À rappeler", contacted: "En discussion", booked: "RDV", visited: "Visité", registered: "Inscrit", not_interested: "Pas intéressé", other_city: "Autre ville", not_qualified: "Non qualifié", wrong_number: "Numéro incorrect" };
+  const STATUS_LABEL = { new: "Nouveau", no_answer: "Sans réponse", callback: "À rappeler", contacted: "En discussion", booked: "RDV", visited: "Venu, pas inscrit", registered: "Inscrit", not_interested: "Pas intéressé", other_city: "Autre ville", not_qualified: "Non qualifié", wrong_number: "Numéro incorrect" };
   const TONE = { new: "neutral", no_answer: "warn", callback: "warn", contacted: "info", booked: "blue", visited: "teal", registered: "good", not_interested: "muted", other_city: "muted", not_qualified: "muted", wrong_number: "bad" };
   const PICKS = [
     ["rdv", "RDV", "blue", "r", "Fixer la date et l'heure"],
@@ -28,17 +28,25 @@
     ["no_answer", "Sans réponse", "warn", "s", "Ça sonne, personne"],
     ["callback", "À rappeler", "warn", "a", "Programmer un rappel"],
     ["interested", "Intéressé", "info", "i", "A répondu, en discussion"],
-    ["not_interested", "Pas intéressé", "muted", "p", "Raison facultative"],
-    ["other_city", "Autre ville", "muted", "v", "Selon la formation"],
-    ["registered", "Inscrit", "good", "n", "À vérifier par le responsable"],
+    ["wa_intro", "Intro WhatsApp", "wa", "w", "Message envoyé, j'attends sa réponse"],
   ];
-  const MORE = [["busy", "Occupé"], ["wrong_number", "Numéro incorrect"], ["not_qualified", "Non qualifié"], ["note", "Ajouter une note"]];
-  const DIRECT = new Set(["bv", "no_answer", "busy", "interested"]);
+  // One of these and the prospect does not qualify: it leaves the work list (focus mode).
+  const OUT_PICKS = [
+    ["not_interested", "Pas intéressé", "rose", "p", "Raison facultative"],
+    ["other_city", "Autre ville", "slate", "v", "Pas à Tanger : hors zone"],
+    ["ad_mistake", "Clic par erreur", "plum", "e", "« Bel ghalat » : a touché la pub"],
+    ["low_level", "Pas le niveau", "sand", "n", "Niveau d'études insuffisant"],
+  ];
+  const ALL_PICKS = [...PICKS, ...OUT_PICKS];
+  // "Venu au centre" and "Inscrit" are not results of a call: they are the last steps,
+  // set from the prospect's window (part "Au centre").
+  const MORE = [["busy", "Occupé"], ["wrong_number", "Numéro incorrect"], ["not_qualified", "Autre raison (non qualifié)"], ["note", "Ajouter une note"]];
+  const DIRECT = new Set(["bv", "no_answer", "busy", "interested", "wa_intro"]);
   const EVENT_LABEL = {
     created: "Prospect ajouté", assigned: "Attribué", reassigned: "Réattribué", attempt: "Appel", tap: "Lien ouvert", note: "Note",
     callback_scheduled: "Rappel programmé", callback_completed: "Rappel effectué", rdv_booked: "RDV fixé", rdv_rescheduled: "RDV reporté",
-    rdv_confirmed: "RDV confirmé", rdv_to_confirm: "RDV à confirmer", rdv_cancelled: "RDV annulé", rdv_no_show: "Non présenté", rdv_attended: "Visite effectuée",
-    registration_requested: "Inscription signalée", registration_verified: "Inscription vérifiée", registration_rejected: "Inscription refusée",
+    rdv_confirmed: "RDV confirmé", rdv_to_confirm: "RDV à confirmer", rdv_cancelled: "RDV annulé", rdv_no_show: "Non présenté", rdv_attended: "Visite effectuée", recontact: "A réécrit sur WhatsApp",
+    reopened: "Prospect rouvert", registration_requested: "Inscription signalée", registration_verified: "Inscription vérifiée", registration_rejected: "Inscription refusée",
     qualification: "Qualification", edited: "Modifié", interest_added: "Nouvelle formation d'intérêt", do_not_contact: "Ne plus contacter",
     task_done: "Tâche terminée", task_cancelled: "Tâche annulée", task_rescheduled: "Tâche reprogrammée", updated: "Statut", reminded: "Rappel",
   };
@@ -151,7 +159,136 @@
   const openTasks = (leadId) => (D.tasksBy.get(leadId) || []).slice().sort((a, b) => (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
   const agentName = (id) => D.data?.agents.find((agent) => agent.id === id)?.name || (id ? "Agent" : "Non attribué");
   const telHref = (lead) => `tel:+${lead.phone}`;
-  const waHref = (lead) => `https://wa.me/${lead.phone}`;
+  // The tel: link as a QR code (public/qrcode.js, drawn here: nothing leaves the computer).
+  function qrSvg(lead) {
+    if (typeof window.qrcode !== "function") return `<p class="dk-pop-err">Le QR code n'a pas pu être dessiné : rechargez la page.</p>`;
+    const code = window.qrcode(0, "M");
+    code.addData(telHref(lead));
+    code.make();
+    return code.createSvgTag({ cellSize: 8, margin: 16, scalable: true, title: `QR code : appeler ${lead.phoneDisplay}` });
+  }
+  // Where WhatsApp opens. "app" (laptop app): whatsapp://, straight into the WhatsApp
+  // Desktop app, the chat opens in its one window. Otherwise (CRM in a browser,
+  // phone): wa.me, which hands over to the WhatsApp app installed on the device.
+  // WhatsApp Web is not used: it cannot reuse its tab (one new tab per click).
+  // text only pre-fills the message box: the agent reads it and presses Send herself.
+  const waMode = () => (window.DESK_WA_MODE === "app" ? "app" : "link");
+  const waHref = (lead, text = "") => {
+    const message = text ? encodeURIComponent(text) : "";
+    if (waMode() === "app") return `whatsapp://send?phone=${lead.phone}${message ? `&text=${message}` : ""}`;
+    return `https://wa.me/${lead.phone}${message ? `?text=${message}` : ""}`;
+  };
+  // whatsapp:// is handed to the desktop app (a new tab would stay empty).
+  const waTarget = () => (waMode() === "app" ? "" : ' target="_blank" rel="noopener"');
+
+  // ---------------------------------------------------------------- WhatsApp messages (pre-filled, sent by the agent)
+  const MSG = window.DeskMessages || null;
+  const msgList = () => (MSG ? D.data?.config?.messages || [] : []);
+  function msgVars(lead) {
+    const me = D.data.me;
+    const agent = me.agentId ? agentName(me.agentId) : lead.agentId ? agentName(lead.agentId) : "";
+    return MSG.varsFor(lead, { agent, center: D.data.config.center, today: today() });
+  }
+  const suggestedMsg = (lead) => (MSG && !lead.doNotContact ? MSG.suggest(lead, msgList(), { today: today() }) : null);
+  // Address, Maps link and access video in one message (the admin's "localisation" text, else the default one).
+  function locationMsg() {
+    const place = D.data.config.center || {};
+    if (!MSG || (!place.address && !place.mapsUrl && !place.videoUrl)) return null;
+    return msgList().find((item) => item.id === "localisation") || MSG.DEFAULT_MESSAGES.find((item) => item.id === "localisation");
+  }
+  // The centre files a message brings along (laptop app: the "CMCG Médias" folder).
+  const localFiles = () => (window.DESK_LOCAL && Array.isArray(window.DESK_LOCAL_FILES) ? window.DESK_LOCAL_FILES : []);
+  const messageById = (id) => msgList().find((item) => item.id === id) || (MSG ? MSG.DEFAULT_MESSAGES.find((item) => item.id === id) : null);
+  const filesOf = (message) => (MSG && message?.files?.length && window.DESK_LOCAL ? MSG.matchFiles(message.files, localFiles()) : []);
+  const fileIcon = (file) => (file.kind === "video" ? "🎬" : file.kind === "image" ? "🖼️" : file.kind === "audio" ? "🎤" : "📎");
+  const sizeLabel = (bytes) => (bytes >= 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + " Mo" : Math.max(1, Math.round((bytes || 0) / 1024)) + " Ko");
+  function fileLink(lead, file, cls = "dk-btn") {
+    const inner = cls === "dk-msg-item"
+      ? "<b>" + fileIcon(file) + " " + esc(file.label) + "</b><small>" + esc(file.ext.toUpperCase()) + " · " + esc(sizeLabel(file.size)) + "</small>"
+      : fileIcon(file) + " " + esc(file.label);
+    return '<a class="' + cls + '" href="' + esc(waHref(lead)) + '"' + waTarget() + ' data-dk-file="' + esc(file.id) + '" data-label="' + esc(file.label) + '" data-id="' + lead.id + '" title="Ouvre la discussion et copie le fichier : collez avec Ctrl+V">' + inner + "</a>";
+  }
+  function msgLink(lead, message, { cls = "dk-btn", icon = ICON.wa, label = null, inner = "" } = {}) {
+    const text = MSG.render(message.text, msgVars(lead));
+    return `<a class="${cls}" href="${esc(waHref(lead, text))}"${waTarget()} data-dk-tap="whatsapp" data-template="${esc(message.id)}" data-id="${lead.id}" title="${esc(text)}">${inner || `${icon ? (icon.startsWith("<svg") ? icon : `<span aria-hidden="true">${icon}</span> `) : ""}${esc(label ?? message.label)}`}</a>`;
+  }
+  const suggestedLink = (lead, cls) => { const message = suggestedMsg(lead); return message ? msgLink(lead, message, { cls }) : ""; };
+  function messageBar(lead) {
+    if (!MSG || lead.doNotContact) return "";
+    const suggested = suggestedMsg(lead);
+    const place = locationMsg();
+    const others = msgList().filter((item) => item.id !== suggested?.id && item.id !== place?.id);
+    const files = localFiles();
+    const attached = suggested ? filesOf(suggested) : [];
+    const firstLine = (item) => MSG.render(item.text, msgVars(lead)).split("\n")[0];
+    return `<section class="dk-sec dk-msgs"><h4>Envoyer sur WhatsApp</h4>
+      <div class="dk-msg-row">
+        ${suggested ? msgLink(lead, suggested, { cls: "dk-btn is-msg" }) : ""}
+        ${place ? msgLink(lead, place, { icon: "📍", label: "Localisation" }) : ""}
+        ${files.length <= 3 ? files.map((file) => fileLink(lead, file)).join("") : `<details class="dk-more-msgs"><summary>📎 Fichiers du centre (${files.length})</summary><div class="dk-msg-menu">${files.map((file) => fileLink(lead, file, "dk-msg-item")).join("")}</div></details>`}
+        ${others.length ? `<details class="dk-more-msgs"><summary>${suggested ? "Autres messages" : "Messages"}</summary><div class="dk-msg-menu">${others.map((item) => msgLink(lead, item, { cls: "dk-msg-item", inner: `<b>${esc(item.label)}</b><small>${esc(firstLine(item))}</small>` })).join("")}</div></details>` : ""}
+        <button type="button" class="dk-link" data-dk-copy="+${esc(lead.phone)}">Copier le numéro</button>
+      </div>
+      ${suggested ? `<p class="dk-msg-preview"><span>Suggéré :</span> ${esc(MSG.render(suggested.text, msgVars(lead)))}</p>` : ""}
+      ${attached.length ? `<p class="dk-msg-files">+ ${attached.length} fichier(s) joint(s) : ${attached.map((file) => `${fileIcon(file)} ${esc(file.label)}`).join(", ")}</p>`
+        : suggested?.files?.length && window.DESK_LOCAL ? `<p class="dk-muted">Aucun fichier « ${esc(suggested.files.join(", "))} » dans le dossier des médias de ce PC : seul le texte part.</p>` : ""}
+      <p class="dk-muted">WhatsApp s'ouvre avec le texte déjà écrit : relisez, puis appuyez sur Entrée.${window.DESK_LOCAL ? " S'il y a des fichiers : ensuite Ctrl + V, puis Entrée." : ""}${typeof window.deskWaSend === "function" ? " Seule la confirmation d'un RDV part toute seule, si la case est cochée au moment de fixer le RDV." : " Rien n'est envoyé automatiquement."}</p>
+    </section>`;
+  }
+  // What goes out on WhatsApp when an RDV is fixed: the admin's message for the
+  // "RDV fixé" situation (by default the confirmation: date, time, address, Maps link,
+  // access video) and its files from the centre's media folder.
+  const rdvMessage = () => (MSG ? msgList().find((item) => item.when === "rdv") || MSG.DEFAULT_MESSAGES.find((item) => item.id === "confirmation_rdv") || null : null);
+  const rdvSendOn = () => { try { return localStorage.getItem("cmcg-desk-rdv-send") !== "0"; } catch { return true; } };
+  function rdvSendHtml(lead) {
+    const message = rdvMessage();
+    if (!message || lead.doNotContact) return "";
+    const files = filesOf(message);
+    const auto = typeof window.deskWaSend === "function";
+    const missing = auto && message.files?.length && !files.length;
+    return `<label class="dk-check dk-rdv-send"><input type="checkbox" data-dk-rdv-send ${rdvSendOn() ? "checked" : ""}/><span><b>${auto ? "Envoyer tout de suite sur WhatsApp" : "Ouvrir WhatsApp avec la confirmation"}</b><small>${esc(message.label)} (date, heure, adresse, itinéraire)${files.length ? ` + ${files.map((file) => `${fileIcon(file)} ${esc(file.label)}`).join(", ")}` : ""}${missing ? `. Aucun fichier « ${esc(message.files.join(", "))} » dans le dossier des médias de ce PC : seul le texte partira.` : ""}</small></span></label>`;
+  }
+  // Laptop app: it pastes the text and the files in the chat it has verified on screen,
+  // and presses Enter itself. CRM in a browser, or any doubt: one button, the agent sends.
+  async function sendRdvInfo(leadId) {
+    const lead = byId().get(leadId);
+    const message = rdvMessage();
+    if (!lead || !message || lead.doNotContact) return;
+    const manual = (info = "") => { D.pop = { leadId, step: "rdv_send", rect: null, info }; render(); };
+    if (typeof window.deskWaSend !== "function") return manual();
+    const files = filesOf(message);
+    toast("Envoi de la confirmation du RDV sur WhatsApp… ne touchez ni la souris ni le clavier quelques secondes.");
+    try {
+      const res = await window.deskWaSend({ leadId, template: message.id, text: MSG.render(message.text, msgVars(lead)), fileIds: files.map((file) => file.id) });
+      // Stopped half-way (text written, or files waiting in WhatsApp's preview): the
+      // message says what is left to do there; sending again would make a duplicate.
+      const halfWay = ["enter", "files", "send-files"].includes(res.stage) && res.message;
+      if (res.sent) afterTap(leadId, res);
+      if (halfWay) return toast(res.message, "error");
+      if (!res.sent) return manual(res.message || "L'envoi automatique n'a pas pu se faire.");
+      const parts = [res.text ? `texte${res.textSeen ? "" : " (à vérifier dans WhatsApp)"}` : "", res.files ? `${res.files} fichier(s)${res.filesSeen ? "" : " (à vérifier dans WhatsApp)"}` : ""].filter(Boolean).join(" + ");
+      toast(`Confirmation du RDV envoyée sur WhatsApp : ${parts}${(res.text && !res.textSeen) || (res.files && !res.filesSeen) ? "" : " ✓"}`, "good");
+    } catch (error) {
+      manual(error.message || "L'envoi automatique n'a pas pu se faire.");
+    }
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* older browsers: fall back below */ }
+    const area = document.createElement("textarea");
+    area.value = text; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.opacity = "0";
+    document.body.appendChild(area); area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  }
+  // The tap answer carries the refreshed prospect: the suggestion moves on (a sent
+  // confirmation is not suggested again) and the history shows the message.
+  function afterTap(leadId, res) {
+    if (!res?.lead) return;
+    applyLead(res.lead);
+    if (D.drawerId === leadId && D.drawer && !D.drawer.loading) D.drawer = res;
+    if (editing()) D.pendingRender = true; else render();
+  }
 
   function allowedViews() {
     const me = D.data?.me || {};
@@ -172,8 +309,12 @@
 
   // ---------------------------------------------------------------- status label
   function statusLabel(lead) {
+    if (lead.archived) return lead.imported?.kind === "old_client" ? "Ancien client" : "Ancien RDV";
     if (lead.registration?.status === "pending" && lead.status !== "registered") return "Inscription à vérifier";
     if (lead.status === "registered") return lead.studentId ? "Inscrit ✓" : "Inscrit";
+    if (lead.status === "not_qualified" && lead.qualification?.code === "clic_erreur") return "Clic par erreur";
+    if (lead.status === "not_qualified" && lead.qualification?.code === "niveau") return "Niveau insuffisant";
+    if (lead.intro) return lead.intro.repliedAt ? "A répondu sur WhatsApp" : lead.intro.waiting ? "Intro envoyée" : "Intro sans réponse";
     if (lead.status === "no_answer" && lead.outcome?.code === "voicemail") return "BV";
     if (lead.status === "no_answer" && lead.outcome?.code === "busy") return "Occupé";
     return STATUS_LABEL[lead.status] || lead.status;
@@ -192,16 +333,71 @@
     if (lead.callAttempts > 1 && ["no_answer", "callback"].includes(lead.status)) bits.push(`${lead.callAttempts} essais`);
     if (lead.status === "not_interested" && lead.lostReason) bits.push(lead.lostReason);
     if (lead.doNotContact) bits.push("Ne plus contacter");
+    if (lead.archived) bits.push(`WhatsApp « ${lead.imported?.label || ""} »${lead.imported?.kind === "old_client" ? " · payé (déclaré)" : ""}`);
+    (lead.importTags || []).forEach((tag) => bits.push(tag.kind === "old_client" ? `+ ancien client « ${tag.label} »` : `+ ancien RDV « ${tag.label} »`));
     return bits.join(" · ");
   }
   function UNREACHED_OUTCOME(lead) { return ["no_answer", "voicemail", "busy"].includes(lead.outcome?.code); }
-  const chip = (lead) => `<span class="dk-chip is-${statusTone(lead)}">${esc(statusLabel(lead))}</span>`;
+  // A new prospect nobody has called yet carries a flame: hot under an hour, warm the
+  // first day, then only a reminder of how long it has been waiting.
+  function fireOf(lead) {
+    if (!lead.flags?.includes("nouveaux") || lead.lost) return null;
+    const minutes = Math.max(0, Math.round((Date.now() - Date.parse(lead.createdAt || 0)) / 60000));
+    if (!Number.isFinite(minutes)) return null;
+    const since = minutes < 1 ? "à l'instant" : minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} j`;
+    return { heat: minutes < 60 ? "hot" : minutes < 24 * 60 ? "warm" : "old", since, title: minutes < 60 ? "Nouveau prospect : appelez vite, tant qu'il pense encore à la formation" : `Nouveau prospect, pas encore appelé (reçu il y a ${since})` };
+  }
+  // A prospect of an agent's laptop (detailed sync): read-only in the CRM.
+  const pcBadge = (lead) => (lead.fromLaptop ? `<span class="dk-pc" title="${esc(`Suivi dans l'application CMCG Agent (ordinateur de l'agent) : lecture seule ici. Dernière synchro : ${lead.fromLaptop.syncedAt ? whenLabel(lead.fromLaptop.syncedAt) : "—"}`)}">PC</span>` : "");
+  const chip = (lead) => (lead.fromLaptop ? `<span class="dk-chipline">${statusChip(lead)}${pcBadge(lead)}</span>` : statusChip(lead));
+  const statusChip = (lead) => {
+    if (lead.archived) { // imported from an old WhatsApp list: kept apart from the work lists
+      const client = lead.imported?.kind === "old_client";
+      return `<span class="dk-chip is-past is-${client ? "client" : "rdv"}" title="${esc(client ? "Ancien client (payé, déclaré) importé d'une étiquette WhatsApp : hors de la liste de travail. Un statut le remet au travail." : "Ancien RDV importé d'une étiquette WhatsApp : hors de la liste de travail. Un statut le remet au travail.")}">${client ? ICON.school : ICON.cal}${esc(statusLabel(lead))}</span>`;
+    }
+    const fire = fireOf(lead);
+    if (fire) return `<span class="dk-chip is-fire is-${fire.heat}" title="${esc(fire.title)}">${ICON.fire}${esc(statusLabel(lead))}<i>${esc(fire.since)}</i></span>`;
+    if (lead.intro) { // already contacted on WhatsApp: the picture says "do not write again, wait"
+      const since = ago(lead.intro.repliedAt || lead.intro.at).replace("il y a ", "");
+      const state = lead.intro.repliedAt ? "replied" : lead.intro.waiting ? "waiting" : "stale";
+      const title = { replied: "Le prospect a répondu à votre message WhatsApp : appelez-le", waiting: "Intro déjà envoyée sur WhatsApp : on attend sa réponse, inutile de le recontacter", stale: "Intro WhatsApp envoyée, pas de réponse depuis plus d'un jour : à appeler" }[state];
+      return `<span class="dk-chip is-intro is-${state}" title="${esc(title)}">${state === "replied" ? ICON.wa : ICON.waSent}${esc(statusLabel(lead))}<i>${esc(since)}</i></span>`;
+    }
+    return `<span class="dk-chip is-${statusTone(lead)}">${esc(statusLabel(lead))}</span>`;
+  };
 
   // ---------------------------------------------------------------- filters
+  // Focus mode (on by default): prospects with nothing left to do (other city, not
+  // qualified, mistaken click, wrong number, not interested, do not contact) leave the
+  // list. Turning it off lasts for the day: tomorrow the list is clean again.
+  const FOCUS_KEY = "cmcg-desk-focus-off";
+  const LOST_FILTERS = ["non_interesses", "non_qualifies", "hors_zone"];
+  function focusOn() {
+    if (D.focusOffDay === undefined) { try { D.focusOffDay = localStorage.getItem(FOCUS_KEY) || ""; } catch { D.focusOffDay = ""; } }
+    return D.focusOffDay !== today();
+  }
+  function setFocus(on) {
+    D.focusOffDay = on ? "" : today();
+    try { if (on) localStorage.removeItem(FOCUS_KEY); else localStorage.setItem(FOCUS_KEY, D.focusOffDay); } catch { /* private mode: kept until the page is closed */ }
+    if (on && LOST_FILTERS.includes(D.filter)) D.filter = "tous";
+    D.limit = 100;
+  }
+  // Old contacts imported from WhatsApp lists live only in their own two lists (and in
+  // search results, after the others): never among the prospects being worked.
+  const ARCHIVE_FILTERS = ["anciens_rdv", "anciens_clients"];
+  const showArchive = () => ARCHIVE_FILTERS.includes(D.filter);
+  const inFocus = (leads) => {
+    const list = showArchive() ? leads : leads.filter((lead) => !lead.archived);
+    return focusOn() ? list.filter((lead) => !lead.lost) : list;
+  };
+  const hiddenCount = () => (focusOn() ? scoped().filter((lead) => lead.lost && !lead.archived).length : 0);
   function counts() {
     const out = {};
     (D.data?.vocab.filters || []).forEach(([key]) => { out[key] = 0; });
-    scoped().forEach((lead) => lead.flags.forEach((flag) => { out[flag] = (out[flag] || 0) + 1; }));
+    scoped().forEach((lead) => {
+      if (focusOn() && lead.lost) return;
+      lead.flags.forEach((flag) => { if (!lead.archived || ARCHIVE_FILTERS.includes(flag)) out[flag] = (out[flag] || 0) + 1; });
+    });
     return out;
   }
   function scoped() {
@@ -209,17 +405,27 @@
     if (!sup() || !D.agent) return leads;
     return leads.filter((lead) => (D.agent === "__none" ? !lead.agentId : lead.agentId === D.agent));
   }
-  function filtered() {
+  function matches(leads) {
     const query = D.search.trim().toLocaleLowerCase("fr");
     const digits = query.replace(/\D/g, "");
-    return scoped().filter((lead) => {
+    return leads.filter((lead) => {
       if (D.filter !== "tous" && !lead.flags.includes(D.filter)) return false;
       if (!query) return true;
       if (digits.length >= 3 && (lead.phone.includes(digits.replace(/^0/, "")) || lead.phoneRaw.replace(/\D/g, "").includes(digits))) return true;
       const text = [lead.name, lead.formation, lead.city, lead.level, statusLabel(lead), lead.channel, sup() ? agentName(lead.agentId) : "", lead.notes].join(" ").toLocaleLowerCase("fr");
       return text.includes(query);
-    }).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    });
   }
+  // The most recent prospect first.
+  function filtered() {
+    if (showArchive()) return matches(inFocus(scoped())).sort((a, b) => String(b.imported?.lastAt || b.createdAt).localeCompare(String(a.imported?.lastAt || a.createdAt)));
+    const list = matches(inFocus(scoped())).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    // A search also finds old contacts, listed after the prospects being worked.
+    if (!D.search.trim()) return list;
+    return list.concat(matches(scoped().filter((lead) => lead.archived)).sort((a, b) => String(b.imported?.lastAt || "").localeCompare(String(a.imported?.lastAt || ""))));
+  }
+  // A search that finds nothing must say when the answer is only hidden by the focus mode.
+  function hiddenMatches() { return focusOn() && D.search.trim() ? matches(scoped().filter((lead) => lead.lost)).length : 0; }
 
   // ---------------------------------------------------------------- shell
   function render() {
@@ -234,12 +440,29 @@
     }
     const views = { table: tableView, today: todayView, calendar: calendarView, results: resultsView, team: teamView, marketing: marketingView, settings: settingsView };
     const scroll = el.querySelector(".dk-sheet")?.scrollTop || 0;
+    const modalWas = el.querySelector(".dk-modal-body");
+    const modalAt = modalWas ? { lead: modalWas.dataset.lead, top: modalWas.scrollTop } : null;
     el.innerHTML = `${headerHtml()}<div class="dk-body">${(views[D.view] || tableView)()}</div>${D.drawer ? drawerHtml() : ""}${D.pop ? popHtml() : ""}${D.notifOpen ? notifHtml() : ""}${D.importOpen ? importHtml() : ""}${datalists()}`;
     const sheet = el.querySelector(".dk-sheet");
     if (sheet) sheet.scrollTop = scroll;
+    const modalNow = el.querySelector(".dk-modal-body");
+    if (modalNow && modalAt && modalNow.dataset.lead === modalAt.lead) modalNow.scrollTop = modalAt.top;
     if (D.pop) positionPop();
     switchBanner();
   }
+  // Screen colours: the original rose / light blue, or the CMCG logo colours. The
+  // choice is kept in this browser by public/theme.js (absent: no switch shown).
+  const THEMES = [["rose", "Rose", "Couleurs rose et bleu ciel"], ["cmcg", "CMCG", "Couleurs du logo CMCG : bleu, vert et orange"]];
+  function themeSwitch() {
+    if (!window.CMCGTheme) return "";
+    const current = window.CMCGTheme.get();
+    return `<div class="dk-theme" role="group" aria-label="Couleurs de l'écran">${THEMES.map(([key, label, title]) => `<button type="button" class="is-${key}" data-dk-theme="${key}" aria-pressed="${current === key}" aria-label="${esc(title)}" title="${esc(title)}"><i></i><span aria-hidden="true">${label}</span></button>`).join("")}</div>`;
+  }
+  function syncThemeSwitch() {
+    const current = window.CMCGTheme?.get();
+    document.querySelectorAll("[data-dk-theme]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.dkTheme === current)));
+  }
+  window.addEventListener("cmcg-theme", syncThemeSwitch); // changed in another window
   function headerHtml() {
     const me = D.data.me;
     const labels = { table: "Prospects", today: "Aujourd'hui", calendar: "Calendrier RDV", results: "Mes résultats", team: "Équipe", marketing: "Marketing", settings: "Réglages" };
@@ -250,7 +473,8 @@
       <div class="dk-brand"><span class="dk-logo">C</span><div><strong>Sales Desk</strong><small>${esc(me.name)}${me.role === "manager" ? " · Responsable" : me.role === "admin" ? " · Admin" : ""}</small></div></div>
       <nav class="dk-tabs" aria-label="Sales Desk">${allowedViews().map((view) => `<button type="button" class="${D.view === view ? "is-active" : ""}" data-dk-view="${view}">${labels[view]}${view === "today" && dueNow ? ` <b class="dk-badge">${dueNow}</b>` : ""}</button>`).join("")}</nav>
       <div class="dk-head-actions">
-        ${me.role === "sales" ? `<button type="button" class="dk-link" data-dk="old-view" title="Revenir à l'écran Leads (formulaire)">Écran Leads</button>` : ""}
+        ${me.role === "sales" && !window.DESK_LOCAL ? `<button type="button" class="dk-link" data-dk="old-view" title="Revenir à l'écran Leads (formulaire)">Écran Leads</button>` : ""}
+        ${themeSwitch()}
         <button type="button" class="dk-icon-btn" data-dk="notif" aria-label="Notifications">${ICON.bell}${notif.count ? `<b class="dk-badge is-red">${notif.count}</b>` : ""}</button>
         <button type="button" class="dk-next" data-dk="next" ${next ? "" : "disabled"} title="${esc(next ? next.reason : "Rien en attente")}">PROSPECT SUIVANT ${ICON.arrow}</button>
       </div>
@@ -259,10 +483,53 @@
   const ICON = {
     bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z"/></svg>',
     arrow: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h11.2l-4.6-4.6L13 5l7 7-7 7-1.4-1.4 4.6-4.6H5v-2Z"/></svg>',
+    qr: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3M21 14v.01M14 21h3M21 18v3M17.5 17.5h.01"/></svg>',
     call: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1L6.6 10.8Z"/></svg>',
     wa: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.15l-.3-.18-3 .78.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.25-.12-1.46-.72-1.69-.8-.23-.08-.39-.12-.56.12-.16.25-.64.8-.78.97-.14.16-.29.18-.54.06a6.7 6.7 0 0 1-3.3-2.9c-.25-.43.25-.4.71-1.33a.45.45 0 0 0-.02-.43c-.06-.12-.56-1.35-.77-1.85-.2-.48-.41-.42-.56-.42h-.48a.92.92 0 0 0-.66.31 2.8 2.8 0 0 0-.87 2.07 4.86 4.86 0 0 0 1.02 2.58 11.1 11.1 0 0 0 4.25 3.76c1.58.68 2.2.74 2.99.62.48-.07 1.46-.6 1.67-1.18.2-.58.2-1.07.14-1.18-.06-.1-.22-.16-.47-.28Z"/></svg>',
     open: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6 1.4-1.4 7.4 7.4-7.4 7.4L9 18Z"/></svg>',
     close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5Z"/></svg>',
+    more: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm10 0h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM5 13h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Zm12 0a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></svg>',
+    cal: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7Zm12 8v10H5V10h14Zm-9 3H7v3h3v-3Z"/></svg>',
+    clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm.75-13h-1.5v6.2l5.1 3.05.75-1.25-4.35-2.6V7Z"/></svg>',
+    note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.8 9.94l-3.75-3.75L3 17.25ZM20.7 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"/></svg>',
+    tag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.63 5.84A2 2 0 0 0 16 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h11a2 2 0 0 0 1.63-.84L22 12l-4.37-6.16Z"/></svg>',
+    send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 21 23 12 2 3v7l15 2-15 2v7Z"/></svg>',
+    block: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM4 12a8 8 0 0 1 12.9-6.3L5.7 16.9A8 8 0 0 1 4 12Zm8 8a8 8 0 0 1-4.9-1.7L18.3 7.1A8 8 0 0 1 12 20Z"/></svg>',
+    voicemail: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.5 6A5.5 5.5 0 0 0 13 11.5c0 1.33.47 2.55 1.26 3.5H9.74A5.48 5.48 0 0 0 11 11.5 5.5 5.5 0 1 0 5.5 17h13a5.5 5.5 0 0 0 0-11Zm-13 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm13 0a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg>',
+    missed: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 5.5 12 11l7-7-1-1-6 6-4.5-4.5H11V3H5v6h1.5V5.5Zm17.21 11.17A17.02 17.02 0 0 0 12 12C7.46 12 3.34 13.78.29 16.67a1 1 0 0 0 0 1.42l2.48 2.48a1 1 0 0 0 1.41.01c.79-.74 1.69-1.36 2.66-1.85.33-.16.56-.5.56-.9v-3.1a14.7 14.7 0 0 1 9.2-.01v3.1c0 .39.23.74.56.9.98.49 1.87 1.12 2.67 1.85a1 1 0 0 0 1.41-.01l2.48-2.48a1 1 0 0 0-.01-1.41Z"/></svg>',
+    heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 21.35-1.45-1.32C5.4 15.36 2 12.28 2 8.5A5.45 5.45 0 0 1 7.5 3c1.74 0 3.41.81 4.5 2.09A6.04 6.04 0 0 1 16.5 3 5.45 5.45 0 0 1 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35Z"/></svg>',
+    thumbDown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2a2 2 0 0 0 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5a2 2 0 0 0-2-2Zm4 0v12h4V3h-4Z"/></svg>',
+    pin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7Zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5Z"/></svg>',
+    school: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13.18v4L12 21l7-3.82v-4L12 17l-7-3.82ZM12 3 1 9l11 6 9-4.91V17h2V9L12 3Z"/></svg>',
+    hourglass: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v6h.01L6 8.01 10 12l-4 4 .01.01H6V22h12v-5.99h-.01L18 16l-4-4 4-3.99-.01-.01H18V2H6Z"/></svg>',
+    minus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm5 11H7v-2h10v2Z"/></svg>',
+    fire: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 12.35c-1.57-4.08-7.16-4.3-5.81-10.23.1-.44-.37-.78-.75-.55C9.29 3.71 6.68 8 8.87 13.62c.18.46-.36.89-.75.59-1.81-1.37-2-3.34-1.84-4.75.06-.52-.62-.77-.91-.34C4.69 10.16 4 11.84 4 14.37c.38 5.6 5.11 7.32 6.81 7.54 2.43.31 5.06-.14 6.95-1.87 2.08-1.93 2.84-5.01 1.72-7.69Zm-9.28 5.03c1.44-.35 2.18-1.39 2.38-2.31.33-1.43-.96-2.83-.09-5.09.33 1.87 3.27 3.04 3.27 5.08.08 2.53-2.66 4.7-5.56 2.32Z"/></svg>',
+    target: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm8.94 3A8.99 8.99 0 0 0 13 3.06V1h-2v2.06A8.99 8.99 0 0 0 3.06 11H1v2h2.06A8.99 8.99 0 0 0 11 20.94V23h2v-2.06A8.99 8.99 0 0 0 20.94 13H23v-2h-2.06ZM12 19a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg>',
+    users: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13Zm8 0c-.29 0-.62.02-.97.05A4.22 4.22 0 0 1 17 16.5V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"/></svg>',
+    alarm: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 5.72 17.4 1.86l-1.29 1.53 4.6 3.86L22 5.72ZM7.88 3.39 6.6 1.86 2 5.71l1.29 1.53 4.59-3.85ZM12.5 8H11v6l4.75 2.85.75-1.23-4-2.37V8ZM12 4a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 16a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg>',
+    calNext: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 12h-5v5h5v-5ZM16 1v2H8V1H6v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2h-1V1h-2Zm3 18H5V8h14v11Z"/></svg>',
+    calOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.31 17 2.44-2.44L14.19 17l1.06-1.06-2.44-2.44 2.44-2.44L14.19 10l-2.44 2.44L9.31 10l-1.06 1.06 2.44 2.44-2.44 2.44L9.31 17ZM19 3h-1V1h-2v2H8V1H6v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Zm0 16H5V8h14v11Z"/></svg>',
+    visit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-2.67 0-8 1.34-8 4v2h9.3a7 7 0 0 1 1.5-5.7c-1-.2-2-.3-2.8-.3Zm7.3 7.4-3.2-3.2 1.4-1.4 1.8 1.8 3.8-3.8 1.4 1.4-5.2 5.2Z"/></svg>',
+    cursor: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2.5v17l4.5-4.2 3 6.4 2.7-1.3-3-6.3 6.3-.6L5 2.5Z"/></svg>',
+    undo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8Z"/></svg>',
+    book: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2ZM6 4h5v8l-2.5-1.5L6 12V4Z"/></svg>',
+    check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2Z"/></svg>',
+    waSent: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2Zm-9.4 11.8-3-3 1.4-1.4 1.6 1.6 4.6-4.6 1.4 1.4-6 6Z"/></svg>',
+  };
+  // Look of the cards above the table: a picture and a tint for each list.
+  const FILTER_LOOK = {
+    tous: ["users", "pink"], nouveaux: ["fire", "hot"], a_contacter: ["call", "sky"], intro: ["waSent", "wa"], a_rappeler: ["clock", "amber"], rappels_retard: ["alarm", "red"],
+    rdv_aujourdhui: ["cal", "indigo"], rdv_a_venir: ["calNext", "violet"], rdv_manques: ["calOff", "orange"], visites: ["visit", "teal"], inscrits: ["school", "green"],
+    sans_reponse: ["voicemail", "slate"], non_interesses: ["thumbDown", "grey"], non_qualifies: ["minus", "grey"], hors_zone: ["pin", "grey"],
+    anciens_rdv: ["cal", "slate"], anciens_clients: ["school", "violet"],
+  };
+  // One picture per status, in the status window and at the top of each of its steps.
+  const PICK_ICON = { wa_intro: "waSent", rdv: "cal", bv: "voicemail", no_answer: "missed", callback: "clock", interested: "heart", not_interested: "thumbDown", other_city: "pin", ad_mistake: "cursor", low_level: "book", registered: "school", busy: "hourglass", wrong_number: "block", not_qualified: "minus", note: "note" };
+  const STEP_HEAD = {
+    rdv: ["cal", "blue", "Fixer un RDV"], callback: ["clock", "warn", "À rappeler"],
+    not_interested: ["thumbDown", "rose", "Pas intéressé"], other_city: ["pin", "slate", "Autre ville"], ad_mistake: ["cursor", "plum", "Clic par erreur"], low_level: ["book", "sand", "Pas le niveau"],
+    not_qualified: ["minus", "muted", "Non qualifié"], visited: ["visit", "teal", "Venu au centre"], registered: ["school", "good", "Inscrit au centre"],
+    qr: ["qr", "info", "Appeler avec mon téléphone"], note: ["note", "info", "Ajouter une note"], wrong_number: ["block", "bad", "Numéro incorrect"], rdv_send: ["send", "good", "RDV fixé"], suggest: ["clock", "warn", "Rappel proposé"],
   };
   function datalists() {
     const cfg = D.data.config;
@@ -271,8 +538,12 @@
   }
   function contactLinks(lead, { labels = false } = {}) {
     if (lead.doNotContact) return `<span class="dk-dnc" title="Le prospect a demandé à ne plus être contacté">Ne plus contacter</span>`;
-    return `<a class="dk-act is-call" href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}" aria-label="Appeler ${esc(lead.name)}">${ICON.call}${labels ? "<span>Appeler</span>" : ""}</a>`
-      + `<a class="dk-act is-wa" href="${waHref(lead)}" target="_blank" rel="noopener" data-dk-tap="whatsapp" data-id="${lead.id}" aria-label="WhatsApp ${esc(lead.name)}">${ICON.wa}${labels ? "<span>WhatsApp</span>" : ""}</a>`;
+    return `<a class="dk-act is-call" href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}" aria-label="Appeler ${esc(lead.name)}" title="Appel téléphonique (carte SIM)">${ICON.call}${labels ? "<span>Appeler</span>" : ""}</a>`
+      // Same call, dialled on the agent's own phone: the number as a QR code to scan.
+      + `<button type="button" class="dk-act is-qr" data-dk="qr-call" data-id="${lead.id}" aria-label="Appeler ${esc(lead.name)} avec mon téléphone (QR code)" title="Appeler avec mon téléphone : un QR code à scanner">${ICON.qr}${labels ? "<span>QR téléphone</span>" : ""}</button>`
+      // WhatsApp has no "call" link: the chat opens and the agent clicks its call icon.
+      + `<a class="dk-act is-wacall" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="wacall" data-id="${lead.id}" aria-label="Appel WhatsApp ${esc(lead.name)}" title="${waMode() === "app" ? "Appel WhatsApp : l'application ouvre la discussion et lance l'appel" : "Appel WhatsApp : la discussion s'ouvre, cliquez sur l'icône d'appel"}">${ICON.call}${labels ? "<span>Appel WhatsApp</span>" : "<i>WA</i>"}</a>`
+      + `<a class="dk-act is-wa" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}" aria-label="WhatsApp ${esc(lead.name)}" title="Discussion WhatsApp">${ICON.wa}${labels ? "<span>WhatsApp</span>" : ""}</a>`;
   }
 
   // ---------------------------------------------------------------- VIEW A: Tableau des prospects
@@ -282,11 +553,21 @@
     return `<div class="dk-toolbar">
       <label class="dk-search"><span class="sr-only">Rechercher</span><input type="search" data-dk-search placeholder="Rechercher : téléphone, nom, formation, ville, statut${sup() ? ", agent" : ""}…" value="${esc(D.search)}" autocomplete="off" /></label>
       ${agents}
+      ${focusButton()}
       <button type="button" class="dk-btn is-ghost" data-dk="undo" ${D.undo.length ? "" : "disabled"} title="Annuler la dernière modification (Ctrl+Z)">↶ Annuler</button>
       <button type="button" class="dk-btn is-ghost" data-dk="import" title="Recopier une fiche papier">Importer une fiche</button>
       ${sup() ? `<details class="dk-cols"><summary class="dk-btn is-ghost">Colonnes</summary><div>${[["agent", "Agent"], ["channel", "Canal"], ["created", "Reçu le"], ["next", "Prochaine action"]].map(([key, label]) => `<label><input type="checkbox" data-dk-col="${key}" ${colOn(key) ? "checked" : ""}/> ${label}</label>`).join("")}</div></details>` : ""}
     </div>
-    <div class="dk-filters" role="tablist" aria-label="Filtres">${D.data.vocab.filters.map(([key, label]) => `<button type="button" role="tab" aria-selected="${D.filter === key}" class="${D.filter === key ? "is-active" : ""}${key === "rappels_retard" && c[key] ? " is-alert" : ""}" data-dk-filter="${key}">${esc(label)} <b>${c[key] || 0}</b></button>`).join("")}</div>`;
+    <div class="dk-filters" role="tablist" aria-label="Listes de prospects">${D.data.vocab.filters.filter(([key]) => !(focusOn() && LOST_FILTERS.includes(key)) && !(ARCHIVE_FILTERS.includes(key) && !c[key] && D.filter !== key)).map(([key, label]) => {
+      const [icon, tone] = FILTER_LOOK[key] || ["tag", "grey"];
+      const n = c[key] || 0;
+      return `<button type="button" role="tab" aria-selected="${D.filter === key}" class="dk-fcard is-${tone}${D.filter === key ? " is-active" : ""}${n ? "" : " is-zero"}${key === "rappels_retard" && n ? " is-alert" : ""}" data-dk-filter="${key}"><span class="dk-fcard-ico">${ICON[icon]}</span><span class="dk-fcard-txt"><b>${n}</b><small>${esc(label)}</small></span></button>`;
+    }).join("")}</div>`;
+  }
+  function focusButton() {
+    const on = focusOn();
+    const hidden = hiddenCount();
+    return `<button type="button" class="dk-focus${on ? " is-on" : ""}" data-dk="focus" role="switch" aria-checked="${on}" title="${on ? "Mode focus : seuls les prospects à travailler sont affichés. Cliquez pour tout afficher." : "Tout est affiché, y compris les prospects non qualifiés. Cliquez pour revenir au mode focus."}"><span class="dk-focus-ico">${ICON.target}</span><span class="dk-focus-txt"><b>Mode focus</b><small>${on ? (hidden ? `${hidden} non qualifié${hidden > 1 ? "s" : ""} masqué${hidden > 1 ? "s" : ""}` : "Rien à masquer") : "Désactivé : tout est affiché"}</small></span><span class="dk-focus-switch" aria-hidden="true"><i></i></span></button>`;
   }
   function colOn(key) {
     if (D.columns[key] !== undefined) return D.columns[key];
@@ -300,12 +581,14 @@
     const head = { agent: "Agent", channel: "Canal", created: "Reçu le", next: "Prochaine action" };
     const bulk = sup() && D.data.me.canReassign && D.selected.size
       ? `<div class="dk-bulk"><b>${D.selected.size}</b> sélectionné(s) · Réattribuer à <select data-dk-bulk-agent>${D.data.agents.filter((agent) => agent.active).map((agent) => `<option value="${esc(agent.id)}">${esc(agent.name)}</option>`).join("")}</select><button type="button" class="dk-btn" data-dk="bulk-assign">Réattribuer</button><button type="button" class="dk-link" data-dk="bulk-clear">Effacer</button></div>` : "";
-    return `${filterBar()}${bulk}
+    const hiddenHits = hiddenMatches();
+    const empty = D.search || D.filter !== "tous" ? "Aucun prospect pour ce filtre." : hiddenCount() ? "Aucun prospect à travailler pour l'instant. Les prospects non qualifiés sont masqués par le mode focus." : "Aucun prospect pour l'instant : saisissez le premier sur la ligne du haut.";
+    return `${filterBar()}${bulk}${hiddenHits ? `<div class="dk-focus-note">${ICON.target}<span><b>${hiddenHits}</b> prospect${hiddenHits > 1 ? "s" : ""} non qualifié${hiddenHits > 1 ? "s" : ""} correspond${hiddenHits > 1 ? "ent" : ""} à cette recherche, masqué${hiddenHits > 1 ? "s" : ""} par le mode focus.</span><button type="button" class="dk-link" data-dk="focus">Tout afficher</button></div>` : ""}
     <p class="dk-hint">Saisissez comme sur la fiche papier. <b>Entrée</b> enregistre la ligne et passe à la suivante. Cliquez le statut pour RDV, BV, À rappeler…</p>
     <div class="dk-sheet" role="region" aria-label="Tableau des prospects" tabindex="-1">
       <table class="dk-table">
         <thead><tr>${sup() && D.data.me.canReassign ? `<th class="c-sel"><span class="sr-only">Sélection</span></th>` : ""}<th class="c-no">N°</th><th class="c-phone">Téléphone</th><th class="c-name">Nom</th><th class="c-level">Niveau / Étude</th><th class="c-form">Formation</th><th class="c-city">Ville</th><th class="c-status">Statut</th>${extra.map((key) => `<th class="c-${key}">${head[key]}</th>`).join("")}<th class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
-        <tbody>${quickRow(extra.length)}${shown.map((lead, i) => rowHtml(lead, i + 1)).join("") || `<tr class="dk-none"><td colspan="${10 + extra.length}">${D.search || D.filter !== "tous" ? "Aucun prospect pour ce filtre." : "Aucun prospect pour l'instant : saisissez le premier sur la ligne du haut."}</td></tr>`}</tbody>
+        <tbody>${quickRow(extra.length)}${shown.map((lead, i) => rowHtml(lead, i + 1)).join("") || `<tr class="dk-none"><td colspan="${10 + extra.length}">${empty}</td></tr>`}</tbody>
       </table>
     </div>
     ${rows.length > shown.length ? `<button type="button" class="dk-more" data-dk="more">Afficher ${Math.min(100, rows.length - shown.length)} de plus (${rows.length - shown.length} restants)</button>` : ""}`;
@@ -318,10 +601,17 @@
       <td class="c-name"><input class="dk-in" data-q="name" autocomplete="off" placeholder="Prénom" value="${esc(q.name)}" aria-label="Nom" /></td>
       <td class="c-level"><input class="dk-in" data-q="level" list="dk-levels" autocomplete="off" placeholder="Niveau" value="${esc(q.level)}" aria-label="Niveau d'études" /></td>
       <td class="c-form"><input class="dk-in" data-q="formation" list="dk-forms" autocomplete="off" placeholder="Formation" value="${esc(q.formation)}" aria-label="Formation" /></td>
-      <td class="c-city"><input class="dk-in" data-q="city" list="dk-cities" autocomplete="off" placeholder="Ville" value="${esc(q.city)}" aria-label="Ville" /></td>
-      <td class="c-status"><select class="dk-in" data-q="action" aria-label="Statut"><option value="">Statut…</option>${PICKS.map(([key, label]) => `<option value="${key}" ${q.action === key ? "selected" : ""}>${label}</option>`).join("")}</select></td>
+      <td class="c-city">${citySelect("dk-in", 'data-q="city"', q.city)}</td>
+      <td class="c-status"><select class="dk-in" data-q="action" aria-label="Statut"><option value="">Statut…</option>${PICKS.map(([key, label]) => `<option value="${key}" ${q.action === key ? "selected" : ""}>${label}</option>`).join("")}<optgroup label="Ne se qualifie pas">${OUT_PICKS.map(([key, label]) => `<option value="${key}" ${q.action === key ? "selected" : ""}>${label}</option>`).join("")}</optgroup></select></td>
       ${"<td></td>".repeat(extraCount)}
       <td class="c-act"><button type="button" class="dk-btn is-primary" data-dk="quick-save" ${D.dupe?.blocking && D.dupeFor === q.phone ? "disabled" : ""}>Ajouter ↵</button></td></tr>${dupe ? `<tr class="dk-dupe-row"><td colspan="${10 + extraCount}">${dupe}</td></tr>` : ""}`;
+  }
+  // Ville: Tanger (the zone) or "Autre ville" (out of zone: not qualified). A city
+  // written before this choice existed stays visible on its own line.
+  function citySelect(cls, attrs, value) {
+    const list = D.data.config.cities;
+    const options = value && !list.includes(value) ? [value, ...list] : list;
+    return `<select class="${cls} dk-city${value ? "" : " is-empty"}" ${attrs} aria-label="Ville"><option value="">Ville…</option>${options.map((city) => `<option value="${esc(city)}" ${city === value ? "selected" : ""}>${esc(city)}</option>`).join("")}</select>`;
   }
   function dupeHtml(info) {
     const leads = info.duplicates.filter((item) => item.kind === "lead");
@@ -341,18 +631,19 @@
       if (key === "created") return `<td class="c-created">${esc(whenLabel(lead.createdAt))}</td>`;
       return `<td class="c-next">${esc(D.data.vocab.nextActions[lead.nextAction?.type] || "")}${lead.nextAction?.dueAt ? ` · ${esc(whenLabel(lead.nextAction.dueAt))}` : ""}</td>`;
     }).join("");
-    const cell = (field, value, attrs = "") => `<input class="dk-cell" data-field="${field}" data-id="${lead.id}" value="${esc(value)}" ${attrs} />`;
-    return `<tr data-row="${lead.id}" class="${D.drawerId === lead.id ? "is-open" : ""}${lead.doNotContact ? " is-dnc" : ""}">
+    const cell = (field, value, attrs = "") => `<input class="dk-cell" data-field="${field}" data-id="${lead.id}" value="${esc(value)}" ${attrs}${lead.fromLaptop ? " readonly" : ""} />`;
+    const fire = fireOf(lead);
+    return `<tr data-row="${lead.id}" class="${D.drawerId === lead.id ? "is-open" : ""}${lead.doNotContact ? " is-dnc" : ""}${lead.lost ? " is-lost" : ""}${lead.intro?.waiting ? " is-intro" : ""}${lead.status === "booked" ? " is-rdv" : ""}${fire ? ` is-fresh is-${fire.heat}` : ""}">
       ${sup() && D.data.me.canReassign ? `<td class="c-sel"><input type="checkbox" data-dk-sel="${lead.id}" ${D.selected.has(lead.id) ? "checked" : ""} aria-label="Sélectionner" /></td>` : ""}
       <td class="c-no"><button type="button" class="dk-no" data-dk-open="${lead.id}" title="Ouvrir la fiche">${number}</button><span class="dk-save is-${state}" title="${state === "saving" ? "Enregistrement…" : state === "saved" ? "Enregistré" : state === "error" ? "Non enregistré" : state === "conflict" ? "Modifié par quelqu'un d'autre" : ""}"></span></td>
       <td class="c-phone">${cell("phone", lead.phoneDisplay, 'type="tel" inputmode="tel" aria-label="Téléphone"')}</td>
       <td class="c-name">${cell("name", lead.name, 'placeholder="Prénom" aria-label="Nom"')}</td>
       <td class="c-level">${cell("level", lead.level, 'list="dk-levels" placeholder="Niveau" aria-label="Niveau"')}</td>
       <td class="c-form">${cell("formation", lead.formation, 'list="dk-forms" placeholder="Formation" aria-label="Formation"')}${lead.interests.length > 1 ? `<span class="dk-more-int" title="${esc(lead.interests.map((item) => item.formation).join(", "))}">+${lead.interests.length - 1}</span>` : ""}</td>
-      <td class="c-city">${cell("city", lead.city, 'list="dk-cities" placeholder="Ville" aria-label="Ville"')}</td>
+      <td class="c-city">${citySelect("dk-cell", `data-field="city" data-id="${lead.id}"`, lead.city)}</td>
       <td class="c-status"><button type="button" class="dk-status" data-dk-status="${lead.id}" aria-label="Changer le statut">${chip(lead)}<small>${esc(statusSub(lead))}</small>${lead.notes ? `<em>${esc(lead.notes)}</em>` : ""}</button></td>
       ${extra}
-      <td class="c-act">${contactLinks(lead)}<button type="button" class="dk-act" data-dk-open="${lead.id}" aria-label="Voir la fiche et l'historique">${ICON.open}</button></td>
+      <td class="c-act">${contactLinks(lead)}<button type="button" class="dk-act is-more" data-dk-open="${lead.id}" aria-label="Options du prospect" title="Options : messages, RDV, rappel, note, historique…">${ICON.more}</button></td>
     </tr>`;
   }
   // Updates only what changed: the saved cell and the status column. Never rebuilds
@@ -388,6 +679,7 @@
       applyLead(res.lead);
       setSaving(id, "saved");
       refreshRow(id, field);
+      if (res.info) { toast(`${res.info}${res.lead.lost ? " « ↶ Annuler » le remet dans la liste." : ""}`); await load(); }
       const undoBtn = root()?.querySelector('[data-dk="undo"]');
       if (undoBtn) undoBtn.disabled = !D.undo.length;
     } catch (error) {
@@ -408,6 +700,17 @@
     if (!last) return;
     const lead = byId().get(last.id);
     if (!lead) return;
+    if (last.kind === "close") { // a prospect classified by mistake: back to work
+      try {
+        let res = await deskApi(`/leads/${encodeURIComponent(last.id)}/action`, { method: "POST", body: { action: "reopen", rev: lead.rev } });
+        if (last.dnc) res = await deskApi(`/leads/${encodeURIComponent(last.id)}`, { method: "PATCH", body: { doNotContact: false, rev: res.lead.rev } });
+        applyLead(res.lead);
+        toast("Annulé : le prospect est de nouveau dans votre liste ✓");
+        if (D.drawerId === last.id) await openDrawer(last.id, { quiet: true });
+      } catch (error) { toast(error.message, "error"); }
+      await load();
+      return;
+    }
     const fake = { dataset: { id: last.id, field: last.field }, value: last.from };
     await saveField(fake, { undoing: true });
     toast(`Modification annulée (${FIELD_LABEL[last.field] || last.field}).`);
@@ -452,11 +755,11 @@
     const q = D.quick;
     if (!q.phone.trim()) { toast("Saisissez le téléphone.", "error"); focusQuick("phone"); return; }
     if (D.dupe?.blocking && D.dupeFor === q.phone) { toast("Ce numéro existe déjà : ouvrez la fiche existante.", "error"); return; }
-    const needsForm = ["rdv", "callback", "not_interested", "registered"].includes(q.action);
+    const needsForm = ["rdv", "callback", "not_interested"].includes(q.action);
     const body = { phone: q.phone, name: q.name, level: q.level, formation: q.formation, city: q.city, channel: q.channel, clientRef: q.ref || (q.ref = newRef()), confirmStudent: true };
     if (q.action && !needsForm) {
       body.action = q.action;
-      if (q.action === "other_city") body.actionPayload = { city: q.city };
+      if (q.action === "low_level") { body.action = "not_qualified"; body.actionPayload = { qualification: "niveau" }; }
     }
     const btn = root()?.querySelector('[data-dk="quick-save"]');
     if (btn) btn.disabled = true;
@@ -467,7 +770,7 @@
       D.dupe = null; D.dupeFor = "";
       toast(res.info || (res.replay ? "Déjà enregistré ✓" : "Prospect ajouté ✓"));
       await load({ quiet: false });
-      if (needsForm) openPop(res.lead.id, q.action === "registered" ? "registered" : q.action);
+      if (needsForm) openPop(res.lead.id, q.action);
       else focusQuick("phone");
       if (res.suggestion) showSuggestion(res.lead.id, res.suggestion);
     } catch (error) {
@@ -478,16 +781,18 @@
   }
 
   // ---------------------------------------------------------------- status popover
-  function openPop(leadId, step = "pick", anchor = null) {
+  function openPop(leadId, step = "pick", anchor = null, extra = {}) {
     const rect = anchor?.getBoundingClientRect?.() || null;
-    D.pop = { leadId, step, rect: rect ? { top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.right } : null, day: "", time: "", error: "", conflict: null, busy: false };
+    D.pop = { leadId, step, rect: rect ? { top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.right } : null, day: "", time: "", error: "", conflict: null, busy: false, ...extra };
     render();
+    root()?.querySelector(".dk-pop.dk-win")?.classList.add("is-enter"); // once: a refresh of the screen does not replay it
     setTimeout(() => root()?.querySelector(".dk-pop [autofocus]")?.focus(), 30);
   }
   function closePop() { D.pop = null; render(); }
   function positionPop() {
     const pop = root()?.querySelector(".dk-pop");
     if (!pop) return;
+    if (pop.classList.contains("dk-win")) { if (window.innerWidth < 760) pop.classList.add("is-sheet"); return; } // centred by the stylesheet
     if (window.innerWidth < 760 || !D.pop.rect) { pop.classList.add("is-sheet"); return; }
     const r = D.pop.rect;
     const width = pop.offsetWidth;
@@ -498,35 +803,47 @@
     pop.style.top = `${Math.max(10, top)}px`;
     pop.style.left = `${Math.max(10, left)}px`;
   }
+  const pickButton = ([key, label, tone, keyHint, hint]) => `<button type="button" class="dk-pick is-${tone}" data-dk-pick="${key}"><span class="dk-pick-ico">${ICON[PICK_ICON[key]]}</span><b>${label}</b><small>${hint}</small><kbd title="Raccourci clavier">${keyHint.toUpperCase()}</kbd></button>`;
   function popHtml() {
     const lead = byId().get(D.pop.leadId);
     if (!lead) return "";
     const step = D.pop.step;
-    const title = `<div class="dk-pop-head"><div><strong>${esc(lead.name || lead.phoneDisplay)}</strong><small>${esc([lead.name ? lead.phoneDisplay : "", lead.formation].filter(Boolean).join(" · "))}</small></div><button type="button" class="dk-icon-btn" data-dk="pop-close" aria-label="Fermer">${ICON.close}</button></div>`;
+    const title = `<div class="dk-pop-head">${avatar(lead, "is-big")}<div class="dk-pop-who"><strong>${esc(lead.name || lead.phoneDisplay)}</strong><small>${esc([lead.name ? lead.phoneDisplay : "", lead.formation, lead.city].filter(Boolean).join(" · "))}</small></div><span class="dk-pop-now">Statut actuel ${chip(lead)}</span><button type="button" class="dk-icon-btn" data-dk="pop-close" aria-label="Fermer">${ICON.close}</button></div>`;
+    const head = STEP_HEAD[step] ? `<div class="dk-step-head is-${STEP_HEAD[step][1]}"><span class="dk-pick-ico">${ICON[STEP_HEAD[step][0]]}</span><b>${STEP_HEAD[step][2]}</b></div>` : "";
     const err = D.pop.error ? `<p class="dk-pop-err">${esc(D.pop.error)}</p>` : "";
     const back = `<button type="button" class="dk-link" data-dk-step="pick">← Autre statut</button>`;
     let body = "";
     if (step === "pick") {
-      body = `<div class="dk-picks">${PICKS.map(([key, label, tone, keyHint, hint]) => `<button type="button" class="dk-pick is-${tone}" data-dk-pick="${key}"><b>${label}</b><small>${hint}</small><kbd>${keyHint.toUpperCase()}</kbd></button>`).join("")}</div>
-        <div class="dk-picks-more">${MORE.map(([key, label]) => `<button type="button" class="dk-link" data-dk-pick="${key}">${label}</button>`).join("")}</div>`;
+      const fromWa = D.pop.from === "whatsapp";
+      const suggestIntro = fromWa && (lead.status === "new" || (lead.status === "no_answer" && !lead.intro));
+      // The intro is a first step: offered only while nobody has reached the prospect.
+      const picks = PICKS.filter((pick) => pick[0] !== "wa_intro" || ["new", "no_answer"].includes(lead.status));
+      body = `<p class="dk-pop-q">${fromWa ? `<span class="dk-pop-back">${ICON.wa} De retour de WhatsApp</span>` : ""}Que s'est-il passé avec ${esc(lead.name ? lead.name.split(/\s+/)[0] : "ce prospect")} ?</p>
+        <div class="dk-picks${picks.length === 5 ? " is-five" : ""}">${picks.map((pick) => (pick[0] === "wa_intro" && suggestIntro ? pickButton(pick).replace('class="dk-pick ', 'class="dk-pick is-suggested ') : pickButton(pick))).join("")}</div>
+        <div class="dk-picks-out"><h5>Ne se qualifie pas <small>le prospect sort de votre liste de travail</small></h5><div class="dk-picks is-out">${OUT_PICKS.map(pickButton).join("")}</div></div>
+        <div class="dk-picks-more"><span>Autres :</span>${MORE.map(([key, label]) => `<button type="button" class="dk-pick-mini" data-dk-pick="${key}">${ICON[PICK_ICON[key]]}${label}</button>`).join("")}${fromWa ? `<button type="button" class="dk-link dk-pop-skip" data-dk="pop-close">Rien à noter</button>` : ""}</div>`;
     } else if (step === "rdv") {
       const cfg = D.data.config;
       const day = D.pop.day || (activeAppt(lead.id)?.local.slice(0, 10)) || today();
       const taken = slotLoad(day);
       const nowLocal = casaLocal(Date.now());
-      body = `<p class="dk-pop-sub">${activeAppt(lead.id) ? `RDV actuel : <b>${esc(whenLabel(activeAppt(lead.id).local, { local: true }))}</b>. Choisissez la nouvelle date.` : "Date et heure du RDV au centre."}</p>
+      body = `<div class="dk-rdv-grid"><div class="dk-rdv-when"><p class="dk-pop-sub">${activeAppt(lead.id) ? `RDV actuel : <b>${esc(whenLabel(activeAppt(lead.id).local, { local: true }))}</b>. Choisissez la nouvelle date.` : "Date et heure du RDV au centre."}</p>
+        <h5><i>1</i>Le jour</h5>
         <div class="dk-days">${[0, 1, 2, 3, 4, 5, 6].map((n) => addDays(today(), n)).filter((d) => !cfg.hours.closedDays.includes(["sun", "mon", "tue", "wed", "thu", "fri", "sat"][new Date(`${d}T12:00:00Z`).getUTCDay()])).map((d) => `<button type="button" class="${d === day ? "is-active" : ""}" data-dk-day="${d}">${esc(dayLabel(d))}</button>`).join("")}<label class="dk-day-pick"><span class="sr-only">Autre date</span><input type="date" data-dk-daypick min="${today()}" value="${day}" /></label></div>
+        <h5><i>2</i>L'heure</h5>
         <div class="dk-slots">${slotsOf(cfg.hours).map((time) => {
           const local = `${day}T${time}`;
           const count = taken[time] || 0;
           const full = count >= cfg.slotCapacity;
           const past = local < nowLocal;
           return `<button type="button" class="${D.pop.time === time ? "is-active" : ""}${full ? " is-full" : ""}" data-dk-time="${time}" ${past ? "disabled" : ""} title="${count}/${cfg.slotCapacity} RDV">${time}${count ? `<i>${count}/${cfg.slotCapacity}</i>` : ""}</button>`;
-        }).join("")}</div>
+        }).join("")}</div></div><div class="dk-rdv-side">
+        <div class="dk-rdv-ticket${D.pop.time ? " is-ready" : ""}"><span class="dk-pick-ico">${ICON.cal}</span><div><small>RDV au centre</small><b>${esc(dayLabel(day, true))}</b><em>${D.pop.time ? esc(D.pop.time.replace(":", "h")) : "Choisissez l'heure"}</em></div></div>
         ${sup() ? `<label class="dk-field"><span>Agent</span><select data-dk-pop-agent>${D.data.agents.map((agent) => `<option value="${esc(agent.id)}" ${agent.id === (D.pop.agentId || lead.agentId) ? "selected" : ""}>${esc(agent.name)}</option>`).join("")}</select></label>` : ""}
         <label class="dk-field"><span>Note (facultatif)</span><input data-dk-pop-note maxlength="300" value="${esc(D.pop.note || "")}" placeholder="ex. vient avec sa sœur" /></label>
-        ${D.pop.conflict ? `<div class="dk-pop-warn">${esc(D.pop.conflict)}<button type="button" class="dk-btn is-warn" data-dk="rdv-force">Confirmer quand même</button></div>` : ""}
-        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary" data-dk="rdv-save" ${D.pop.time ? "" : "disabled"}>Fixer le RDV${D.pop.time ? ` · ${esc(dayLabel(day))} ${D.pop.time}` : ""}</button></div>`;
+        ${rdvSendHtml(lead)}
+        ${D.pop.conflict ? `<div class="dk-pop-warn">${esc(D.pop.conflict)}<button type="button" class="dk-btn is-warn" data-dk="rdv-force">Confirmer quand même</button></div>` : ""}</div></div>
+        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary is-big" data-dk="rdv-save" ${D.pop.time ? "" : "disabled"}>Fixer le RDV${D.pop.time ? ` · ${esc(dayLabel(day))} ${D.pop.time}` : ""}</button></div>`;
     } else if (step === "callback") {
       body = `<p class="dk-pop-sub">Quand faut-il rappeler ?</p>
         <div class="dk-presets">
@@ -545,26 +862,90 @@
         <label class="dk-field"><span>Note</span><input data-dk-pop-note maxlength="300" /></label>
         <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary" data-dk="ni-save">Enregistrer</button></div>`;
     } else if (step === "other_city") {
-      body = `<p class="dk-pop-sub">La ville compte selon la formation : certaines acceptent toutes les villes.</p>
-        <label class="dk-field"><span>Ville du prospect</span><input data-dk-city list="dk-cities" value="${esc(lead.city)}" autofocus /></label>
-        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary" data-dk="city-save">Vérifier et enregistrer</button></div>`;
+      const zone = D.data.config.cities.slice(0, -1).join(", ") || "Tanger";
+      body = `<p class="dk-pop-sub">${esc(lead.name ? lead.name.split(/\s+/)[0] : "Le prospect")} n'habite pas à ${esc(zone)} ? Le prospect sera classé <b>hors zone</b> (non qualifié) et sortira de votre liste de travail.</p>
+        <p class="dk-muted">Une formation ouverte à toutes les villes (réglages) garde le prospect actif.</p>
+        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary is-big" data-dk="city-save" autofocus>Autre ville : hors zone</button></div>`;
+    } else if (step === "low_level") {
+      body = `<p class="dk-pop-sub">Le niveau d'études ne suffit pas pour la formation ? Le prospect sera classé non qualifié (niveau insuffisant) et sortira de votre liste de travail.</p>
+        <label class="dk-field"><span>Précision (selon ses réponses, jamais une supposition)</span><input data-dk-pop-note maxlength="200" placeholder="ex. niveau collège" /></label>
+        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary is-big" data-dk="level-save">Pas le niveau</button></div>`;
+    } else if (step === "qr") {
+      body = `<div class="dk-qr">
+          <div class="dk-qr-code">${qrSvg(lead)}</div>
+          <div class="dk-qr-side">
+            <ol class="dk-qr-steps">
+              <li>Ouvrez l'<b>appareil photo</b> de votre téléphone (ou Google Lens).</li>
+              <li>Visez le code, puis touchez le <b>numéro</b> qui apparaît.</li>
+              <li>Le téléphone affiche le numéro : appuyez sur <b>Appeler</b>.</li>
+            </ol>
+            <p class="dk-qr-num" aria-label="Numéro">${esc(lead.phoneDisplay)}</p>
+            <small class="dk-qr-help">Le téléphone ne lit pas les QR codes ? Tapez ce numéro.</small>
+          </div>
+        </div>
+        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Fermer</button><button type="button" class="dk-btn is-primary is-big" data-dk-step="pick">J'ai appelé : noter le résultat</button></div>`;
+    } else if (step === "visited") {
+      body = `<p class="dk-pop-sub">${esc(lead.name ? lead.name.split(/\s+/)[0] : "Le prospect")} est venu au centre ? La visite sera notée : <b>venu, pas encore inscrit</b>.${activeAppt(lead.id) ? ` Son RDV du ${esc(whenLabel(activeAppt(lead.id).local, { local: true }))} passe à « visite effectuée ».` : ""}</p>
+        <label class="dk-field"><span>Note (facultatif)</span><input data-dk-pop-note maxlength="300" placeholder="ex. veut réfléchir, revient samedi" /></label>
+        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Annuler</button><button type="button" class="dk-btn is-primary is-big" data-dk="visit-save">Oui, venu au centre</button></div>`;
+    } else if (step === "ad_mistake") {
+      body = `<p class="dk-pop-sub">La personne dit avoir touché la publicité <b>sans le vouloir</b> ? Le prospect sera classé non qualifié (clic par erreur) et sortira de votre liste de travail.</p>
+        <label class="dk-field"><span>Note (facultatif)</span><input data-dk-pop-note maxlength="300" placeholder="ex. voulait fermer la publicité" /></label>
+        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary is-big" data-dk="mistake-save">Clic par erreur</button></div>`;
     } else if (step === "not_qualified") {
       body = `<div class="dk-reasons">${[["mauvais_profil", "Mauvais profil"], ["mauvaise_formation", "Mauvaise formation"], ["autre", "Autre raison"]].map(([key, label]) => `<button type="button" class="${D.pop.qual === key ? "is-active" : ""}" data-dk-qual="${key}">${label}</button>`).join("")}</div>
         <label class="dk-field"><span>Précision (selon ses réponses, jamais une supposition)</span><input data-dk-pop-note maxlength="200" /></label>
         <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary" data-dk="nq-save" ${D.pop.qual ? "" : "disabled"}>Enregistrer</button></div>`;
     } else if (step === "registered") {
-      body = `<p class="dk-pop-sub">L'inscription sera <b>à vérifier</b> : le responsable la relie à la fiche étudiant et au paiement (Groupes &amp; paiements). Elle ne compte pas comme encaissée avant.</p>
+      body = `<p class="dk-pop-sub">La personne est venue au centre et s'est inscrite ? L'inscription sera <b>à vérifier</b> : le responsable la relie à la fiche étudiant et au paiement (Groupes &amp; paiements). Elle ne compte pas comme encaissée avant.</p>
         <label class="dk-field"><span>Note (groupe, montant annoncé…)</span><input data-dk-pop-note maxlength="300" autofocus /></label>
-        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-good" data-dk="reg-save">Signaler l'inscription</button></div>`;
+        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Annuler</button><button type="button" class="dk-btn is-good is-big" data-dk="reg-save">Signaler l'inscription</button></div>`;
     } else if (step === "note") {
       body = `<label class="dk-field"><span>Note</span><textarea data-dk-pop-note rows="3" maxlength="1000" autofocus></textarea></label><div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary" data-dk="note-save">Enregistrer la note</button></div>`;
     } else if (step === "wrong_number") {
       body = `<p class="dk-pop-sub">Le numéro ne correspond pas à cette personne ? Le prospect sera clôturé.</p><div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-bad" data-dk="wrong-save">Numéro incorrect</button></div>`;
+    } else if (step === "rdv_send") {
+      const message = rdvMessage();
+      const appt = activeAppt(lead.id);
+      body = `<p class="dk-pop-sub">RDV fixé${appt ? ` : <b>${esc(whenLabel(appt.local, { local: true }))}</b>` : ""} ✓</p>
+        ${D.pop.info ? `<p class="dk-pop-warn">${esc(D.pop.info)} Envoyez la confirmation vous-même avec le bouton ci-dessous.</p>` : `<p class="dk-pop-sub">Envoyez la confirmation au prospect : date, heure, adresse et itinéraire.</p>`}
+        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Plus tard</button>${message ? msgLink(lead, message, { cls: "dk-btn is-msg" }) : ""}</div>`;
     } else if (step === "suggest") {
       body = `<p class="dk-pop-sub">${esc(D.pop.info || "Appel noté.")}</p><p>${esc(D.pop.suggestion?.label || "")} <small class="dk-muted">(${esc(whenLabel(D.pop.suggestion?.at || "", { local: true }))})</small></p>
         <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Non merci</button><button type="button" class="dk-btn is-primary" data-dk="suggest-yes">Programmer ce rappel</button></div>`;
     }
-    return `<div class="dk-pop-scrim" data-dk="pop-close"></div><div class="dk-pop" role="dialog" aria-label="Statut">${title}${err}${body}</div>`;
+    return `<div class="dk-pop-scrim" data-dk="pop-close"></div><div class="dk-pop dk-win is-step-${esc(step)}" role="dialog" aria-modal="true" aria-label="Statut">${title}<div class="dk-win-body">${head}${err}${body}</div></div>`;
+  }
+  // A little party when an RDV is fixed: confetti, the date, and where the agent stands
+  // (RDV fixed today, goal of the week). It lives outside the Desk, so a refresh of the
+  // screen does not cut it, and goes away by itself. Returns how long to let it be seen.
+  function celebrate(leadId) {
+    const lead = byId().get(leadId);
+    const appt = activeAppt(leadId);
+    if (!lead || !appt) return 0;
+    const calm = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+    document.querySelector(".dk-party")?.remove();
+    const day = today();
+    const todayCount = D.data.appointments.filter((item) => item.createdAt && casaLocal(item.createdAt).slice(0, 10) === day && item.agentId === appt.agentId && !["annule", "reporte"].includes(item.status)).length;
+    const week = D.data.stats?.progress?.weeklyRdv;
+    const rank = todayCount <= 1 ? "Premier RDV de la journée" : `${todayCount}ᵉ RDV aujourd'hui`;
+    const colours = window.CMCGTheme?.get() === "cmcg"
+      ? ["#27387f", "#4a5cb8", "#e6883d", "#f4b57e", "#0f8a44", "#6cc48f", "#fbbf24"]
+      : ["#f472b6", "#db2777", "#7dd3fc", "#38bdf8", "#fbbf24", "#a78bfa", "#34d399"];
+    const rnd = (min, max) => min + Math.random() * (max - min);
+    const bits = calm ? "" : Array.from({ length: 110 }, (_, i) => `<i style="--x:${rnd(0, 100).toFixed(1)}vw;--s:${rnd(-14, 14).toFixed(1)}vw;--r:${Math.round(rnd(-900, 900))}deg;--t:${Math.round(rnd(1500, 2600))}ms;--d:${Math.round(rnd(0, 500))}ms;width:${Math.round(rnd(7, 13))}px;height:${Math.round(rnd(9, 18))}px;background:${colours[i % colours.length]};border-radius:${i % 4 === 0 ? "50%" : "2px"}"></i>`).join("");
+    const party = document.createElement("div");
+    party.className = "dk-party";
+    party.setAttribute("role", "status");
+    party.setAttribute("dir", "ltr"); // the CRM page itself may be right-to-left
+    party.setAttribute("lang", "fr");
+    party.innerHTML = `<div class="dk-party-bits" aria-hidden="true">${bits}</div><div class="dk-party-card"><div class="dk-party-emoji" aria-hidden="true">🎉</div><b>RDV fixé !</b><span>${esc(lead.name || lead.phoneDisplay)} · ${esc(whenLabel(appt.local, { local: true }))}</span><small>${esc(rank)}${todayCount >= 3 ? " 🔥" : ""}</small>${week && week.target ? `<div class="dk-party-goal"><div><i style="width:${Math.min(100, Math.round((week.value / week.target) * 100))}%"></i></div><em>${week.value} / ${week.target} RDV cette semaine${week.value >= week.target ? " · objectif atteint ⭐" : ""}</em></div>` : ""}</div>`;
+    document.body.appendChild(party);
+    const close = () => party.remove();
+    party.addEventListener("click", close);
+    setTimeout(() => party.classList.add("is-out"), calm ? 1500 : 2500);
+    setTimeout(close, calm ? 1900 : 2900);
+    return calm ? 900 : 1900;
   }
   function slotLoad(day) {
     const out = {};
@@ -579,13 +960,15 @@
     if (D.pop) D.pop.busy = true;
     try {
       const res = await deskApi(`/leads/${encodeURIComponent(leadId)}/action`, { method: "POST", body: { ...payload, rev: lead.rev } });
+      const closed = !lead.lost && res.lead.lost;
+      if (closed) { D.undo.push({ id: leadId, kind: "close", dnc: !lead.doNotContact && res.lead.doNotContact }); if (D.undo.length > 30) D.undo.shift(); }
       applyLead(res.lead);
       if (res.suggestion) {
         D.pop = { leadId, step: "suggest", suggestion: res.suggestion, info: payload.action === "bv" ? "BV noté : le prospect garde son statut." : "Appel noté.", rect: D.pop?.rect || null };
       } else if (!keepOpen) {
         D.pop = null;
       }
-      toast(res.info || (payload.action === "other_city" && res.lead.status === "other_city" ? "Hors zone pour cette formation : prospect clôturé." : "Enregistré ✓"));
+      toast(res.info || (closed ? `${statusLabel(res.lead)} : prospect classé${focusOn() ? ", il sort de votre liste" : ""}. « ↶ Annuler » le remet.` : "Enregistré ✓"));
       if (D.drawerId === leadId) await openDrawer(leadId, { quiet: true });
       await load();
       return res;
@@ -626,8 +1009,14 @@
   function eventText(item) {
     const v = D.data.vocab;
     switch (item.type) {
-      case "attempt": return `Appel : ${v.outcomes[item.outcome] || item.outcome}`;
-      case "tap": return item.channel === "whatsapp" ? "WhatsApp ouvert depuis le CRM (aucun message confirmé)" : "Appel lancé depuis le CRM (résultat non confirmé)";
+      case "attempt": return item.outcome === "wa_intro" ? "Intro envoyée sur WhatsApp (déclaré par l'agent) : attend sa réponse" : `Appel : ${v.outcomes[item.outcome] || item.outcome}`;
+      case "tap":
+        if (item.template === "file") return `Fichier « ${item.label || "fichier"} » préparé pour WhatsApp (envoi par l'agent, non confirmé)`;
+        if (item.template && item.auto) return `Message « ${item.label || item.template} » envoyé dans WhatsApp par l'application (${[item.auto.text ? "texte" : "", item.auto.files ? `${item.auto.files} fichier(s)${item.auto.filesSeen ? "" : ", à vérifier"}` : ""].filter(Boolean).join(" + ")})`;
+        if (item.template) return `Message « ${item.label || item.template} » ouvert dans WhatsApp (envoi par l'agent, non confirmé)`;
+        if (item.via === "whatsapp") return "Appel WhatsApp lancé depuis le CRM (résultat non confirmé)";
+        if (item.via === "qr") return "Numéro affiché en QR code pour appeler depuis le téléphone (résultat non confirmé)";
+        return item.channel === "whatsapp" ? "WhatsApp ouvert depuis le CRM (aucun message confirmé)" : "Appel lancé depuis le CRM (résultat non confirmé)";
       case "callback_scheduled": return item.unscheduled ? "Rappel à programmer (date à préciser)" : `Rappel programmé pour ${whenLabel(item.dueAt)}`;
       case "rdv_booked": return `RDV fixé : ${whenLabel(item.startAt)}${item.forced ? " (créneau chargé, confirmé)" : ""}`;
       case "rdv_rescheduled": return `RDV reporté : ${whenLabel(item.from)} → ${whenLabel(item.startAt)}`;
@@ -646,13 +1035,67 @@
       case "task_done": return `${v.taskTypes[item.taskType] || "Tâche"} terminé`;
       case "task_cancelled": return `${v.taskTypes[item.taskType] || "Tâche"} annulé`;
       case "updated": return item.status ? `Statut : ${STATUS_LABEL[item.status.from] || item.status.from || "—"} → ${STATUS_LABEL[item.status.to] || item.status.to}` : "Fiche mise à jour";
-      case "created": return `Prospect ajouté${item.channel ? ` (${item.channel})` : ""}`;
+      case "created": return `${item.capture === "listener" ? "Capté automatiquement" : item.capture === "sweep" ? "Ajouté depuis une capture d'écran" : "Prospect ajouté"}${item.channel ? ` (${item.channel})` : ""}${item.adCode ? ` · code pub ${item.adCode}` : ""}`;
+      case "visit": return "Venu au centre (sans RDV)";
+      case "imported": return item.existing
+        ? `Trouvé aussi dans la liste WhatsApp « ${item.label} » : ${item.kind === "old_client" ? "ancien client (payé, déclaré)" : "ancien RDV"}`
+        : `Importé de la liste WhatsApp « ${item.label} » : ${item.kind === "old_client" ? "ancien client (payé, déclaré, aucun paiement enregistré)" : "ancien RDV (date et présence inconnues)"}`;
+      case "reactivated": return item.why === "recontact" ? "Ancien contact : a réécrit, remis dans la liste de travail" : "Ancien contact remis dans la liste de travail";
+      case "import_undone": return `Import de la liste « ${item.label || ""} » annulé : marque retirée`;
+      case "reopened": return `Prospect rouvert : ${STATUS_LABEL[item.from] || item.from || "—"} → ${STATUS_LABEL[item.to] || item.to}${item.reason ? ` (${item.reason})` : ""}`;
+      case "ad_code": return `Code pub ${item.adCode} ${item.capture === "chat" ? "lu dans la discussion WhatsApp" : item.capture === "sweep" ? "lu sur une capture d'écran" : "lu dans un message WhatsApp"} (Ref)`;
+      case "recontact": return `${item.reply === "intro" ? "A répondu à l'intro WhatsApp" : "A réécrit sur WhatsApp"}${item.message ? ` : « ${item.message} »` : ""}`;
       default: return EVENT_LABEL[item.type] || item.type;
     }
   }
+  // Laptop app: a prospect from WhatsApp without an ad code (message received while the
+  // PC was off): the app opens the chat and reads the "Ref:" of the first message.
+  const refButton = (lead) => (typeof window.deskWaRead === "function" && (lead.capture || /whatsapp/i.test(lead.channel || ""))
+    ? ` <button type="button" class="dk-link" data-dk="wa-read" data-id="${lead.id}" title="Ouvre la discussion dans WhatsApp et lit la « Ref: » du premier message">Lire la Ref (code pub)</button>` : "");
+  // The prospect's window: one big centred popup with every option (large action tiles
+  // on top, then the messages and the file on the left, RDV, reminders and history on the right).
+  const initials = (lead) => { const parts = String(lead.name || "").trim().split(/\s+/).filter(Boolean); return parts.length ? parts.slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase() : "?"; };
+  // Two tints only (pink, light blue), taken from the prospect's id so it never changes.
+  const avatar = (lead, cls = "") => `<span class="dk-avatar is-${[...String(lead.id)].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 2 ? "sky" : "pink"}${cls ? ` ${cls}` : ""}" aria-hidden="true">${esc(initials(lead))}</span>`;
+  const LOST_STATUS = ["not_interested", "other_city", "not_qualified", "wrong_number"];
+  function tilesHtml(lead) {
+    const appt = activeAppt(lead.id);
+    const tile = (tag, cls, icon, label, sub, attrs) => `<${tag} class="dk-tile ${cls}" ${attrs}><span class="dk-tile-ico">${icon}</span><b>${label}</b><small>${sub}</small></${tag}>`;
+    const contact = lead.doNotContact
+      ? `<div class="dk-tile is-off"><span class="dk-tile-ico">${ICON.block}</span><b>Ne plus contacter</b><small>Demande du prospect</small></div>`
+      : tile("a", "is-call", ICON.call, "Appeler", "Téléphone (carte SIM)", `href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}"`)
+        + tile("button", "is-qr", ICON.qr, "Avec mon téléphone", "QR code à scanner", `type="button" data-dk="qr-call" data-id="${lead.id}"`)
+        + tile("a", "is-wacall", ICON.call, "Appel WhatsApp", waMode() === "app" ? "En un clic" : "Ouvre la discussion", `href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="wacall" data-id="${lead.id}"`)
+        + tile("a", "is-wa", ICON.wa, "Discussion", "WhatsApp", `href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}"`);
+    return `<div class="dk-tiles">${contact}
+      ${tile("button", "is-rdv", ICON.cal, appt ? "Reporter le RDV" : "Fixer un RDV", appt ? esc(whenLabel(appt.local, { local: true })) : "Date et heure", `type="button" data-dk-quickstep="rdv" data-id="${lead.id}"`)}
+      ${appt && !lead.doNotContact && rdvMessage() ? tile("button", "is-info", ICON.send, "Infos du RDV", typeof window.deskWaSend === "function" ? "Envoyer adresse et vidéo" : "Adresse, itinéraire, vidéo", `type="button" data-dk="rdv-info" data-id="${lead.id}"`) : ""}
+      ${tile("button", "is-callback", ICON.clock, "Rappel", "Programmer", `type="button" data-dk-quickstep="callback" data-id="${lead.id}"`)}
+      ${tile("button", "is-note", ICON.note, "Note", "Ajouter une remarque", `type="button" data-dk-quickstep="note" data-id="${lead.id}"`)}
+      ${tile("button", "is-status", ICON.tag, "Statut", "Changer le statut", `type="button" data-dk-status="${lead.id}"`)}
+      ${LOST_STATUS.includes(lead.status) ? tile("button", "is-reopen", ICON.undo, "Rouvrir", "Remettre dans ma liste", `type="button" data-dk="reopen" data-id="${lead.id}"`) : ""}
+    </div>`;
+  }
+  // The last steps happen at the centre, never at the end of a call: they are set
+  // here, not in the after-call window. Came (visit) then registered (to be verified).
+  function centreHtml(lead) {
+    const reg = lead.registration;
+    const registered = lead.status === "registered";
+    const pending = !registered && reg?.status === "pending";
+    const came = registered || pending || lead.status === "visited";
+    const step = (done, cls, icon, label, sub, attrs) => (done
+      ? `<div class="dk-cstep ${cls} is-done"><span class="dk-cstep-ico">${ICON.check}</span><div><b>${label}</b><small>${sub}</small></div></div>`
+      : `<button type="button" class="dk-cstep ${cls}" ${attrs}><span class="dk-cstep-ico">${icon}</span><div><b>${label}</b><small>${sub}</small></div></button>`);
+    return `<section class="dk-centre"><div class="dk-centre-head"><b>Au centre</b><small>Les dernières étapes se notent ici, pas dans la fenêtre d'après appel.</small></div>
+      <div class="dk-centre-steps">
+        ${step(came, "is-visit", ICON.visit, came ? "Venu au centre" : "Est venu au centre", registered || pending ? "Visite faite" : came ? "Pas encore inscrit : à relancer" : "Noter la visite", `data-dk-quickstep="visited" data-id="${lead.id}"`)}
+        <i class="dk-cstep-arrow" aria-hidden="true">${ICON.arrow}</i>
+        ${step(registered || pending, `is-reg${pending ? " is-wait" : ""}`, ICON.school, registered ? "Inscrit" : pending ? "Inscription signalée" : "S'est inscrit", registered ? "Inscription vérifiée" : pending ? "À vérifier par le responsable" : "Signaler l'inscription", `data-dk-quickstep="registered" data-id="${lead.id}"`)}
+      </div></section>`;
+  }
   function drawerHtml() {
     const d = D.drawer;
-    if (d.loading) return `<aside class="dk-drawer"><div class="dk-skeleton"><div></div><div></div></div></aside>`;
+    if (d.loading) return `<div class="dk-scrim" data-dk="drawer-close"></div><aside class="dk-modal is-loading" role="dialog" aria-modal="true" aria-label="Options du prospect"><div class="dk-skeleton"><div></div><div></div><div></div></div></aside>`;
     const lead = d.lead;
     const v = D.data.vocab;
     const me = D.data.me;
@@ -661,34 +1104,39 @@
     const fit = d.fit;
     const fitLabel = { eligible: "Éligible", a_verifier: "À vérifier", non_eligible: "Non éligible" }[fit.result];
     const reg = lead.registration;
-    return `<div class="dk-scrim" data-dk="drawer-close"></div><aside class="dk-drawer" aria-label="Fiche prospect">
-      <header class="dk-drawer-head"><div><h3>${esc(lead.name || "Sans nom")}</h3><p>${esc(lead.phoneDisplay)} · ${chip(lead)} <span class="dk-muted">${esc(v.stages[lead.stage] || "")}</span></p></div><button type="button" class="dk-icon-btn" data-dk="drawer-close" aria-label="Fermer">${ICON.close}</button></header>
-      <div class="dk-drawer-actions">${contactLinks(lead, { labels: true })}<button type="button" class="dk-btn is-primary" data-dk-status="${lead.id}">Changer statut</button><button type="button" class="dk-btn" data-dk-quickstep="callback" data-id="${lead.id}">Rappel</button><button type="button" class="dk-btn" data-dk-quickstep="rdv" data-id="${lead.id}">RDV</button><button type="button" class="dk-btn" data-dk-quickstep="note" data-id="${lead.id}">Note</button></div>
-      <section class="dk-sec"><h4>Fiche</h4><dl class="dk-dl">
+    const fiche = `<section class="dk-sec is-fiche"><h4>Fiche</h4><dl class="dk-dl">
         <div><dt>Téléphone saisi</dt><dd>${esc(lead.phoneRaw || lead.phoneDisplay)}</dd></div>
-        <div><dt>Canal</dt><dd>${esc(lead.channel || "—")}</dd></div>
+        <div><dt>Canal</dt><dd>${esc(lead.channel || "—")}${lead.adCode ? ` · code pub <b>${esc(lead.adCode)}</b>` : refButton(lead)}</dd></div>
         <div><dt>Reçu</dt><dd>${esc(whenLabel(lead.createdAt))}</dd></div>
         <div><dt>Agent</dt><dd>${me.canReassign ? `<select data-dk-assign="${lead.id}"><option value="">Non attribué</option>${D.data.agents.map((agent) => `<option value="${esc(agent.id)}" ${agent.id === lead.agentId ? "selected" : ""}>${esc(agent.name)}</option>`).join("")}</select>` : esc(agentName(lead.agentId))}</dd></div>
         <div><dt>Dernier résultat</dt><dd>${lead.outcome ? `${esc(v.outcomes[lead.outcome.code] || lead.outcome.code)} · ${esc(ago(lead.outcome.at))}` : "—"}</dd></div>
         <div><dt>Prochaine action</dt><dd>${esc(v.nextActions[lead.nextAction?.type] || "—")}${lead.nextAction?.dueAt ? ` · ${esc(whenLabel(lead.nextAction.dueAt))}` : ""}</dd></div>
       </dl>
+      ${lead.firstMessage ? `<p class="dk-first-msg"><span>Premier message :</span> « ${esc(lead.firstMessage)} »</p>` : ""}
       <div class="dk-interests"><span>Formations d'intérêt :</span> ${lead.interests.map((item) => `<span class="dk-tag">${esc(item.formation)}</span>`).join("") || "<span class='dk-muted'>aucune</span>"}
         <input list="dk-forms" data-dk-int-input placeholder="+ formation" /><button type="button" class="dk-link" data-dk="int-add" data-id="${lead.id}">Ajouter</button></div>
       <label class="dk-field"><span>Remarque</span><textarea class="dk-cell" data-field="notes" data-id="${lead.id}" rows="2" maxlength="1000">${esc(lead.notes)}</textarea></label>
-      <label class="dk-check"><input type="checkbox" data-dk-dnc-toggle="${lead.id}" ${lead.doNotContact ? "checked" : ""}/> Ne plus contacter (à la demande du prospect)</label></section>
-      <section class="dk-sec"><h4>Qualification</h4><p><span class="dk-chip is-${fit.result === "eligible" ? "good" : fit.result === "a_verifier" ? "warn" : "bad"}">${fitLabel}</span> ${lead.qualification ? `· ${esc(v.qualifications[lead.qualification.code] || "")}${lead.qualification.reason ? ` (${esc(lead.qualification.reason)})` : ""}` : ""}</p><ul class="dk-reasons-list">${fit.reasons.map((reason) => `<li>${esc(reason)}</li>`).join("")}</ul><p class="dk-muted">Calculé uniquement à partir de la ville, du niveau et des règles de la formation : jamais d'après le nom.</p></section>
-      <section class="dk-sec"><h4>Rappels ${tasks.length ? `<b class="dk-badge">${tasks.length}</b>` : ""}</h4>${tasks.map((task) => `<div class="dk-task ${task.dueAt && Date.parse(task.dueAt) < Date.now() ? "is-late" : ""}"><div><b>${esc(v.taskTypes[task.type])}</b> · ${task.dueAt ? esc(whenLabel(task.dueAt)) : "date à préciser"}${task.note ? `<small>${esc(task.note)}</small>` : ""}</div><div class="dk-task-actions"><button type="button" class="dk-link" data-dk-task="${task.id}" data-act="done">Fait</button><button type="button" class="dk-link" data-dk-task="${task.id}" data-act="snooze" data-preset="30m">+30 min</button><button type="button" class="dk-link" data-dk-task="${task.id}" data-act="snooze" data-preset="tomorrow">Demain</button><button type="button" class="dk-link" data-dk-task="${task.id}" data-act="reschedule">Choisir…</button><button type="button" class="dk-link is-bad" data-dk-task="${task.id}" data-act="cancel">Annuler</button></div></div>`).join("") || `<p class="dk-muted">Aucun rappel ouvert.</p>`}</section>
-      <section class="dk-sec"><h4>RDV</h4>${appts.map((appt) => {
+      <label class="dk-check"><input type="checkbox" data-dk-dnc-toggle="${lead.id}" ${lead.doNotContact ? "checked" : ""}/> Ne plus contacter (à la demande du prospect)</label></section>`;
+    const qualif = `<section class="dk-sec is-qualif"><h4>Qualification</h4><p><span class="dk-chip is-${fit.result === "eligible" ? "good" : fit.result === "a_verifier" ? "warn" : "bad"}">${fitLabel}</span> ${lead.qualification ? `· ${esc(v.qualifications[lead.qualification.code] || "")}${lead.qualification.reason ? ` (${esc(lead.qualification.reason)})` : ""}` : ""}</p><ul class="dk-reasons-list">${fit.reasons.map((reason) => `<li>${esc(reason)}</li>`).join("")}</ul><p class="dk-muted">Calculé uniquement à partir de la ville, du niveau et des règles de la formation : jamais d'après le nom.</p></section>`;
+    const rappels = `<section class="dk-sec is-rappels"><h4>Rappels ${tasks.length ? `<b class="dk-badge">${tasks.length}</b>` : ""}</h4>${tasks.map((task) => `<div class="dk-task ${task.dueAt && Date.parse(task.dueAt) < Date.now() ? "is-late" : ""}"><div><b>${esc(v.taskTypes[task.type])}</b> · ${task.dueAt ? esc(whenLabel(task.dueAt)) : "date à préciser"}${task.note ? `<small>${esc(task.note)}</small>` : ""}</div><div class="dk-task-actions"><button type="button" class="dk-link" data-dk-task="${task.id}" data-act="done">Fait</button><button type="button" class="dk-link" data-dk-task="${task.id}" data-act="snooze" data-preset="30m">+30 min</button><button type="button" class="dk-link" data-dk-task="${task.id}" data-act="snooze" data-preset="tomorrow">Demain</button><button type="button" class="dk-link" data-dk-task="${task.id}" data-act="reschedule">Choisir…</button><button type="button" class="dk-link is-bad" data-dk-task="${task.id}" data-act="cancel">Annuler</button></div></div>`).join("") || `<p class="dk-muted">Aucun rappel ouvert.</p>`}</section>`;
+    const rdv = `<section class="dk-sec is-rdv"><h4>RDV</h4>${appts.map((appt) => {
         const active = ["fixe", "a_confirmer", "confirme"].includes(appt.status);
         const past = Date.parse(appt.startAt) <= Date.now();
         return `<div class="dk-appt is-${appt.status}"><div><b>${esc(whenLabel(appt.local, { local: true }))}</b> · <span class="dk-chip is-${appt.status === "visite" ? "good" : appt.status === "non_presente" || appt.status === "annule" ? "bad" : appt.status === "reporte" ? "muted" : "blue"}">${esc(v.appointmentStatuses[appt.status])}</span> <span class="dk-muted">${esc(agentName(appt.agentId))}</span>${appt.note ? `<small>${esc(appt.note)}</small>` : ""}</div>
           ${active ? `<div class="dk-task-actions">${appt.status !== "confirme" ? `<button type="button" class="dk-link" data-dk-appt="${appt.id}" data-act="confirm">Confirmé</button>` : ""}<button type="button" class="dk-link" data-dk-quickstep="rdv" data-id="${lead.id}">Reporter</button><button type="button" class="dk-link" data-dk-appt="${appt.id}" data-act="cancel">Annuler</button>${past ? `<button type="button" class="dk-link is-bad" data-dk-appt="${appt.id}" data-act="no_show">Non présenté</button>` : ""}<button type="button" class="dk-link is-good" data-dk-appt="${appt.id}" data-act="visited">Visite effectuée</button></div>` : appt.status === "non_presente" ? `<div class="dk-task-actions"><button type="button" class="dk-link is-good" data-dk-appt="${appt.id}" data-act="visited">Finalement venu</button></div>` : ""}
         </div>`;
-      }).join("") || `<p class="dk-muted">Aucun RDV.</p>`}</section>
-      <section class="dk-sec"><h4>Inscription</h4>${reg?.status === "pending" && lead.status !== "registered" ? `<p>Signalée par ${esc(reg.requestedBy)} ${esc(ago(reg.requestedAt))}${reg.note ? ` : « ${esc(reg.note)} »` : ""}. <b>À vérifier</b>.</p>${me.canVerify ? `${d.studentCandidates.length ? `<p class="dk-muted">Fiches étudiant correspondantes (même téléphone ou même nom) :</p>${d.studentCandidates.map((student) => `<div class="dk-task"><div><b>${esc(student.name)}</b> · inscrit le ${esc(student.registeredAt || "—")}</div><button type="button" class="dk-btn is-good" data-dk-verify="${esc(student.id)}" data-id="${lead.id}">Lier et vérifier</button></div>`).join("")}` : `<p class="dk-muted">Aucune fiche étudiant correspondante : créez-la d'abord dans Groupes &amp; paiements (même téléphone), puis revenez ici.</p>`}<button type="button" class="dk-link is-bad" data-dk="reg-reject" data-id="${lead.id}">Refuser (pas d'inscription réelle)</button>` : `<p class="dk-muted">Le responsable vérifie l'inscription et le paiement.</p>`}`
+      }).join("") || `<p class="dk-muted">Aucun RDV.</p>`}</section>`;
+    const inscription = `<section class="dk-sec is-inscription"><h4>Inscription</h4>${reg?.status === "pending" && lead.status !== "registered" ? `<p>Signalée par ${esc(reg.requestedBy)} ${esc(ago(reg.requestedAt))}${reg.note ? ` : « ${esc(reg.note)} »` : ""}. <b>À vérifier</b>.</p>${me.canVerify ? `${d.studentCandidates.length ? `<p class="dk-muted">Fiches étudiant correspondantes (même téléphone ou même nom) :</p>${d.studentCandidates.map((student) => `<div class="dk-task"><div><b>${esc(student.name)}</b> · inscrit le ${esc(student.registeredAt || "—")}</div><button type="button" class="dk-btn is-good" data-dk-verify="${esc(student.id)}" data-id="${lead.id}">Lier et vérifier</button></div>`).join("")}` : `<p class="dk-muted">Aucune fiche étudiant correspondante : créez-la d'abord dans Groupes &amp; paiements (même téléphone), puis revenez ici.</p>`}<button type="button" class="dk-link is-bad" data-dk="reg-reject" data-id="${lead.id}">Refuser (pas d'inscription réelle)</button>` : `<p class="dk-muted">Le responsable vérifie l'inscription et le paiement.</p>`}`
         : lead.status === "registered" ? (d.payment && d.payment.total !== undefined ? `<p>Inscrit ✓ · fiche étudiant liée.</p><dl class="dk-dl"><div><dt>Total formation</dt><dd>${mad(d.payment.total)}</dd></div><div><dt>Encaissé</dt><dd>${mad(d.payment.paid)}</dd></div><div><dt>Reste</dt><dd>${mad(d.payment.remaining)}</dd></div></dl>` : lead.studentId ? "<p>Inscrit ✓ · fiche étudiant liée.</p>" : `<p>Inscrit (statut CRM) · pas encore lié à une fiche étudiant.</p>`)
-        : reg?.status === "rejected" ? `<p>Inscription refusée${reg.reason ? ` : ${esc(reg.reason)}` : ""}.</p>` : `<p class="dk-muted">Pas encore inscrit.</p>`}</section>
-      <section class="dk-sec"><h4>Historique</h4><ol class="dk-timeline">${[...d.history].reverse().map((item) => `<li class="is-${esc(item.type)}"><time>${esc(whenLabel(item.at))}</time><div><b>${esc(eventText(item))}</b>${item.note ? `<p>${esc(item.note)}</p>` : ""}<small>${esc(item.by || "")}${item.source && item.source !== "human" ? ` · ${item.source === "system" ? "automatique" : "intégration"}` : ""}</small></div></li>`).join("")}</ol></section>
+        : `${reg?.status === "rejected" ? `<p>Inscription refusée${reg.reason ? ` : ${esc(reg.reason)}` : ""}.</p>` : `<p class="dk-muted">Pas encore inscrit. L'inscription se fait au centre, pas au téléphone.</p>`}`}</section>`;
+    const historique = `<section class="dk-sec is-history"><h4>Historique</h4><ol class="dk-timeline">${[...d.history].reverse().map((item) => `<li class="is-${esc(item.type)}"><time>${esc(whenLabel(item.at))}</time><div><b>${esc(eventText(item))}</b>${item.note ? `<p>${esc(item.note)}</p>` : ""}<small>${esc(item.by || "")}${item.source && item.source !== "human" ? ` · ${item.source === "system" ? "automatique" : "intégration"}` : ""}</small></div></li>`).join("")}</ol></section>`;
+    return `<div class="dk-scrim" data-dk="drawer-close"></div><aside class="dk-modal" role="dialog" aria-modal="true" aria-label="Options du prospect">
+      <header class="dk-modal-head">${avatar(lead, "is-big")}<div class="dk-modal-id"><h3>${esc(lead.name || "Sans nom")}</h3><p><b>${esc(lead.phoneDisplay)}</b>${chip(lead)}<span class="dk-muted">${esc(lead.archived ? statusSub(lead) : v.stages[lead.stage] || "")}</span></p>${lead.formation || lead.city || lead.level ? `<p class="dk-modal-meta">${[lead.formation, lead.city, lead.level].filter(Boolean).map(esc).join(" · ")}</p>` : ""}</div><button type="button" class="dk-icon-btn" data-dk="drawer-close" aria-label="Fermer">${ICON.close}</button></header>
+      <div class="dk-modal-body" data-lead="${lead.id}">
+        ${tilesHtml(lead)}
+        ${centreHtml(lead)}
+        <div class="dk-modal-cols"><div class="dk-modal-col">${messageBar(lead)}${fiche}${qualif}${inscription}</div><div class="dk-modal-col">${rdv}${rappels}${historique}</div></div>
+      </div>
     </aside>`;
   }
 
@@ -697,8 +1145,61 @@
     return (D.data?.queue || []).find((item) => !D.skip.has(item.leadId) && byId().has(item.leadId)) || null;
   }
   function cardHtml(lead, reason, extra = "") {
-    return `<article class="dk-card" data-row="${lead.id}"><div class="dk-card-main" data-dk-open="${lead.id}"><div class="dk-card-top"><b>${esc(lead.name || "Sans nom")}</b>${chip(lead)}</div><div class="dk-card-meta">${esc(lead.phoneDisplay)}${lead.formation ? ` · ${esc(lead.formation)}` : ""}${lead.city ? ` · ${esc(lead.city)}` : ""}</div>${reason ? `<div class="dk-card-why">${esc(reason)}</div>` : ""}${extra}</div>
-      <div class="dk-card-actions">${contactLinks(lead)}<button type="button" class="dk-mini" data-dk-status="${lead.id}">Statut</button><button type="button" class="dk-mini" data-dk-quickstep="note" data-id="${lead.id}">Note</button><button type="button" class="dk-mini" data-dk-quickstep="callback" data-id="${lead.id}">Rappel</button><button type="button" class="dk-mini" data-dk-quickstep="rdv" data-id="${lead.id}">RDV</button><button type="button" class="dk-mini" data-dk-open="${lead.id}">Historique</button></div></article>`;
+    return `<article class="dk-card${lead.status === "booked" ? " is-rdv" : ""}" data-row="${lead.id}">${avatar(lead)}<div class="dk-card-main" data-dk-open="${lead.id}"><div class="dk-card-top"><b>${esc(lead.name || "Sans nom")}</b>${chip(lead)}</div><div class="dk-card-meta">${esc(lead.phoneDisplay)}${lead.formation ? ` · ${esc(lead.formation)}` : ""}${lead.city ? ` · ${esc(lead.city)}` : ""}</div>${reason ? `<div class="dk-card-why">${esc(reason)}</div>` : ""}${extra}</div>
+      <div class="dk-card-actions">${contactLinks(lead)}${suggestedLink(lead, "dk-mini is-msg")}<button type="button" class="dk-mini" data-dk-status="${lead.id}">Statut</button><button type="button" class="dk-mini" data-dk-quickstep="note" data-id="${lead.id}">Note</button><button type="button" class="dk-mini" data-dk-quickstep="callback" data-id="${lead.id}">Rappel</button><button type="button" class="dk-mini" data-dk-quickstep="rdv" data-id="${lead.id}">RDV</button><button type="button" class="dk-mini is-more" data-dk-open="${lead.id}">${ICON.more} Options</button></div></article>`;
+  }
+  // Today first: what came in today and where those prospects stand, the RDV taken
+  // today; then the prospects of the day, worked before the older ones. All the
+  // prospects stay one click away. Counted from the actions saved today.
+  const DAY_BUCKETS = [
+    ["all", "Tous", "users", "pink"], ["todo", "À contacter", "call", "sky"], ["talking", "À rappeler", "clock", "amber"],
+    ["unreached", "Sans réponse / BV", "voicemail", "slate"], ["intro", "Intro WhatsApp", "waSent", "wa"], ["rdv", "RDV pris", "cal", "indigo"],
+    ["came", "Venus / inscrits", "school", "green"], ["lost", "Perdus", "minus", "grey"],
+  ];
+  const BUCKET_RANK = Object.fromEntries(DAY_BUCKETS.map(([key], index) => [key, index]));
+  function dayBucket(lead) {
+    if (lead.lost) return "lost";
+    if (["visited", "registered"].includes(lead.status) || ["pending", "verified"].includes(lead.registration?.status)) return "came";
+    if (lead.status === "booked") return "rdv";
+    if (lead.status === "no_answer") return lead.intro ? (lead.intro.repliedAt ? "todo" : "intro") : "unreached";
+    if (["contacted", "callback"].includes(lead.status)) return "talking";
+    return "todo";
+  }
+  function dayHtml() {
+    const t = today();
+    const dayOf = (iso) => (iso ? casaLocal(iso).slice(0, 10) : "");
+    const leads = scoped().filter((lead) => !lead.archived);
+    const fresh = leads.filter((lead) => !lead.imported && dayOf(lead.createdAt) === t);
+    const again = leads.filter((lead) => dayOf(lead.lastRecontactAt) === t && dayOf(lead.createdAt) !== t);
+    const appts = (D.data.appointments || []).filter((appt) => !sup() || !D.agent || (D.agent === "__none" ? !appt.agentId : appt.agentId === D.agent));
+    const kpis = [
+      ["wa", "wa", fresh.length, "Nouveaux messages"],
+      ["waSent", "sky", again.length, "Ont réécrit"],
+      ["call", "pink", leads.filter((lead) => dayOf(lead.lastCallAt) === t).length, "Contactés"],
+      ["cal", "indigo", appts.filter((appt) => !appt.rescheduledFrom && dayOf(appt.createdAt) === t).length, "RDV pris"],
+      ["visit", "teal", appts.filter((appt) => appt.status === "visite" && String(appt.local || "").slice(0, 10) === t).length, "Visites"],
+      ["school", "green", leads.filter((lead) => dayOf(lead.registration?.requestedAt) === t).length, "Inscriptions"],
+    ];
+    const list = [...fresh, ...again].map((lead) => { const isNew = dayOf(lead.createdAt) === t; return { lead, isNew, at: isNew ? lead.createdAt : lead.lastRecontactAt, bucket: dayBucket(lead) }; });
+    const count = { all: list.length };
+    list.forEach((item) => { count[item.bucket] = (count[item.bucket] || 0) + 1; });
+    const pick = DAY_BUCKETS.some(([key]) => key === D.dayBucket) ? D.dayBucket : "all";
+    const shown = list.filter((item) => pick === "all" || item.bucket === pick)
+      .sort((a, b) => BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket] || String(a.at).localeCompare(String(b.at)));
+    const limit = D.dayMore ? 300 : 20;
+    const why = (item) => `${item.isNew ? "Nouveau message" : "A réécrit"} à ${casaLocal(item.at).slice(11, 16)}${item.lead.adCode ? ` · code pub ${item.lead.adCode}` : ""}`;
+    const date = LONG_FMT.format(new Date(`${t}T12:00:00Z`));
+    return `<section class="dk-day" aria-label="Résultats du jour">
+      <div class="dk-day-head"><div><h2>Résultats du jour</h2><span class="dk-muted">${esc(date.charAt(0).toUpperCase() + date.slice(1))}</span></div>
+        <button type="button" class="dk-btn is-ghost" data-dk-filter="tous">Tous les prospects →</button></div>
+      <div class="dk-day-kpis">${kpis.map(([icon, tone, n, label]) => `<div class="dk-fcard is-static is-${tone}${n ? "" : " is-zero"}"><span class="dk-fcard-ico">${ICON[icon]}</span><span class="dk-fcard-txt"><b>${n}</b><small>${esc(label)}</small></span></div>`).join("")}</div>
+      <div class="dk-day-list">
+        <h3>Prospects du jour <b>${list.length}</b></h3>
+        <div class="dk-day-tabs" role="tablist" aria-label="Statut des prospects du jour">${DAY_BUCKETS.map(([key, label, icon, tone]) => { const n = count[key] || 0; return `<button type="button" role="tab" aria-selected="${pick === key}" class="dk-day-tab is-${tone}${pick === key ? " is-active" : ""}${n ? "" : " is-zero"}" data-dk-daybucket="${key}">${ICON[icon]}<span>${esc(label)}</span><b>${n}</b></button>`; }).join("")}</div>
+        ${shown.length ? shown.slice(0, limit).map((item) => cardHtml(item.lead, why(item))).join("") : `<p class="dk-muted">${list.length ? "Aucun prospect du jour dans cette liste." : "Aucun message reçu aujourd'hui pour l'instant : les nouveaux messages arrivent ici."}</p>`}
+        ${shown.length > limit ? `<button type="button" class="dk-link dk-day-more" data-dk="day-more">Voir les ${shown.length - limit} autres</button>` : ""}
+      </div>
+    </section>`;
   }
   function todayView() {
     const q = D.data.queue.filter((item) => byId().has(item.leadId));
@@ -710,10 +1211,11 @@
     const laterToday = D.data.tasks.filter((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) > Date.now() + 15 * 60000 && casaLocal(task.dueAt).slice(0, 10) === t).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
     const section = (title, tone, body, count) => `<section class="dk-group ${tone}"><h3>${title} <b>${count}</b></h3>${body || `<p class="dk-muted">Rien ici.</p>`}</section>`;
     return `<div class="dk-today">
-      <section class="dk-hero">${nextLead ? `<div class="dk-hero-label">PROSPECT SUIVANT</div><div class="dk-hero-main"><div><h2>${esc(nextLead.name || nextLead.phoneDisplay)}</h2><p>${esc(nextLead.phoneDisplay)}${nextLead.formation ? ` · ${esc(nextLead.formation)}` : ""}${nextLead.city ? ` · ${esc(nextLead.city)}` : ""}</p><p class="dk-why"><b>Pourquoi maintenant :</b> ${esc(next.reason)}</p></div>
-        <div class="dk-hero-actions">${contactLinks(nextLead, { labels: true })}<button type="button" class="dk-btn is-primary" data-dk-status="${nextLead.id}">Statut</button><button type="button" class="dk-btn" data-dk-open="${nextLead.id}">Fiche</button><button type="button" class="dk-link" data-dk-skip="${nextLead.id}">Passer</button></div></div>`
+      ${dayHtml()}
+      <section class="dk-hero">${nextLead ? `<div class="dk-hero-label">PROSPECT SUIVANT</div><div class="dk-hero-main">${avatar(nextLead, "is-big")}<div class="dk-hero-who"><h2>${esc(nextLead.name || nextLead.phoneDisplay)}</h2><p>${esc(nextLead.phoneDisplay)}${nextLead.formation ? ` · ${esc(nextLead.formation)}` : ""}${nextLead.city ? ` · ${esc(nextLead.city)}` : ""}</p><p class="dk-why"><b>Pourquoi maintenant :</b> ${esc(next.reason)}</p></div>
+        <div class="dk-hero-actions">${contactLinks(nextLead, { labels: true })}${suggestedLink(nextLead, "dk-btn is-msg")}<button type="button" class="dk-btn is-primary" data-dk-status="${nextLead.id}">Statut</button><button type="button" class="dk-btn is-more" data-dk-open="${nextLead.id}">${ICON.more} Options</button><button type="button" class="dk-link" data-dk-skip="${nextLead.id}">Passer</button></div></div>`
         : `<div class="dk-hero-label">PROSPECT SUIVANT</div><h2>Tout est à jour 🎉</h2><p class="dk-muted">Aucun rappel en retard, aucun nouveau prospect en attente.</p>`}
-        <details class="dk-rules"><summary>Comment l'ordre est choisi</summary><ol><li>Engagements en retard (rappels, RDV passés à noter)</li><li>Rappels prévus maintenant</li><li>RDV à confirmer</li><li>Nouveaux prospects, <b>le plus ancien d'abord</b> (aucun n'est oublié)</li><li>Relances : le plus long sans contact d'abord</li><li>Rappels « date à préciser »</li></ol></details>
+        <details class="dk-rules"><summary>Comment l'ordre est choisi</summary><ol><li>Engagements en retard (rappels, RDV passés à noter)</li><li>Rappels prévus maintenant</li><li>RDV à confirmer</li><li>Nouveaux prospects : <b>les messages d'aujourd'hui d'abord</b>, puis les plus anciens (aucun n'est oublié)</li><li>Relances : le plus long sans contact d'abord</li><li>Rappels « date à préciser »</li></ol></details>
       </section>
       ${section("RDV aujourd'hui", "is-blue", rdvToday.map((appt) => { const lead = byId().get(appt.leadId); return lead ? cardHtml(lead, `${appt.local.slice(11, 16)} · ${D.data.vocab.appointmentStatuses[appt.status]}${sup() ? ` · ${agentName(appt.agentId)}` : ""}`) : ""; }).join(""), rdvToday.length)}
       ${groups.map(([group, title, tone]) => { const items = q.filter((item) => item.group === group); return items.length || group <= 4 ? section(title, tone, items.slice(0, 40).map((item) => cardHtml(byId().get(item.leadId), item.reason)).join("") + (items.length > 40 ? `<p class="dk-muted">+ ${items.length - 40} autres : voir le tableau.</p>` : ""), items.length) : ""; }).join("")}
@@ -831,7 +1333,7 @@
         <div class="dk-nums is-wide"><div><b>${mad(m.spend.total)}</b><span>Dépense</span></div><div><b>${mad(meta.costs.lead)}</b><span>Coût / lead</span></div><div><b>${mad(meta.costs.qualified)}</b><span>Coût / qualifié</span></div><div><b>${mad(meta.costs.rdv)}</b><span>Coût / RDV</span></div><div><b>${mad(meta.costs.visit)}</b><span>Coût / visite</span></div><div><b>${mad(meta.costs.paidRegistration)}</b><span>Coût / inscription payée</span></div><div><b>${meta.roas === null ? "indisponible" : `${meta.roas.toFixed(2)}×`}</b><span>Encaissé / dépense</span></div><div><b>${mad(meta.outstanding)}</b><span>Reste à encaisser</span></div></div>
         <p class="dk-muted">« Qualifié » = a eu un RDV, a visité ou est inscrit (même règle que le retour vers Meta). Une inscription est « vérifiée » seulement si elle est liée à une fiche étudiant ; « payée » s'il y a au moins un paiement.</p></section>
       <div class="dk-three">
-        <section class="dk-panel"><h3>Adéquation (fit)</h3><p>Hors zone : <b>${meta.fit.wrongCity}</b> (${pct(meta.rates.wrongCity)})</p><p>Mauvais profil / formation : <b>${meta.fit.unfit}</b> (${pct(meta.rates.unfit)})</p><p>Qualifiés : <b>${meta.fit.qualified}</b></p><p class="dk-muted">Mesure la publicité : le prospect correspondait-il à la formation ?</p></section>
+        <section class="dk-panel"><h3>Adéquation (fit)</h3><p>Hors zone : <b>${meta.fit.wrongCity}</b> (${pct(meta.rates.wrongCity)})</p><p>Non qualifiés (profil, formation, clic par erreur) : <b>${meta.fit.unfit}</b> (${pct(meta.rates.unfit)})</p><p>dont clic par erreur sur la publicité : <b>${meta.fit.misclick || 0}</b> (${pct(meta.rates.misclick)})</p><p>Qualifiés : <b>${meta.fit.qualified}</b></p><p class="dk-muted">Mesure la publicité : le prospect correspondait-il à la formation ?</p></section>
         <section class="dk-panel"><h3>Joignabilité</h3><p>Appelés : <b>${meta.contactability.attempted}</b></p><p>Joints : <b>${meta.contactability.reached}</b> (${pct(meta.rates.contact)})</p><p>Injoignables : <b>${meta.contactability.unreachable}</b> (${pct(meta.rates.unreachable)})</p><p class="dk-muted">Faux numéros ou 3 appels sans réponse.</p></section>
         <section class="dk-panel"><h3>Progression</h3><p>RDV / joints : <b>${pct(meta.rates.booking)}</b></p><p>Visites / RDV : <b>${pct(meta.rates.attendance)}</b></p><p>Inscriptions vérifiées / leads : <b>${pct(meta.rates.registration)}</b></p><p class="dk-muted">Mesure le suivi commercial, séparément de la qualité des leads.</p></section>
       </div>
@@ -857,7 +1359,7 @@
         <div class="dk-checks">${D.data.agents.filter((agent) => agent.active).map((agent) => `<label class="dk-check"><input type="checkbox" name="agents" value="${esc(agent.id)}" ${cfg.agents.includes(agent.id) ? "checked" : ""}/> ${esc(agent.name)}</label>`).join("")}</div>
         <p class="dk-muted">Arrêt d'urgence sans déploiement : variable d'environnement <code>SALES_DESK_DISABLED=1</code> sur Hostinger.</p></section>
       <section class="dk-panel"><h3>Listes</h3><div class="dk-lists">
-        <label class="dk-field"><span>Villes</span><textarea name="cities" rows="6">${lines(cfg.cities)}</textarea></label>
+        <label class="dk-field"><span>Villes de la zone (une par ligne). « Autre ville » = hors zone, non qualifié</span><textarea name="cities" rows="6">${lines(cfg.cities)}</textarea></label>
         <label class="dk-field"><span>Niveaux d'études</span><textarea name="levels" rows="6">${lines(cfg.levels)}</textarea></label>
         <label class="dk-field"><span>Canaux (comment le prospect est arrivé)</span><textarea name="channels" rows="6">${lines(cfg.channels)}</textarea></label>
         <label class="dk-field"><span>Raisons « Pas intéressé »</span><textarea name="lostReasons" rows="6">${lines(cfg.lostReasons)}</textarea></label>
@@ -879,6 +1381,7 @@
         <label class="dk-check"><input type="checkbox" name="confirmEnabled" ${cfg.confirm.enabled ? "checked" : ""}/> Créer une tâche « Confirmer le RDV » la veille</label>
         <label class="dk-check"><input type="checkbox" name="push" ${cfg.reminders.push ? "checked" : ""}/> Notifications push des rappels (téléphones qui les ont activées)</label>
         <p class="dk-muted">Aucun message n'est jamais envoyé automatiquement aux prospects (ni WhatsApp, ni SMS, ni e-mail).</p></section>
+      ${MSG ? messagesSettings(cfg) : ""}
       <section class="dk-panel"><h3>Règles de qualification par formation</h3><p class="dk-muted">Villes acceptées vides = toutes les villes. Ces règles ne servent qu'à indiquer « éligible / à vérifier / non éligible » à partir des réponses du prospect.</p>
         <div class="dk-scroll"><table class="dk-grid is-form"><thead><tr><th>Formation</th><th>Active</th><th>Toutes villes / en ligne</th><th>Villes acceptées (virgules)</th><th>Niveaux acceptés (virgules)</th><th>Public visé / note</th></tr></thead><tbody>${D.data.formations.map((item) => { const rule = item.rule || {}; return `<tr data-dk-rule="${esc(item.id)}"><td>${esc(item.name)}${item.id.startsWith("x-") ? ' <small class="dk-muted">(liste)</small>' : ""}</td><td><input type="checkbox" data-r="active" ${rule.active === false ? "" : "checked"}/></td><td><input type="checkbox" data-r="online" ${rule.online ? "checked" : ""}/></td><td><input data-r="cities" value="${esc((rule.cities || []).join(", "))}" placeholder="Toutes" /></td><td><input data-r="levels" value="${esc((rule.levels || []).join(", "))}" placeholder="Tous" /></td><td><input data-r="note" value="${esc(rule.note || "")}" /></td></tr>`; }).join("") || `<tr><td colspan="6">Ajoutez des programmes dans Groupes &amp; paiements, ou des formations dans les listes ci-dessus.</td></tr>`}</tbody></table></div></section>
       <section class="dk-panel"><h3>Objectifs</h3><div class="dk-scroll"><table class="dk-grid is-form"><thead><tr><th></th><th>Contacts / jour</th><th>RDV / semaine</th><th>Inscriptions / mois</th></tr></thead><tbody>
@@ -893,6 +1396,38 @@
         <p class="dk-muted">Compte responsable : variables <code>CRM_MANAGER_USER</code> / <code>CRM_MANAGER_PASSWORD</code>. Il n'accède qu'au Sales Desk (pas aux dépenses, intégrations ni paiements). Les agents ne voient que leurs prospects. Attribution : chaque prospect appartient à l'agent qui l'a saisi ; le responsable peut réattribuer.</p></section>` : ""}
       <div class="dk-settings-foot"><button type="submit" class="dk-btn is-primary">Enregistrer les réglages</button></div>
     </form>`;
+  }
+  function msgSlots(messages) {
+    const whenOptions = (value) => Object.entries(MSG.SITUATIONS).map(([key, label]) => `<option value="${esc(key)}" ${key === value ? "selected" : ""}>${esc(label)}</option>`).join("");
+    return [...messages, { id: "", label: "", when: "", text: "" }].map((item) => `<div class="dk-msg-slot ${item.id ? "" : "is-new"}" data-dk-msg-row data-id="${esc(item.id)}">
+      <div class="dk-msg-slot-head"><input data-m="label" maxlength="60" value="${esc(item.label)}" placeholder="${item.id ? "Nom du message" : "Nouveau message : son nom"}" aria-label="Nom du message" />
+        <label>Suggéré : <select data-m="when">${whenOptions(item.when)}</select></label></div>
+      <label class="dk-msg-files-field" title="Début du nom des fichiers du dossier « CMCG Médias » à joindre (PC des agentes)"><span>📎 Fichiers</span><input data-m="files" maxlength="200" value="${esc((item.files || []).join(", "))}" placeholder="aucun (ex. localisation)" aria-label="Fichiers joints" /></label>
+      <textarea data-m="text" rows="${item.id ? 4 : 2}" maxlength="1000" placeholder="${item.id ? "Videz le texte pour supprimer ce message" : "Texte du nouveau message"}" aria-label="Texte du message">${esc(item.text)}</textarea>
+    </div>`).join("");
+  }
+  function messagesSettings(cfg) {
+    const place = cfg.center || {};
+    return `<section class="dk-panel"><h3>Messages WhatsApp et centre</h3>
+      <p class="dk-muted">Ces textes pré-remplissent WhatsApp quand l'agent clique sur un message : il relit et appuie lui-même sur Envoyer. Une seule exception, dans l'application installée sur le PC de l'agent : le message de la situation « RDV fixé » part tout seul, avec ses fichiers, quand l'agent fixe un RDV en laissant la case cochée.</p>
+      <div class="dk-row">
+        <label class="dk-field is-inline"><span>Nom du centre</span><input name="centerName" maxlength="60" value="${esc(place.name)}" /></label>
+        <label class="dk-field is-inline is-wide"><span>Adresse</span><input name="centerAddress" maxlength="200" value="${esc(place.address)}" placeholder="Rue, quartier, Tanger" /></label>
+        <label class="dk-field is-inline is-wide"><span>Lien Google Maps</span><input type="url" name="centerMaps" maxlength="500" value="${esc(place.mapsUrl)}" placeholder="https://maps.app.goo.gl/…" /></label>
+        <label class="dk-field is-inline is-wide"><span>Lien de la vidéo d'accès (YouTube, Drive…)</span><input type="url" name="centerVideo" maxlength="500" value="${esc(place.videoUrl)}" placeholder="https://…" /></label>
+      </div>
+      <p class="dk-muted">Le bouton 📍 Localisation apparaît dès qu'une adresse ou un lien est rempli.</p>
+      <div class="dk-msg-edit" data-dk-msg-edit>${msgSlots(cfg.messages || [])}</div>
+      <p class="dk-muted">Variables : <code>{prenom}</code> <code>{nom}</code> (nom complet) <code>{agent}</code> <code>{formation}</code> <code>{rdv}</code> (ex. « demain, samedi 12 décembre à 15h00 ») <code>{date}</code> (« samedi 12 décembre ») <code>{heure}</code> (« 15h00 ») <code>{centre}</code> <code>{adresse}</code> <code>{maps}</code> <code>{video}</code>. La date et l'heure viennent du prochain RDV du prospect. Une ligne dont la date ou le lien est vide est retirée du message. Si deux messages ont la même situation, le premier est suggéré. 15 messages au maximum.</p>
+      <p class="dk-muted"><b>Fichiers joints</b> : le début du nom des fichiers à joindre, séparés par des virgules (ex. <code>localisation</code> prend « localisation-plan.jpg » et « localisation-video.mp4 »). Les fichiers sont lus dans le dossier « CMCG Médias » du PC de chaque agente (application CMCG Agent), 5 au maximum par message. Dans WhatsApp : Entrée pour le texte, puis Ctrl + V et Entrée pour les fichiers.</p>
+      <button type="button" class="dk-link" data-dk="msg-defaults">Rétablir les messages d'origine</button>
+    </section>`;
+  }
+  function collectMessages(form) {
+    return [...form.querySelectorAll("[data-dk-msg-row]")].map((row, index) => {
+      const get = (key) => row.querySelector(`[data-m="${key}"]`).value;
+      return { id: row.dataset.id || "", label: get("label").trim() || `Message ${index + 1}`, when: get("when"), text: get("text"), files: get("files") };
+    }).filter((item) => item.text.trim());
   }
   function collectSettings(form) {
     const fd = new FormData(form);
@@ -918,6 +1453,10 @@
       reminders: { push: fd.get("push") === "on", overdueAfterMinutes: Number(fd.get("overdueAfterMinutes")) },
       rules, goals,
     };
+    if (form.querySelector("[data-dk-msg-edit]")) {
+      body.center = { name: fd.get("centerName"), address: fd.get("centerAddress"), mapsUrl: fd.get("centerMaps"), videoUrl: fd.get("centerVideo") };
+      body.messages = collectMessages(form);
+    }
     if (D.data.me.role === "admin") {
       body.enabled = fd.get("enabled") === "on";
       body.permissions = { managerVerifiesRegistrations: fd.get("managerVerifiesRegistrations") === "on", managerReassigns: fd.get("managerReassigns") === "on", managerEditsConfig: fd.get("managerEditsConfig") === "on" };
@@ -1001,11 +1540,69 @@
     try {
       const tap = t.closest("[data-dk-tap]");
       if (tap) { // log only; the link itself opens the dialer / WhatsApp
-        deskApi(`/leads/${encodeURIComponent(tap.dataset.id)}/tap`, { method: "POST", body: { channel: tap.dataset.dkTap } }).catch(() => {});
-        if (tap.dataset.dkTap === "call") setTimeout(() => { if (!D.pop) openPop(tap.dataset.id, "pick", null); }, 1200);
+        const leadId = tap.dataset.id;
+        const template = tap.dataset.template || "";
+        const channel = tap.dataset.dkTap;
+        deskApi(`/leads/${encodeURIComponent(leadId)}/tap`, { method: "POST", body: { channel, template } })
+          .then((res) => { if (template) afterTap(leadId, res); }).catch(() => {});
+        if (D.pop?.step === "rdv_send") setTimeout(() => { if (D.pop?.step === "rdv_send") closePop(); }, 400);
+        if (template) {
+          const message = messageById(template);
+          const files = filesOf(message);
+          if (files.length && typeof window.deskLocalFiles === "function") {
+            // The chat opens while the files go on the clipboard: text first (Entrée), then Ctrl+V.
+            window.deskLocalFiles(files.map((file) => file.id))
+              .then(() => toast(`Dans WhatsApp : Entrée pour le texte, puis Ctrl + V et Entrée pour ${files.length} fichier(s) (${files.map((file) => file.label).join(", ")}).`))
+              .catch((error) => toast(`Le texte s'ouvre, mais les fichiers n'ont pas pu être copiés : ${error.message || "erreur"}.`, "error"));
+          } else if (message?.files?.length && window.DESK_LOCAL) {
+            toast("WhatsApp s'ouvre avec le message. Aucun fichier joint trouvé dans le dossier des médias : seul le texte part.", "error");
+          } else {
+            toast("WhatsApp s'ouvre avec le message : relisez, puis appuyez sur Entrée.");
+          }
+        }
+        if (channel === "wacall" && typeof window.deskWaCall === "function") {
+          // Laptop app: one click. The app opens the chat, checks on screen that it is
+          // this prospect and clicks WhatsApp's call icon; any doubt, it lets the agent click.
+          event.preventDefault();
+          toast("Appel WhatsApp : ouverture de la discussion…");
+          window.deskWaCall(leadId)
+            .then((res) => toast(res.called
+              ? `Appel WhatsApp lancé${res.callWindow ? "" : " (vérifiez dans WhatsApp qu'il sonne)"}. Notez le résultat ici après l'appel.`
+              : res.message || "Cliquez vous-même sur l'icône d'appel dans WhatsApp.", res.called ? "" : "error"))
+            .catch((error) => toast(error.message || "L'appel automatique n'a pas fonctionné : cliquez sur l'icône d'appel dans WhatsApp.", "error"))
+            .finally(() => { if (!D.pop) openPop(leadId, "pick", null); });
+          return;
+        }
+        if (channel === "wacall") toast("Dans WhatsApp, cliquez sur l'icône d'appel. Notez ensuite le résultat ici.");
+        if (channel === "call" || channel === "wacall") setTimeout(() => { if (!D.pop) openPop(leadId, "pick", null); }, 1200);
+        // WhatsApp discussion (or the first message): the agent may have written, sent a voice
+        // message or talked. The status window is there when she comes back to the app.
+        if (channel === "whatsapp" && (!template || messageById(template)?.when === "new")) setTimeout(() => { if (!D.pop && byId().has(leadId)) openPop(leadId, "pick", null, { from: "whatsapp" }); }, 1200);
+        return;
+      }
+      const fileLink = t.closest("[data-dk-file]");
+      if (fileLink) { // laptop app: the link opens the chat; the file goes on the clipboard meanwhile
+        if (typeof window.deskLocalFiles !== "function") { event.preventDefault(); return; }
+        const leadId = fileLink.dataset.id;
+        const label = fileLink.dataset.label || "Fichier";
+        window.deskLocalFiles([fileLink.dataset.dkFile])
+          .then(() => {
+            toast(`« ${label} » est copié : dans WhatsApp, collez avec Ctrl + V puis appuyez sur Entrée.`);
+            deskApi(`/leads/${encodeURIComponent(leadId)}/tap`, { method: "POST", body: { channel: "whatsapp", template: "file", label } })
+              .then((res) => afterTap(leadId, res)).catch(() => {});
+          })
+          .catch((error) => toast(error.message || "Le fichier n'a pas pu être copié.", "error"));
+        return;
+      }
+      const copy = t.closest("[data-dk-copy]");
+      if (copy) {
+        if (await copyText(copy.dataset.dkCopy)) toast(`Numéro copié : ${copy.dataset.dkCopy}`);
+        else toast("Copie impossible : sélectionnez le numéro à la main.", "error");
         return;
       }
       if (t.closest("[data-dk-view]")) { setView(t.closest("[data-dk-view]").dataset.dkView); return; }
+      if (t.closest("[data-dk-theme]")) { window.CMCGTheme?.set(t.closest("[data-dk-theme]").dataset.dkTheme); syncThemeSwitch(); return; }
+      if (t.closest("[data-dk-daybucket]")) { D.dayBucket = t.closest("[data-dk-daybucket]").dataset.dkDaybucket; D.dayMore = false; render(); return; }
       if (t.closest("[data-dk-filter]")) { D.filter = t.closest("[data-dk-filter]").dataset.dkFilter; D.limit = 100; if (D.view !== "table") D.view = "table"; render(); return; }
       if (t.closest("[data-dk-status]")) { openPop(t.closest("[data-dk-status]").dataset.dkStatus, "pick", t.closest("[data-dk-status]")); return; }
       if (t.closest("[data-dk-quickstep]")) { const node = t.closest("[data-dk-quickstep]"); openPop(node.dataset.id, node.dataset.dkQuickstep, node); return; }
@@ -1101,6 +1698,12 @@
       if (act === "reload") return load();
       if (act === "pop-close") return closePop();
       if (act === "drawer-close") return closeDrawer();
+      if (act === "rdv-info") return sendRdvInfo(t.closest("[data-dk]").dataset.id);
+      if (act === "msg-defaults") { // fills the editor only; nothing changes until "Enregistrer"
+        const box = el.querySelector("[data-dk-msg-edit]");
+        if (box && MSG) { box.innerHTML = msgSlots(MSG.DEFAULT_MESSAGES); toast("Messages d'origine remis : cliquez sur Enregistrer pour les garder."); }
+        return;
+      }
       if (act === "notif") { D.notifOpen = !D.notifOpen; render(); return; }
       if (act === "notif-read") { await deskApi("/notices/read", { method: "POST", body: {} }); await load(); return; }
       if (act === "push") { await enablePush(); render(); return; }
@@ -1108,6 +1711,7 @@
       if (act === "next") { const next = nextItem(); if (next) { if (D.view !== "today") setView("today"); await openDrawer(next.leadId); } return; }
       if (act === "more") { D.limit += 100; render(); return; }
       if (act === "undo") return undoLast();
+      if (act === "focus") { setFocus(!focusOn()); render(); return; }
       if (act === "quick-save") return quickSave();
       if (act === "rdv-save" || act === "rdv-force") {
         const day = D.pop.day || activeAppt(D.pop.leadId)?.local.slice(0, 10) || today();
@@ -1115,27 +1719,59 @@
         const lead = byId().get(D.pop.leadId);
         const appt = activeAppt(D.pop.leadId);
         const note = popNote();
+        const rdvLead = D.pop.leadId;
+        const sendBox = root().querySelector("[data-dk-rdv-send]");
+        const wantSend = Boolean(sendBox?.checked);
+        if (sendBox) { try { localStorage.setItem("cmcg-desk-rdv-send", wantSend ? "1" : "0"); } catch { /* private mode: the box simply starts ticked */ } }
         if (appt) { // reschedule the existing RDV (history kept)
           try {
             const res = await deskApi(`/appointments/${encodeURIComponent(appt.id)}`, { method: "POST", body: { action: "reschedule", at: `${day}T${D.pop.time}`, note, agentId, force: act === "rdv-force", rev: lead.rev } });
             applyLead(res.lead); D.pop = null; toast("RDV reporté ✓");
             if (D.drawerId) await openDrawer(D.drawerId, { quiet: true });
             await load();
+            if (wantSend) sendRdvInfo(rdvLead);
           } catch (error) {
             if (error.status === 409 && error.data?.canForce) { D.pop.conflict = error.message; render(); } else { D.pop.error = error.message; render(); }
           }
           return;
         }
-        await runAction(D.pop.leadId, { action: "rdv", at: `${day}T${D.pop.time}`, note, agentId, force: act === "rdv-force" });
+        const booked = await runAction(D.pop.leadId, { action: "rdv", at: `${day}T${D.pop.time}`, note, agentId, force: act === "rdv-force" });
+        if (booked) {
+          const seen = celebrate(rdvLead); // WhatsApp comes in front for the send: the party first
+          if (wantSend) setTimeout(() => sendRdvInfo(rdvLead), seen);
+        }
         return;
       }
       if (act === "ni-save") { await runAction(D.pop.leadId, { action: "not_interested", reason: D.pop.reason || "", doNotContact: Boolean(root().querySelector("[data-dk-dnc]")?.checked), note: popNote() }); return; }
-      if (act === "city-save") { await runAction(D.pop.leadId, { action: "other_city", city: root().querySelector("[data-dk-city]")?.value || "" }); return; }
+      if (act === "city-save") { await runAction(D.pop.leadId, { action: "other_city" }); return; }
+      if (act === "level-save") { await runAction(D.pop.leadId, { action: "not_qualified", qualification: "niveau", reason: popNote() }); return; }
+      if (act === "visit-save") { await runAction(D.pop.leadId, { action: "visited", note: popNote() }); return; }
+      if (act === "mistake-save") { await runAction(D.pop.leadId, { action: "ad_mistake", note: popNote() }); return; }
+      if (act === "qr-call") { // logged as a call opened from the CRM, never as a call made
+        const leadId = t.closest("[data-dk]").dataset.id;
+        deskApi(`/leads/${encodeURIComponent(leadId)}/tap`, { method: "POST", body: { channel: "qrcall" } }).catch(() => {});
+        openPop(leadId, "qr");
+        return;
+      }
+      if (act === "reopen") { await runAction(t.closest("[data-dk]").dataset.id, { action: "reopen" }); return; }
       if (act === "nq-save") { await runAction(D.pop.leadId, { action: "not_qualified", qualification: D.pop.qual, reason: popNote() }); return; }
       if (act === "reg-save") { await runAction(D.pop.leadId, { action: "registered", note: popNote() }); return; }
       if (act === "note-save") { await runAction(D.pop.leadId, { action: "note", note: popNote() }); return; }
       if (act === "wrong-save") { await runAction(D.pop.leadId, { action: "wrong_number" }); return; }
       if (act === "suggest-yes") { const s = D.pop.suggestion; await runAction(D.pop.leadId, { action: "callback", preset: "custom", at: s.at, talked: false }); return; }
+      if (act === "wa-read" && typeof window.deskWaRead === "function") {
+        const button = t.closest("[data-dk]");
+        const leadId = button.dataset.id;
+        button.disabled = true;
+        toast("Lecture de la discussion dans WhatsApp…");
+        try {
+          const res = await window.deskWaRead(leadId);
+          toast(res.applied ? `Code pub ${res.code} enregistré${res.known ? "" : " (code pas encore connu du CRM)"}.` : res.message || "Aucune « Ref: » trouvée.", res.applied ? "good" : "error");
+          if (res.applied) { if (D.drawerId === leadId) await openDrawer(leadId, { quiet: true }); await load(); }
+        } finally { button.disabled = false; }
+        return;
+      }
+      if (act === "day-more") { D.dayMore = true; render(); return; }
       if (act === "int-add") {
         const input = root().querySelector("[data-dk-int-input]");
         const lead = byId().get(t.closest("[data-dk]").dataset.id);
@@ -1254,7 +1890,7 @@
       return;
     }
     if (D.pop?.step === "pick" && !["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      const pick = PICKS.find((item) => item[3] === event.key.toLowerCase());
+      const pick = ALL_PICKS.find((item) => item[3] === event.key.toLowerCase());
       if (pick) { event.preventDefault(); root().querySelector(`[data-dk-pick="${pick[0]}"]`)?.click(); return; }
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !["INPUT", "TEXTAREA"].includes(t.tagName) && D.undo.length) { event.preventDefault(); undoLast(); }
@@ -1272,6 +1908,8 @@
     open();
   }
   window.addEventListener("hashchange", () => { if (window.location.hash.includes("view=desk")) { if (!panelActive()) showPanel("desk", false); load(); deepLink(); } });
+  // Local agent app: refresh after a WhatsApp capture (quiet, never while typing).
+  window.deskReload = () => load({ quiet: true });
   navigator.serviceWorker?.addEventListener?.("message", (event) => {
     const message = event.data || {};
     if (message.type === "cmcg-open" && String(message.url || "").includes("view=desk")) { window.location.hash = message.url.split("#")[1]; }

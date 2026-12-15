@@ -1,0 +1,59 @@
+# CMCG Agent: installation on an agent's Windows laptop (run once, no admin rights).
+# Right-click > "Run with PowerShell", from the unzipped cmcg-agent folder.
+# - Copies the app to %LOCALAPPDATA%\CMCG-Agent\app (the agent's data stays in
+#   %LOCALAPPDATA%\CMCG-Agent\data and is never touched by a reinstall).
+# - Starts it silently with Windows, so WhatsApp messages are captured even when
+#   the window is closed, and adds a "CMCG Agent" shortcut on the desktop.
+$ErrorActionPreference = "Stop"
+$source = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not (Test-Path (Join-Path $source "desk.js"))) { $source = Split-Path -Parent $source } # run from inside agent-app
+$target = Join-Path $env:LOCALAPPDATA "CMCG-Agent\app"
+
+Write-Host "CMCG Agent - installation" -ForegroundColor Cyan
+
+# 1. Node.js 22.13 or newer (it reads the Windows notification list).
+$nodeOk = $false
+try {
+  $version = (& node --version) -replace "^v", ""
+  $parts = $version.Split(".") | ForEach-Object { [int]$_ }
+  $nodeOk = ($parts[0] -gt 22) -or ($parts[0] -eq 22 -and $parts[1] -ge 13)
+} catch {}
+if (-not $nodeOk) {
+  Write-Host "Node.js (version 22.13 ou plus) est necessaire." -ForegroundColor Yellow
+  $answer = Read-Host "L'installer maintenant avec winget ? (O/N)"
+  if ($answer -match "^[oOyY]") {
+    winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+  } else {
+    Write-Host "Installez Node.js LTS depuis https://nodejs.org puis relancez ce script." -ForegroundColor Red
+    exit 1
+  }
+}
+
+# 2. Stop a running copy, then copy the files (data folder untouched).
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like "*CMCG-Agent*server.js*" -or $_.CommandLine -like "*agent-app*server.js*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+New-Item -ItemType Directory -Force -Path $target | Out-Null
+foreach ($item in @("desk.js", "leads.js")) { Copy-Item (Join-Path $source $item) (Join-Path $target $item) -Force }
+New-Item -ItemType Directory -Force -Path (Join-Path $target "public") | Out-Null
+foreach ($item in @("desk-messages.js", "desk-ui.js", "desk.css", "styles.css")) { Copy-Item (Join-Path $source "public\$item") (Join-Path $target "public\$item") -Force }
+Copy-Item (Join-Path $source "agent-app") $target -Recurse -Force
+$app = Join-Path $target "agent-app"
+
+# 3. Shortcuts: Windows startup (silent server) and desktop (open the window).
+$shell = New-Object -ComObject WScript.Shell
+$startup = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Startup")) "CMCG Agent.lnk"))
+$startup.TargetPath = "$env:WINDIR\System32\wscript.exe"
+$startup.Arguments = "`"$app\start-hidden.vbs`""
+$startup.WorkingDirectory = $app
+$startup.Save()
+$desktop = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "CMCG Agent.lnk"))
+$desktop.TargetPath = "$env:WINDIR\System32\wscript.exe"
+$desktop.Arguments = "`"$app\open.vbs`""
+$desktop.WorkingDirectory = $app
+$desktop.IconLocation = "$env:WINDIR\System32\shell32.dll,160"
+$desktop.Save()
+
+# 4. Start now and open the window.
+Start-Process "$env:WINDIR\System32\wscript.exe" -ArgumentList "`"$app\open.vbs`""
+Write-Host "Installe. L'application s'ouvre : collez l'adresse du CRM et la cle de l'agent." -ForegroundColor Green
+Write-Host "Donnees de l'agent : $env:LOCALAPPDATA\CMCG-Agent\data (sauvegardes dans ...\CMCG-Agent\backups)"

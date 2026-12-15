@@ -54,6 +54,8 @@ The existing CRM, the Leads screen and the paper fallback are unchanged and stay
 
 Existing leads, students, payments, Meta mappings and sheet settings are not modified.
 
+**City list (December 2026).** `settings.desk.cities` is now the centre's zone followed by "Autre ville" (default: `Tanger`, `Autre ville`). A stored list still equal to the first version's 13 suggestions is replaced by that default the next time the settings are read; a list the admin edited is kept, with "Autre ville" added at the end. **No existing lead is reclassified by this change**: a lead is only classified out of zone when an agent sets its city or clicks "Autre ville".
+
 ## 3. Environment variables
 
 | Key | Required | Purpose |
@@ -124,7 +126,7 @@ The Google-Sheet feedback is not affected: Desk prospects are never sheet-eligib
 
 ## 7. Tests and verification
 
-`npm test` runs **121 tests, all passing**: the 99 existing tests plus the 22 Desk tests. The Desk tests include an HTTP end-to-end run against a real server process, with:
+`npm test` runs **167 tests, all passing**: the 99 existing tests, the 32 Desk tests, the 8 WhatsApp-message tests (section 10), the 25 agent-app tests (section 9) and the 3 theme tests. The Desk tests include an HTTP end-to-end run against a real server process, with:
 - the admin, Wiam (basic auth), the manager and Souad (agent link) logins;
 - a restart in the middle, to check that a callback persists.
 
@@ -153,7 +155,7 @@ The Google-Sheet feedback is not affected: Desk prospects are never sheet-eligib
 - **One pipeline per person.** A prospect interested in two formations is one lead with an interests list, not two pipelines.
 - **The Desk does not show Google-Sheet / Meta form leads.** Those stay on the Leads screen, as requested.
 - **Placement and creative are never guessed** for Desk prospects. Their attribution is what the agent declared, labelled as such.
-- **No automatic messages.** The Desk opens `tel:` and `wa.me` links only. It never sends WhatsApp, SMS or email itself. A tap on a link is logged as a tap, not as a conversation.
+- **No automatic messages from the CRM.** The Desk opens `tel:` and WhatsApp links only (`web.whatsapp.com/send`, `whatsapp://send` or `wa.me`). The server never sends WhatsApp, SMS or email. A tap on a link is logged as a tap, not as a conversation. One exception, asked for by the centre and limited to the laptop app: the confirmation of an RDV the agent has just booked is typed and sent by the app in the agent's own WhatsApp (section 10).
 
 **Pending work:**
 - **Undo** (Ctrl+Z / button) covers the agent's own field edits in the current session. Status actions are corrected by choosing a new status, and history keeps both.
@@ -165,3 +167,164 @@ The Google-Sheet feedback is not affected: Desk prospects are never sheet-eligib
 
 **Not verified:**
 - **Push notifications:** reminders are computed and persisted, and the code reuses the existing push sender. Delivery to real devices has not been tested in this release.
+
+## 9. Agent laptop app (CMCG Agent) and the "Agent reports" page
+
+### What it is
+
+`agent-app/` is a small local app that runs on each agent's Windows laptop, at `http://127.0.0.1:4820`. It reuses `desk.js`, `leads.js` and the Desk UI, but stores its prospects **on the laptop** (`%LOCALAPPDATA%\CMCG-Agent`), with hourly and daily backups. It:
+- **captures WhatsApp messages** by reading the Windows notification list (`wpndatabase.db`, read-only): the WhatsApp app for Windows (WhatsApp Web toasts from Edge/Chrome are read too, but WhatsApp Web is not the supported setup);
+- **reads the WhatsApp chat list in one click** (built-in capture, `agent-app/capture.ps1`): it finds the WhatsApp window (WhatsApp Desktop, or a browser showing WhatsApp Web), captures it even behind other windows (`PrintWindow`) or minimized (shown without focus, then minimized again), crops it to the chat-list frame the agent drew once, and reads it with Windows OCR. Pasted screenshots (Win+Shift+S, Ctrl+V) still work as a fallback. Every number is checked against the agent's list (new / known / name only / to check). Images stay in a temporary folder and are deleted after reading;
+- **calls** through `tel:` (Windows Phone Link) and WhatsApp (a separate **Appel WhatsApp** button). In the CRM it opens the chat and the agent clicks WhatsApp's call icon. In the laptop app it is one click: `POST /api/agent/wacall {leadId}` runs `agent-app/wacall.ps1`, which opens `whatsapp://send`, brings WhatsApp to the front (restored if minimized), OCRs the chat header and verifies the lead by one of: the number; the CRM name if it was not on screen before; for a contact saved under another name, a chat **different from the one shown before the link**, read twice (a number that is not on WhatsApp leaves the previous chat, so no click); or the chat name learned that way on an earlier call (`state.waNames[leadId]`, kept on the laptop, never reported nor sent to the page). The header is read again on the still screen just before the click. It finds the header icons by shape along that line (no fixed coordinates; layout checked: narrow menu + three same-size icons, even gaps), waits for a still screen, checks nothing covers the point, and clicks once. Any doubt: no click, the reason is returned and the agent clicks. The script prints flags, plus the chat name when a saved contact was recognised (for `waNames`); its screenshots go to a temp folder that Node deletes. `{leadId, test: true}` does everything but the click. `doNotContact` leads are refused (409). Test hooks: `CMCG_AGENT_FAKE_WACALL=<file>` (no WhatsApp, the number is appended to the file) and `CMCG_AGENT_WACALL_DRYRUN=1` (everything but the click). WhatsApp has no call deep link and its Windows app exposes no UI Automation content, so screen reading is the only route; a WhatsApp redesign can make it fall back to the manual click;
+- **opens WhatsApp** in the WhatsApp app for Windows (`whatsapp://send?phone=…&text=…`): the chat opens in its one window. The app itself opens in its own window (`--app`, Chrome if installed, else Edge), not in a browser tab;
+- **pre-fills WhatsApp messages and attaches the centre's files** (section 10). The files are read from a folder, by default `Documents\CMCG Médias` (can be a Drive/OneDrive folder, changed in ⚙). One click puts the template's files on the Windows clipboard (`Set-Clipboard -LiteralPath`, paths passed through an environment variable) while the chat opens; the agent presses Enter for the text, then Ctrl+V and Enter;
+- **shows what the listener heard** ("Écoute WhatsApp", from the status pill): the last 30 messages since the app started, kept in memory only, with the outcome. A **saved contact** (name, no number in the notification) is listed, never created; the agent types its number and adds it. Counters (WhatsApp notifications since start, and how many were one person's message) help find a notification problem;
+- **reports counts** to the CRM every 5 minutes and **copies every prospect** there every 10 minutes (detailed sync, below);
+- **has logins**: each agent creates her own access, and the admin login opens every account of the PC (below).
+
+Installation and daily use, in French: [agent-app/INSTALLATION.md](agent-app/INSTALLATION.md). The package is built with `powershell -ExecutionPolicy Bypass -File agent-app\pack.ps1`, which writes `dist\cmcg-agent.zip`.
+
+### What reaches the CRM
+
+**The counts report** (every 5 minutes, `POST /api/agent-app/report`, one per agent of the PC). Per Casablanca day and per ad code: new leads (auto / screenshot / manual), returning chats, people contacted and reached (each person once, on the first day), call attempts, call and WhatsApp taps, RDV booked, visits, no-shows, registrations declared by the agent, lost statuses, lost reasons, and the first-reply time in opening hours. It also sends a snapshot of the agent's current work and the listener's health.
+
+The counts report never carries a phone number, name, message, note or id. `agent-reports.js` enforces this: it accepts only whitelisted keys, whole numbers, dates, known ad codes and configured reasons, and refuses everything else with a 400.
+
+RDV, visits and declared registrations become **anonymous outcomes** (`source: "agent_app"`, no name, no phone):
+- on the **ad** when the code is known, and on the **agent** otherwise;
+- so they feed Performance, the ad quality score and the agent closing score.
+
+The laptop always resends its last 120 days. The CRM then **replaces** that agent's app outcomes inside the window, so corrections apply and nothing is counted twice.
+
+### Logins (December 2026)
+
+The app opens on a login screen (`agent-app/lib/auth.js`).
+- **Admin:** username `admin`, with the password chosen at the first connection of the PC (`config.adminLogin`, scrypt hash). An app connected before logins existed asks for it once (`POST /api/auth/admin-init`). The admin opens any account of the PC (`POST /api/auth/open`), gives a new password (`/api/auth/reset`, which ends that agent's sessions) and changes the admin password (`/api/auth/admin-password`). Only the admin can reconnect the PC to the CRM or download the full backup.
+- **Agents** create their own access (`POST /api/auth/register`: name, username, password; Internet needed). The app asks the CRM (`POST /api/agent-app/agents`) to link the username to an agent, in this order: the agent who already has this username; the PC's key agent when she ticks « Je suis … » (once); an active agent with the same name and no username; otherwise a new agent (`createdVia: "laptop"`), set **inactive in the lead distribution**, so she gets no Meta leads and no thank-you-page slot until the admin turns her on. The username is how the CRM knows her.
+- Each session sees only its agent's prospects (Desk visibility; the WhatsApp call, send and read routes check the owner). New WhatsApp prospects heard by the listener go to the agent who logged in last. One counts report is sent per agent of the PC.
+- Sessions are random 32-byte tokens kept in memory, in an `HttpOnly; SameSite=Strict` cookie, ending after 12 h without activity. 5 wrong passwords for a username pause it for a minute; 30 in all within 10 minutes pause everyone.
+- Logged out, the app answers only `GET /api/agent/status` (`configured`, `login`, `needAdmin`, `adminSet`, `version`, `build`: no data), `/api/auth/*` and the first connection.
+
+### Detailed sync (December 2026)
+
+Every 10 minutes (`syncEveryMinutes` in the CRM's app config) the laptop sends `POST /api/agent-app/sync`. It carries every Desk prospect changed since the last successful sync, with all its fields (history, notes, first message, qualification), its reminders and RDV, and the ids of prospects removed by an undone import (`agent-app/lib/sync.js`). Batches hold at most 150 prospects, 5000 rows and about 4 MB. Everything is sent again once a day. The watermark moves only after a success, so nothing is lost offline.
+
+`applySync` (`agent-reports.js`) stores them in `crmLeads`, `deskTasks` and `deskAppointments` (no parallel table), with `origin: "laptop"`, `laptopId` and `syncedAt`:
+- only for agents the key may act for (its own agent and agents with a username), and only with valid ids, phones and statuses, as plain JSON (no `__proto__`, short strings, small lists);
+- never over a CRM record (another origin); reminders and RDV only for that laptop's own copies;
+- never as a Meta lead: `source: "desk"`, Meta ids emptied, `meta` removed. CAPI, the sheet feedback, push alerts, redistribution and the WhatsApp webhook all skip them. They create no lead outcomes (`leads.js`), because the counts report already gives the ad results;
+- a registration is never taken as decided from the laptop (verified or rejected becomes pending). One verified or rejected in the CRM is kept, with its student, on every later sync.
+
+In the CRM the copies are **read-only**. Every Desk write returns `409` ("Ce prospect est suivi dans l'application CMCG Agent…"), except the registration check, and so do the old lead routes. They are left out of the call queue, the reminders, bulk reassignment and transfers. The Desk table shows a **PC** badge with the last sync time. The marketing report counts them in the "Sales Desk" group only, never in the Meta group.
+
+
+### CRM changes
+
+| Route | Who | What |
+|---|---|---|
+| `GET /api/agent-reports?from&to` | admin | Data for the **Agent reports** page |
+| `POST /api/agent-app-keys` `{agentId}` | admin | Creates a laptop key, shown once (`cmcg_…`). Only its SHA-256 is stored. |
+| `DELETE /api/agent-app-keys/:agentId` | admin | Revokes the key |
+| `GET /api/agent-app/config` | laptop key (Bearer) | Agent name, ad codes, formations, hours, lost reasons |
+| `POST /api/agent-app/report` | laptop key (Bearer) | The counts report (rate-limited to 60 per minute); `agentId` names an agent of the PC (default: the key's agent) |
+| `POST /api/agent-app/agents` `{username, name, claim}` | laptop key (Bearer) | Links an access created on the laptop to a CRM agent (Logins, above) |
+| `POST /api/agent-app/sync` | laptop key (Bearer) | The detailed sync (above) |
+
+The laptop app's own routes, on `127.0.0.1` only (Host check, plus the `X-CMCG-Desk` header and a same-origin `Origin` for every write): `POST /api/capture/window` (capture and read, or the whole window once for drawing the frame), `POST /api/capture/area` (the frame, validated), `POST /api/agent/media?name` (raw upload copied into the media folder under its own name, never overwriting; mp4, mov, m4v, 3gp, jpg, png, webp, pdf, and audio: mp3, m4a, ogg, opus, wav, aac; 100 MB), `DELETE /api/agent/media/:id`, `POST /api/agent/media/clipboard` `{ids}` (up to 5 files), `POST /api/agent/media/open`, `POST /api/agent/media/folder` `{path}` (absolute path only), `POST /api/agent/heard/:id/add` `{phone}` (adds a saved contact the listener heard), `POST /api/agent/wacall` `{leadId}` (one-click WhatsApp call, see above), `POST /api/agent/wasend` `{leadId, template, text, fileIds}` (the RDV confirmation sent by the app, section 10; `test: true` verifies the chat and presses no key). `GET /api/agent/status` also returns `build` (server start + newest page-file date): an open window whose build differs reloads itself when no field is focused and no popover is open, so an update never runs old page code.
+
+**State.** The CRM state gets two new keys, `agentReports` (per agent) and `agentSync` (per laptop: name, key agent, last sync, number of copies). Agents get `appKeyHash`, `appKeyCreatedAt` and `appKeyLastUsedAt`, and `username` (plus `createdVia: "laptop"` when the laptop created them). The laptops' copies are ordinary `crmLeads` / `deskTasks` / `deskAppointments` rows with `origin: "laptop"`, `laptopId` and `syncedAt`. No migration is needed. Key hashes are removed from the sales and manager views of `/api/state`.
+
+**Agent reports page** (admin only), scoped by the reporting period:
+- KPI tiles;
+- daily chats in the app against Meta conversations from the ad sync, to show missed leads;
+- a table by ad code, with spend, cost per lead and per RDV, and quality score;
+- a table by agent, with laptop health, first reply, calls, RDV, visits, registrations, live to-do and closing score;
+- lost reasons;
+- laptop key management.
+
+### Rollback
+
+- **Stop one laptop:** revoke its key. Its data stays on the laptop; its copies stay in the CRM, read-only.
+- **Remove the laptop copies:** delete the `crmLeads`, `deskTasks` and `deskAppointments` rows whose `origin` is `"laptop"`, and `agentSync`. They have no outcomes; only a student created by verifying one of their registrations points to them.
+- **Remove the feature:** revert the commit. The `agent_app` outcomes already stored stay in `state.outcomes` and keep counting in Performance. To remove them, delete the outcomes whose `source` is `"agent_app"` (there is no button for this).
+
+### Limits and what is not verified
+
+- **What the listener misses.** It only sees what WhatsApp shows as a Windows notification. There is no notification when the laptop is off or asleep, for the chat open on screen, for muted chats, or without message previews. There is often none while the WhatsApp window is in front. That is why the guide asks for a screenshot sweep three times a day.
+- **Why not WhatsApp Web.** web.whatsapp.com sends `Cross-Origin-Opener-Policy: same-origin-allow-popups`, which clears the tab name, so a link cannot reuse the WhatsApp Web tab: every click opens a new tab (checked in headless Chrome against a local page sending the same header: 3 clicks, 3 tabs; 1 tab without the header). The WhatsApp app for Windows opens chats in its one window.
+- **Pasting files into WhatsApp** from the clipboard (files copied as a file list) was not tested with real WhatsApp. Fallback: open the media folder and drag the file into the chat.
+- **Undocumented Windows format.** The Windows notification database is not a documented Microsoft API, and a Windows update could change it. If it does, the listener reports `error` and the Agent reports page shows it. The screenshot sweep keeps working.
+- **Meta comparison.** Meta's "messaging conversations started" is not exactly the same thing as chats. The 85% and 60% thresholds are rules of thumb, and Meta data can lag by a day.
+- **Declared registrations.** A registration in the report is the agent's declaration, not a payment.
+- **The agent's own messages.** A chat the agent wrote to can rise to the top of WhatsApp's list. The sweep unticks known chats she opened from the app in the last 24 hours, but messages she sends directly from WhatsApp are not detected.
+- **The log file** (`%LOCALAPPDATA%\CMCG-Agent\agent.log`) is not rotated.
+- **Logins live in the app's memory.** After a restart of the PC or the app, everyone logs in again. Accounts (scrypt hashes) are in the laptop's data file and its automatic backups; the downloaded backup leaves the hashes out, so after a restore the admin gives each agent a new password.
+- **One-way sync.** The CRM never sends a change back to the laptop. A registration verified or rejected in the CRM stays in the CRM's copy; the laptop still shows it as requested.
+- **Deletions.** The only deletion on the laptop (undoing an import) goes with the next sync, and the CRM removes only that laptop's own copies. A copy whose registration the CRM verified or rejected is kept.
+- **Built-in capture.** It needs the WhatsApp window to exist (it may be behind other windows or minimized). A minimized window flashes on screen for about a second while it is captured. If WhatsApp moves to a screen with a different scaling, or changes size a lot, the agent redraws the frame (**Recadrer**). Media files are not in the backups.
+- **Not verified on a real agent laptop.** These were not tested: real prospects messaging a real WhatsApp Desktop, and Phone Link calls. What was verified:
+  - on this development PC: toasts generated with PowerShell, real Windows OCR on a synthetic chat-list image, the UI in Edge, and reports to a local CRM;
+  - the built-in capture against a **fake** WhatsApp-like window (an Edge app window with its own title, at 150 % scaling): read while covered by another window and while minimized (and minimized again), cropped to the frame, 4 chats read, the number in the open conversation not read. It was not run against a real WhatsApp window;
+  - the file buttons and template attachments with a fake clipboard (2 files, in order). The real `Set-Clipboard` call and pasting into WhatsApp were not run, so as not to overwrite the clipboard of this PC;
+  - WhatsApp toasts with a synthetic notification database (WhatsApp Desktop handler, plus groups, summaries and other apps that must be ignored);
+  - in the tests: a synthetic notification database, and an end-to-end run of the laptop app and the CRM as two server processes.
+
+## 10. WhatsApp messages and centre location (CRM and laptop app)
+
+**Screens (December 2026 restyle).** `public/desk.css` uses two accents sparingly, pink (main action, selection) and light blue (links, focus, table headings); status colours keep their meaning. The prospect's card is a centred window (`drawerHtml`: action tiles, then two columns). The status picker and its steps are one centred window (`.dk-pop.dk-win`, about 78% of the screen wide; a bottom sheet under 760 px) with one icon widget per status. A new RDV shows a short celebration (`celebrate`: confetti, the date, RDV fixed today, weekly goal from `stats.progress.weeklyRdv`); it is display only, counts nothing, is skipped for a reschedule and reduced when the system asks for less motion.
+
+**What it does.** A prospect's window (a centred popup, opened by the pink **Options** button of the row), the **Aujourd'hui** cards and **PROSPECT SUIVANT** show a green **suggested message** for where the prospect is: first message (new), missed call (no answer since the last call), RDV confirmation (new RDV), RDV reminder (RDV today or tomorrow, 16 h after the last RDV message), missed RDV, follow-up (in discussion, callback or visited, nothing sent for 48 h). The drawer also has **Autres messages**, **📍 Localisation** (address, Maps link, access video link), **Copier le numéro** and, in the laptop app, the file buttons.
+
+A click opens WhatsApp with the text **pre-filled**: `whatsapp://send?phone=…&text=…` in the laptop app (WhatsApp app for Windows), `https://wa.me/<phone>?text=…` in the CRM (it hands over to the WhatsApp app of the computer or phone). The agent reads it and presses Send, and the history says "Message « … » ouvert dans WhatsApp (envoi par l'agent, non confirmé)". **Nothing is sent automatically, with one exception in the laptop app: the RDV confirmation** (below).
+
+**RDV confirmation sent by the laptop app.** The RDV popover has a checkbox, on by default and remembered per browser (`localStorage` `cmcg-desk-rdv-send`), that lists what will go. After a successful booking or reschedule, `sendRdvInfo` (`public/desk-ui.js`) renders the template whose situation is `rdv` (default `confirmation_rdv`) and:
+- in the laptop app, calls `POST /api/agent/wasend`. The server takes the number from the local lead (404 unknown, 409 `doNotContact`), resolves up to 5 files in the media folder, and runs `wacall.ps1 -Send`: the same on-screen verification of the chat as the one-click call, then the text is put on the clipboard, pasted and sent with Enter, then the files (`Set-Clipboard -LiteralPath`), pasted, WhatsApp's preview awaited (its green Send button, bottom right) and Enter pressed. The text is never put in the `whatsapp://` link: an attempt stopped before verification must leave no draft. Before every key WhatsApp must be the foreground window; if another window took the front it is brought back (three times at most) and the chat header is read again, same chat or stop. A stop half-way is reported with its stage (`enter`: text typed, not sent; `files`: text sent, files on the clipboard; `send-files`: files waiting in the preview) and a message that says what is left to do;
+- in the CRM in a browser, or when the app refuses to send, shows a small "RDV fixé ✓" step with the manual message button.
+
+The tile **Infos du RDV** in the prospect window sends the same thing again on request. `logTap` stores `auto: {text, files, filesSeen}` (counts and booleans only, never the text) and the history reads "Message « … » envoyé dans WhatsApp par l'application (texte + n fichier(s))", with "à vérifier" when the send was not seen on screen. It means sent from this PC, never received or read. The report to the CRM is unchanged (counts only). Test hook: `CMCG_AGENT_FAKE_WASEND=<file>` appends `{phone, text, files}` as a JSON line and presses no key.
+
+**Code.** `public/desk-messages.js` (shared by the browser and Node): the default templates, the variables (`{prenom} {nom} {agent} {formation} {rdv} {date} {heure} {centre} {adresse} {maps} {video}`; `{rdv}` = "demain, samedi 12 décembre à 15h00", `{date}` = "samedi 12 décembre", `{heure}` = "15h00"; a line whose date, time or link is empty is dropped), the attached-file patterns (`normalizeFiles`, `matchFiles`: start of the file name, accents and case ignored, 5 at most), the situation rules and the settings validation. `desk.js`:
+- adds `center` and `messages` to the Desk config (admin, or a manager allowed to edit the settings);
+- `logTap` records the template and sets `lead.lastMessage` = `{id, when, at}`; a WhatsApp call (`channel: "wacall"`) is logged as a call with `via: "whatsapp"`; a message sent by the laptop app adds `auto` (see above);
+- the lead view gets `lastMessage` and `nextRdv`.
+
+**Settings.** Sales Desk → Réglages → **Messages WhatsApp et centre**: centre name, address, Google Maps link, access video link (http/https only), up to 15 templates (label, "suggéré quand", attached files, text). The default confirmation, reminder and location templates attach `localisation`. The laptop app receives them with its config (every hour, or at once with "Envoyer maintenant").
+
+**State.** `settings.desk.center`, `settings.desk.messages` and `lead.lastMessage`. If `messages` was never saved, the default templates apply. No migration is needed.
+
+**Rollback.** Revert the commit. The stored keys are then ignored.
+
+**Qualification, focus mode and last steps (December 2026).**
+- *Who does not qualify.* Four reasons, each one enough: **Pas intéressé** (`not_interested`), **Autre ville** (`other_city`, qualification `hors_zone`), **Clic par erreur** (action `ad_mistake`: status `not_qualified`, qualification `clic_erreur`) and **Pas le niveau** (`not_qualified`, qualification `niveau`). Wrong number and "autre raison" stay under "Autres". No new lead status was added, so the Leads screen, the Meta feedback and the sheet mapping are untouched.
+- *City.* Two choices on the sheet, Tanger or Autre ville. `fitFor` uses the formation's own rule when it has one (all cities, or its own list) and otherwise the zone in `settings.desk.cities`. Setting "Autre ville" on a lead still being worked (`new`, `no_answer`, `callback`, `contacted`, no active RDV) classifies it at once (`applyZone`); a lead with an RDV, a visit or a registration is never closed by its city. Putting the city back in the zone reopens it. A paper import keeps the status written on the sheet (`skipZone`).
+- *Focus mode.* On by default in the table: leads with `lost: true` in the payload (the four lost statuses, or do-not-contact) are hidden, the three lists that only contain them disappear, and the counts follow. Turning it off is remembered in the browser for the current day only (`localStorage` key `cmcg-desk-focus-off`). A search that matches hidden leads says so. It is a display filter: nothing is deleted and the reports are unchanged.
+- *Reopen.* Action `reopen` (tile "Rouvrir", or "Annuler" right after a closing) puts a lost lead back to the status it had before, from its history; a previous `booked` or `callback` becomes `contacted` because the closing cancelled the RDV or the reminder, and these are not recreated. It adds no call attempt.
+- *Last steps, at the centre.* "Inscrit" is no longer a call result. The prospect's window has a part "Au centre": **Est venu au centre** (action `visited`: the active or missed RDV becomes `visite`; with no RDV the visit is logged as event `visit`, and no RDV is invented) and **S'est inscrit** (action `registered`, unchanged: pending until a manager links the student). The list "Venus, pas inscrits" is the old "Visités" filter (`visites`).
+- *New leads.* A lead in the "Nouveaux" list shows a flame with the time since it arrived (animated under one hour). The table is sorted newest first.
+- *WhatsApp intro.* Action `wa_intro` (widget "Intro WhatsApp", key W): the agent declares that she sent her introduction on WhatsApp (text or voice message) and is waiting for the answer. No new lead status: the lead becomes `no_answer` with `outcome.code = "wa_intro"`. Accepted only for a `new` or `no_answer` lead (400 otherwise, and the widget is not shown). It is a contact attempt: the person counts as contacted, never as reached, and the laptop report does not count it as a call. While the answer is awaited (24 h, `INTRO_WAIT` in `desk.js`) the lead leaves "À contacter" and PROSPECT SUIVANT, sits in the list "Intro WhatsApp" (flag `intro`) and its next action is "attendre"; after 24 h it returns as a follow-up ("Intro WhatsApp sans réponse … : appeler"). When the laptop listener hears a message from that number, `recordRecontact` records it whatever the delay, sets `introReplyAt` and creates the follow-up "A répondu à l'intro WhatsApp : appeler". The CRM sends nothing, and the history says the intro was declared by the agent. Limit: an answer is only detected by the laptop app, from the WhatsApp notification; on the web CRM alone the agent changes the status herself.
+- *Status window after WhatsApp.* A click on the WhatsApp discussion button (or on the "first message" template) opens the status window 1.2 s later, so it is waiting when the agent comes back. It says "De retour de WhatsApp", marks "Intro WhatsApp" as suggested for a lead nobody has reached, and has a "Rien à noter" exit. The other templates (RDV confirmation, reminders, follow-ups) do not open it.
+- *Marketing page.* "Adéquation" shows how many unfit leads said they clicked the ad by mistake (`fit.misclick`, part of `fit.unfit`). The laptop app's report to the CRM still sends one "not qualified" count: mistaken clicks are **not** separated per ad code there.
+
+**Call from the agent's own phone (December 2026).** For a PC without Bluetooth, or a phone too old for Phone Link: the button "QR" next to "Appeler" (and the tile "Avec mon téléphone" in the prospect's window) opens a window with the prospect's `tel:+212…` link as a QR code and the number in large print. The agent scans it with her phone's camera and the phone dials. The QR code is drawn in the browser by `public/qrcode.js` (qrcode-generator 1.4.4, MIT, vendored unchanged; npm integrity in its header), so the app keeps working offline and nothing is sent anywhere. The click is logged as a tap with `channel: "call", via: "qr"` ("Numéro affiché en QR code", result not confirmed); "J'ai appelé : noter le résultat" leads to the usual status window. The normal "Appeler" button is unchanged.
+
+**Old WhatsApp lists (December 2026, laptop app only).** An agent's WhatsApp Business labels ("RDV" = people who had an appointment, "Paid" = people who paid) can be imported without mixing them with the leads being worked. Button "Importer une liste" → choose the list → show the label in WhatsApp Business → "Lire l'écran" / "Lire la suite" (the same screen reading as the WhatsApp capture) → a contacts file (.vcf or Google/Outlook .csv) for chats WhatsApp shows by saved name only → "Vérifier" (dry run) → "Confirmer l'import". Rules (`importWhatsAppList`, `undoImport`, `importsFor` in `desk.js`):
+- A new number becomes a lead with `archived: true`, `imported: {batchId, kind, label, at, lastAt}`, status `contacted` (no new status value) and next action "Ancien contact". It appears only in the cards "Anciens RDV" / "Anciens clients" (shown when not empty) and in search results after the working list. It is never in Tous / À contacter / PROSPECT SUIVANT, never counted as a new lead, a first response, an ad lead or an open lead in the laptop report.
+- A number already in the Desk is never duplicated: it keeps its status and only gets an `importTags` mark ("+ ancien client « Paid »"). A person can be in both lists.
+- Nothing is invented: an old RDV creates no appointment (date and attendance unknown); "Paid" is shown as "payé (déclaré)" and creates no payment or registration.
+- The first real action (status, callback, RDV…) or a new message from the person brings the lead back to work (`reactivated` in the history). A note alone does not.
+- Each import is a batch that can be undone ("Annuler cet import"): leads nobody has worked on since are removed, the others stay; marks on existing leads are removed (`import_undone`).
+- The contacts file is read in memory by `agent-app/lib/contacts.js` (exact name first, then a unique prefix of 4+ characters because WhatsApp cuts long names with "…"; a name with several numbers is never guessed) and is not stored. Nothing of the import is sent to the CRM.
+- Not yet tried on a real WhatsApp Business label list: the screen reading is the capture's, already used on the chat list.
+
+**Two colour themes (December 2026).** The switch next to the bell in the Desk header offers "Rose" (the original rose and light blue, still the default) and "CMCG" (the logo's royal blue #27387F, green #0F8A44 and orange #E6883D, with the real logo in the header and in the agent app's bar; on a phone only the globe-and-arrow mark). The choice is kept in the browser (`localStorage` "cmcg-theme"); `public/theme.js`, loaded in `<head>`, puts `data-theme="cmcg"` on `<html>` before the page is drawn. All Desk and agent-app colours are tokens on `:root` in `desk.css` (the `--dk-pink*` names now mean "main accent"); `:root[data-theme="cmcg"]` only overrides existing tokens. Status colours keep their meaning in each theme; "new" is orange in the CMCG theme. `test/theme.test.js` checks that every token used is defined, that text pairs keep 4.5:1 contrast in both themes, and the saved choice. Two near-invisible fixes to the original theme came with it: hint grey #6e7391 → #686d8b and green tint #e8f6ec → #ebf7ee (they were 4.35:1 and 4.497:1).
+
+**Courses and levels of studies (December 2026).** The course list comes from Groupes & paiements (programmes) plus Réglages → "Autres formations"; the centre's courses are Compta, Compta complète, RH, RH Executive and Cours de soutien. The default levels are now "Sans niveau", "2ème année collège", "3ème année collège", "Tronc commun", "1ère année bac", "2ème année bac", "Bac", "Bac+2", "Licence / Bac+3", "Master / Bac+5": from the 2nd year of collège up, anything below is "Sans niveau". A Desk list still equal to the first version's default is replaced by this one; a list changed by the centre is kept. "Sans niveau" never qualifies, whatever the formation (`fitFor`: non éligible). Like "Autre ville", writing it on a prospect still being worked (new, no answer, callback, contacted; no active RDV; not an old contact; not a paper sheet) closes it as not qualified (qualification `niveau`, reason "Sans niveau"); a level corrected later reopens a prospect closed only for that (`applyLevel`). "Pas le niveau" chosen by the agent is not reopened by a level change. Values already on leads (e.g. "Sans bac") are kept as they are.
+
+**Ad code from "Ref:" (December 2026, laptop app).** The ads' welcome message carries "Ref: <code>": the first word after "Ref:" ("Réf :", any case, 2 to 12 letters or digits) is the lead's ad code, known by the CRM or not (`refCode` in `agent-app/lib/capture.js`; messages without "Ref:" are read as before). It is read by the listener (live, and on start what is still in the Windows notification list), by the WhatsApp capture (chat-list previews: a preview cut by WhatsApp, "Ref: A…", is not taken unless it is a known code) and in the listener log. A known prospect without a code gets the code of a later "Ref:" message (`setAdCode`: a code is never replaced; history "Code pub … (Ref)"). For a message that came while the PC was off, whose preview does not show the Ref, the prospect window has "Lire la Ref (code pub)": `wacall.ps1 -Read` opens the chat, checks on screen that it is this prospect (the checks of the one-click call), reads the chat with Windows OCR and prints its lines; nothing is clicked or typed, and only the code is kept (the text is neither stored nor logged). A code the CRM does not know yet stays on the laptop and is reported as "no code" until the CRM has it.
+
+**Aujourd'hui: results of the day first (December 2026).** The tab opens on "Résultats du jour": new messages (prospects received today), people who wrote again today, people contacted today, RDV taken today, visits, registrations declared today. Then "Prospects du jour" (received or written again today), with one tab per situation (À contacter, À rappeler, Sans réponse / BV, Intro WhatsApp, RDV pris, Venus / inscrits, Perdus), the ones to contact first; then PROSPECT SUIVANT and the agenda as before. "Tous les prospects →" opens the full table. PROSPECT SUIVANT now serves today's new messages before the older new prospects (those stay oldest first: none is forgotten).
+
+**Deliberately not built.**
+- Automatic sending beyond the RDV confirmation above (one message to one prospect, triggered by the agent's own booking, in her own WhatsApp): no broadcasts, no marketing sends, no chatbots, no AI replies, nothing from the server. Bulk or unsolicited sending is a WhatsApp ban risk.
+- A direct "WhatsApp call" link: WhatsApp has none. The chat opens and the agent clicks the call icon.
+- Live location: not possible from a PC. A Google Maps link is used.

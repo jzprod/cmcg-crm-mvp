@@ -415,6 +415,306 @@ test("Pas intéressé: optional reason, do-not-contact flag, open work cancelled
   assert.equal(Desk.buildQueue(state, wiam).length, 0, "never proposed again");
 });
 
+test("Ville: Tanger or Autre ville. Autre ville is out of zone and classified at once; a corrected city reopens", () => {
+  assert.deepEqual(Desk.normalizeConfig({}).cities, ["Tanger", "Autre ville"]);
+  const firstList = ["Tanger", "Tétouan", "M'diq", "Fnideq", "Martil", "Larache", "Asilah", "Ksar El Kébir", "Chefchaouen", "Al Hoceïma", "Rabat", "Casablanca", "Autre"];
+  assert.deepEqual(Desk.normalizeConfig({ cities: firstList }).cities, ["Tanger", "Autre ville"], "the list of the first version becomes the zone");
+  assert.deepEqual(Desk.normalizeConfig({ cities: ["Tanger", "Tétouan", "Autre"] }).cities, ["Tanger", "Tétouan", "Autre ville"], "a list chosen by the admin is kept");
+  const state = makeState();
+  // Added with "Autre ville": never enters the agent's work.
+  const far = Desk.createProspect(state, { phone: "0612000050", city: "Autre ville" }, wiam);
+  assert.equal(far.lead.status, "other_city");
+  assert.equal(far.lead.qualification.code, "hors_zone");
+  assert.match(far.info, /hors zone/i);
+  assert.equal(Desk.buildQueue(state, wiam).length, 0);
+  // Tanger, however it is written, is the zone.
+  ["Tanger", "TANGER ", "tangier", "طنجة"].forEach((city, index) => {
+    assert.equal(Desk.createProspect(state, { phone: `06120000${60 + index}`, city }, wiam).lead.status, "new", city);
+  });
+  // No city yet: still to ask, not refused.
+  const unknown = Desk.createProspect(state, { phone: "0612000051" }, wiam).lead;
+  assert.equal(unknown.status, "new");
+  assert.equal(Desk.fitFor(state, unknown).result, "a_verifier");
+  // The city cell of the table: "Autre ville" closes, back to Tanger reopens as it was.
+  Desk.applyAction(state, unknown, { action: "bv" }, wiam);
+  const attempts = unknown.callAttempts;
+  const closed = Desk.editProspect(state, unknown, { city: "Autre ville", rev: unknown.rev }, wiam);
+  assert.equal(unknown.status, "other_city");
+  assert.match(closed.info, /hors zone/i);
+  const view = Desk.deskPayload(state, wiam).leads.find((lead) => lead.id === unknown.id);
+  assert.equal(view.lost, true, "hidden by the focus mode");
+  assert.ok(view.flags.includes("hors_zone"));
+  const back = Desk.editProspect(state, unknown, { city: "Tanger", rev: unknown.rev }, wiam);
+  assert.equal(unknown.status, "no_answer", "back to the status it had");
+  assert.equal(unknown.qualification, null);
+  assert.equal(unknown.callAttempts, attempts, "a reopening is not a call");
+  assert.match(back.info, /de nouveau actif/);
+  assert.equal(unknown.history.filter((item) => item.type === "reopened").length, 1);
+  // A prospect with an RDV keeps it: the city alone never cancels an RDV.
+  const booked = Desk.createProspect(state, { phone: "0612000052", city: "Tanger" }, wiam).lead;
+  Desk.applyAction(state, booked, { action: "rdv", at: `${tomorrow()}T15:00` }, wiam);
+  Desk.editProspect(state, booked, { city: "Autre ville", rev: booked.rev }, wiam);
+  assert.equal(booked.status, "booked");
+  assert.equal(state.deskAppointments.filter((appt) => appt.leadId === booked.id && appt.status === "fixe").length, 1);
+  // The "Autre ville" button needs no typing; a known outside city is kept as written.
+  const typed = Desk.createProspect(state, { phone: "0612000053", city: "Tanger" }, wiam).lead;
+  Desk.applyAction(state, typed, { action: "other_city" }, wiam);
+  assert.equal(typed.city, "Autre ville");
+  assert.equal(typed.status, "other_city");
+  // A paper sheet keeps the status written on it.
+  Desk.importPaperRows(state, "0611111199\tSara\tBac\tComptabilité pratique\tRabat\tBV", wiam);
+  const paper = state.crmLeads.find((lead) => lead.phone === "212611111199");
+  assert.equal(paper.status, "no_answer");
+  assert.equal(paper.city, "Rabat");
+});
+
+test("Clic par erreur: closed as not qualified with its own reason, no call invented", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612000054", city: "Tanger" }, wiam);
+  Desk.applyAction(state, lead, { action: "callback", preset: "tomorrow", talked: false }, wiam);
+  const result = Desk.applyAction(state, lead, { action: "ad_mistake", note: "voulait fermer la pub" }, wiam);
+  assert.equal(result.lead.status, "not_qualified");
+  assert.equal(lead.qualification.code, "clic_erreur");
+  assert.equal(lead.lostReason, "Clic par erreur");
+  assert.equal(lead.callAttempts, 0, "no call was declared");
+  assert.equal(state.deskTasks.filter((task) => task.status === "open").length, 0);
+  assert.ok(lead.history.some((item) => item.type === "note" && item.note === "voulait fermer la pub"));
+  const view = Desk.deskPayload(state, wiam).leads[0];
+  assert.ok(view.flags.includes("non_qualifies"));
+  assert.equal(view.lost, true);
+  assert.ok(Desk.deskPayload(state, wiam).vocab.filters.some(([key]) => key === "non_qualifies"));
+  assert.equal(Desk.deskPayload(state, wiam).vocab.qualifications.clic_erreur, "Clic par erreur");
+  assert.equal(Desk.teamDashboard(state).lost["Non qualifié : Clic par erreur"], 1);
+  const marketing = Desk.marketingReport(state).groups.find((group) => group.key === "desk");
+  assert.equal(marketing.fit.misclick, 1);
+  assert.equal(marketing.fit.unfit, 1, "counted once, inside the unfit prospects");
+});
+
+test("Pas le niveau: not qualified with its own reason", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612000056", city: "Tanger" }, wiam);
+  Desk.applyAction(state, lead, { action: "not_qualified", qualification: "niveau", reason: "niveau collège" }, wiam);
+  assert.equal(lead.status, "not_qualified");
+  assert.equal(lead.qualification.code, "niveau");
+  assert.equal(lead.lostReason, "Niveau insuffisant");
+  assert.equal(Desk.deskPayload(state, wiam).leads[0].lost, true);
+  assert.equal(Desk.teamDashboard(state).lost["Non qualifié : Niveau insuffisant"], 1);
+});
+
+test("Au centre: the visit and the registration are the last steps, set apart from the call results", () => {
+  const state = makeState();
+  // With an RDV: the RDV itself becomes "visite effectuée".
+  const withRdv = Desk.createProspect(state, { phone: "0612000057", city: "Tanger" }, wiam).lead;
+  Desk.applyAction(state, withRdv, { action: "rdv", at: `${tomorrow()}T15:00` }, wiam);
+  const came = Desk.applyAction(state, withRdv, { action: "visited", note: "veut réfléchir" }, wiam);
+  assert.equal(withRdv.status, "visited");
+  assert.match(came.info, /pas encore inscrit/);
+  assert.equal(state.deskAppointments.find((appt) => appt.leadId === withRdv.id).status, "visite");
+  assert.equal(withRdv.history.filter((item) => item.type === "rdv_attended").length, 1);
+  assert.equal(withRdv.history.filter((item) => item.type === "note").length, 0, "the note is on the visit, not written twice");
+  const view = Desk.deskPayload(state, wiam).leads.find((lead) => lead.id === withRdv.id);
+  assert.ok(view.flags.includes("visites"), "listed under « Venus, pas inscrits »");
+  assert.equal(view.lost, false, "came without registering: still a prospect to follow");
+  assert.equal(Desk.deskPayload(state, wiam).vocab.filters.find(([key]) => key === "visites")[1], "Venus, pas inscrits");
+  // Twice is once.
+  assert.match(Desk.applyAction(state, withRdv, { action: "visited" }, wiam).info, /déjà notée/);
+  assert.equal(withRdv.history.filter((item) => item.type === "rdv_attended").length, 1);
+  // Without an RDV (came by himself): the visit is noted as it is, no RDV invented.
+  const walkIn = Desk.createProspect(state, { phone: "0612000058", city: "Tanger" }, wiam).lead;
+  Desk.applyAction(state, walkIn, { action: "visited" }, wiam);
+  assert.equal(walkIn.status, "visited");
+  assert.equal(state.deskAppointments.filter((appt) => appt.leadId === walkIn.id).length, 0);
+  assert.equal(walkIn.history.filter((item) => item.type === "visit").length, 1);
+  // Registered afterwards: still a request until the manager links the student.
+  Desk.applyAction(state, walkIn, { action: "registered" }, wiam);
+  assert.equal(walkIn.status, "visited");
+  assert.equal(walkIn.registration.status, "pending");
+  // A prospect classified "not interested" who comes anyway is a prospect again.
+  const lost = Desk.createProspect(state, { phone: "0612000059", city: "Tanger" }, wiam).lead;
+  Desk.applyAction(state, lost, { action: "not_interested", reason: "Prix" }, wiam);
+  Desk.applyAction(state, lost, { action: "visited" }, wiam);
+  assert.equal(lost.status, "visited");
+  assert.equal(lost.qualification, null);
+  assert.equal(lost.lostReason, "");
+});
+
+test("Rouvrir: a prospect closed by mistake returns to work; only closed prospects", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612000055", city: "Tanger" }, wiam);
+  expectDeskError(() => Desk.applyAction(state, lead, { action: "reopen" }, wiam), 400);
+  Desk.applyAction(state, lead, { action: "interested" }, wiam);
+  Desk.applyAction(state, lead, { action: "rdv", at: `${tomorrow()}T16:00` }, wiam);
+  Desk.applyAction(state, lead, { action: "wrong_number" }, wiam);
+  assert.equal(lead.status, "wrong_number");
+  const attempts = lead.callAttempts;
+  const result = Desk.applyAction(state, lead, { action: "reopen" }, wiam);
+  assert.equal(lead.status, "contacted", "the RDV was cancelled by the closing: not shown as booked");
+  assert.equal(lead.qualification, null);
+  assert.equal(lead.lostReason, "");
+  assert.equal(lead.callAttempts, attempts);
+  assert.match(result.info, /rouvert/i);
+  assert.equal(Desk.deskPayload(state, wiam).leads[0].lost, false);
+  expectDeskError(() => Desk.applyAction(state, lead, { action: "reopen" }, wiam), 400);
+});
+
+test("Intro WhatsApp: the prospect waits for the answer instead of being contacted twice", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612000070", city: "Tanger" }, wiam);
+  const other = Desk.createProspect(state, { phone: "0612000071", city: "Tanger" }, wiam).lead;
+  const result = Desk.applyAction(state, lead, { action: "wa_intro" }, wiam);
+  assert.equal(result.lead.status, "no_answer", "an intro is not a conversation");
+  assert.equal(lead.outcome.code, "wa_intro");
+  assert.equal(lead.callAttempts, 1, "one contact attempt, counted once");
+  assert.equal(lead.lastContactAt || "", "", "nobody was reached");
+  assert.match(result.info, /Intro WhatsApp/);
+  const sentAt = Date.parse(lead.outcome.at);
+  const viewAt = (ms) => Desk.deskPayload(state, wiam, ms).leads.find((item) => item.id === lead.id);
+
+  // While the answer is awaited: out of "À contacter" and of PROSPECT SUIVANT, in its own list.
+  const soon = viewAt(sentAt + 3 * HOUR);
+  assert.ok(soon.flags.includes("intro"));
+  assert.ok(!soon.flags.includes("a_contacter"), "not to be contacted again while the answer is awaited");
+  assert.ok(!soon.flags.includes("nouveaux"));
+  assert.ok(!soon.flags.includes("sans_reponse"), "not a missed call");
+  assert.deepEqual(soon.intro, { at: lead.outcome.at, repliedAt: "", waiting: true });
+  assert.equal(soon.nextAction.type, "attendre");
+  assert.equal(soon.lost, false);
+  assert.deepEqual(Desk.buildQueue(state, wiam, sentAt + 3 * HOUR).map((item) => item.leadId), [other.id], "longer than the usual 2 h gap between two calls");
+  assert.ok(Desk.deskPayload(state, wiam).vocab.filters.some(([key]) => key === "intro"));
+
+  // Counted as a person contacted, never as a person reached.
+  const day = Desk.agentDashboard(state, wiam).today;
+  assert.equal(day.contacted, 1);
+  assert.equal(day.reached, 0);
+
+  // A day without an answer: back in the work list, with the reason.
+  const stale = viewAt(sentAt + 25 * HOUR);
+  assert.ok(stale.flags.includes("a_contacter"));
+  assert.ok(stale.flags.includes("intro"), "still marked: the intro was sent");
+  assert.equal(stale.intro.waiting, false);
+  assert.notEqual(stale.nextAction.type, "attendre");
+  const late = Desk.buildQueue(state, wiam, sentAt + 25 * HOUR).find((item) => item.leadId === lead.id);
+  assert.equal(late.group, 5);
+  assert.match(late.reason, /Intro WhatsApp sans réponse/);
+
+  // The answer, two hours after the intro: recorded although the last contact is recent.
+  const replyAt = sentAt + 2 * HOUR;
+  const reply = Desk.recordRecontact(state, lead, { at: new Date(replyAt).toISOString(), message: "Oui, appelez-moi", capture: "listener" }, wiam, replyAt);
+  assert.equal(reply.recorded, true);
+  assert.equal(reply.task.note, "A répondu à l'intro WhatsApp : appeler");
+  assert.equal(lead.introReplyAt, new Date(replyAt).toISOString());
+  assert.ok(lead.history.some((item) => item.type === "recontact" && item.reply === "intro" && item.source === "listener"));
+  const answered = viewAt(replyAt + HOUR);
+  assert.ok(!answered.flags.includes("intro"), "leaves the waiting list");
+  assert.ok(answered.flags.includes("a_contacter"));
+  assert.ok(answered.flags.includes("a_rappeler"));
+  assert.equal(answered.intro.repliedAt, lead.introReplyAt);
+  assert.equal(answered.intro.waiting, false);
+  assert.equal(Desk.recordRecontact(state, lead, { at: new Date(replyAt + HOUR).toISOString(), message: "Allo ?" }, wiam, replyAt + HOUR).recorded, false, "the next message belongs to the same conversation");
+
+  // A real call replaces the intro; the intro is refused once a prospect has been reached.
+  Desk.applyAction(state, lead, { action: "no_answer" }, wiam);
+  assert.equal(viewAt(Date.now()).intro, null);
+  assert.ok(viewAt(Date.now()).flags.includes("sans_reponse"));
+  Desk.applyAction(state, lead, { action: "wa_intro" }, wiam);
+  assert.equal(lead.introReplyAt, "", "a new intro waits for a new answer");
+  assert.equal(viewAt(Date.now()).intro.waiting, true);
+  Desk.applyAction(state, other, { action: "interested" }, wiam);
+  const attemptsBefore = other.callAttempts;
+  expectDeskError(() => Desk.applyAction(state, other, { action: "wa_intro" }, wiam), 400);
+  assert.equal(other.status, "contacted", "a prospect already reached stays where she is");
+  assert.equal(other.callAttempts, attemptsBefore, "nothing recorded");
+  assert.equal(other.outcome.code, "answered");
+
+  // A message received before the intro is not its answer.
+  const third = Desk.createProspect(state, { phone: "0612000072", city: "Tanger" }, wiam).lead;
+  Desk.applyAction(state, third, { action: "wa_intro" }, wiam);
+  const before = Date.parse(third.outcome.at) - HOUR;
+  assert.equal(Desk.recordRecontact(state, third, { at: new Date(before).toISOString(), message: "Salam" }, wiam).recorded, false);
+  assert.equal(third.introReplyAt, "");
+});
+
+test("Old WhatsApp lists: imported apart, never mixed with the prospects being worked, undoable", () => {
+  const state = makeState();
+  const current = Desk.createProspect(state, { phone: "0612000080", name: "Sara", city: "Tanger" }, wiam).lead;
+  const fresh = Desk.createProspect(state, { phone: "0612000081", city: "Tanger" }, wiam).lead;
+  const rows = [
+    { phone: "0612000082", name: "Karima", lastAt: new Date(Date.now() - 40 * 24 * HOUR).toISOString() },
+    { phone: "+212 6 12 00 00 83", name: "Hamza" },
+    { phone: "0612000082", name: "Karima (double)" },
+    { phone: "0612000080", name: "Sara" },
+    { phone: "12", name: "Illisible" },
+  ];
+  const dry = Desk.importWhatsAppList(state, { kind: "old_client", label: "Paid", rows }, wiam, { dryRun: true });
+  assert.deepEqual([dry.created, dry.tagged, dry.already, dry.skipped.length], [2, 1, 0, 1]);
+  assert.equal(Desk.deskLeads(state).length, 2, "the check creates nothing");
+  assert.equal(state.deskImports.length, 0);
+
+  const report = Desk.importWhatsAppList(state, { kind: "old_client", label: "Paid", rows }, wiam);
+  assert.deepEqual([report.created, report.tagged, report.skipped.length], [2, 1, 1]);
+  assert.equal(Desk.deskLeads(state).length, 4, "a known number is never duplicated");
+  const karima = Desk.deskLeads(state).find((lead) => lead.name === "Karima");
+  assert.equal(karima.archived, true);
+  assert.equal(karima.imported.kind, "old_client");
+  assert.equal(karima.status, "contacted", "not a new lead");
+  assert.equal(karima.registration, null, "paid is declared, never a payment or a registration");
+  assert.equal((state.deskAppointments || []).length, 0, "an old RDV or client creates no appointment");
+  assert.equal(current.status, "new", "the known prospect keeps its status");
+  assert.equal(current.importTags[0].label, "Paid");
+
+  // Lists: the old contacts only in their own list, never in the work lists.
+  const view = (lead) => Desk.deskPayload(state, wiam).leads.find((item) => item.id === lead.id);
+  assert.deepEqual(view(karima).flags, ["tous", "anciens_clients"]);
+  assert.equal(view(karima).archived, true);
+  assert.equal(view(karima).nextAction.type, "ancien");
+  assert.ok(view(current).flags.includes("nouveaux") && view(current).flags.includes("anciens_clients"), "a current prospect also found in the list stays a current prospect");
+  const queue = Desk.buildQueue(state, wiam).map((item) => item.leadId);
+  assert.deepEqual(queue.sort(), [current.id, fresh.id].sort(), "PROSPECT SUIVANT never proposes an old contact");
+  const later = Desk.buildQueue(state, wiam, Date.now() + 5 * 24 * HOUR).map((item) => item.leadId);
+  assert.deepEqual(later.sort(), [current.id, fresh.id].sort(), "days later, still never proposed as a follow-up");
+  const day = Desk.agentDashboard(state, wiam).today;
+  assert.equal(day.assigned, 2, "imported people are not new leads of the day");
+  assert.equal(day.awaitingFirstContact, 2);
+  assert.equal(Desk.marketingReport(state).groups.reduce((sum, group) => sum + (group.leads || 0), 0) <= 2, true, "not ad leads");
+  assert.ok(Desk.deskPayload(state, wiam).vocab.filters.some(([key]) => key === "anciens_clients"));
+
+  // The same list again: nothing doubled.
+  const again = Desk.importWhatsAppList(state, { kind: "old_client", label: "Paid", rows }, wiam);
+  assert.deepEqual([again.created, again.tagged, again.already], [0, 0, 3]);
+  // The other list: a person can be both an old RDV and an old client.
+  const rdv = Desk.importWhatsAppList(state, { kind: "old_rdv", label: "RDV", rows: [{ phone: "0612000082" }, { phone: "0612000084", name: "Nadia" }] }, wiam);
+  assert.deepEqual([rdv.created, rdv.tagged], [1, 1]);
+  assert.deepEqual(view(karima).flags, ["tous", "anciens_clients", "anciens_rdv"], "in both old lists, still out of the work lists");
+
+  // A real action brings an old contact back to work; so does a message from her.
+  const hamza = Desk.deskLeads(state).find((lead) => lead.name === "Hamza");
+  Desk.applyAction(state, hamza, { action: "callback", preset: "tomorrow" }, wiam);
+  assert.equal(hamza.archived, false);
+  assert.ok(view(hamza).flags.includes("a_rappeler"));
+  assert.ok(hamza.history.some((item) => item.type === "reactivated"));
+  const nadia = Desk.deskLeads(state).find((lead) => lead.name === "Nadia");
+  Desk.applyAction(state, nadia, { action: "note", note: "ancienne élève" }, wiam);
+  assert.equal(nadia.archived, true, "a note alone keeps it in the old list");
+  nadia.createdAt = new Date(Date.now() - 3 * 24 * HOUR).toISOString();
+  nadia.history.forEach((item) => { item.at = nadia.createdAt; });
+  assert.equal(Desk.recordRecontact(state, nadia, { message: "Salam, vous avez une formation en janvier ?", capture: "listener" }, wiam).recorded, true);
+  assert.equal(nadia.archived, false, "she wrote again: back in the work list");
+
+  // Undo the "Paid" import: untouched people go, worked ones stay, marks go.
+  expectDeskError(() => Desk.undoImport(state, report.batchId, souad), 403);
+  const undo = Desk.undoImport(state, report.batchId, wiam);
+  assert.deepEqual(undo, { removed: 1, kept: 1, untagged: 1 });
+  assert.ok(!Desk.deskLeads(state).some((lead) => lead.name === "Karima" && lead.imported?.batchId === report.batchId));
+  assert.ok(Desk.deskLeads(state).some((lead) => lead.id === hamza.id), "worked on since: kept");
+  assert.equal(current.importTags.length, 0);
+  assert.ok(current.history.some((item) => item.type === "import_undone"));
+  expectDeskError(() => Desk.undoImport(state, report.batchId, wiam), 400);
+  assert.equal(Desk.importsFor(state, wiam).length, 2);
+  assert.equal(Desk.importsFor(state, souad).length, 0);
+  expectDeskError(() => Desk.importWhatsAppList(state, { kind: "autre", rows }, wiam), 400);
+  expectDeskError(() => Desk.importWhatsAppList(state, { kind: "old_rdv", rows: [] }, wiam), 400);
+});
+
 test("Goals: admin changes are logged; agent progress counts people, not attempts", () => {
   const state = makeState();
   Desk.updateConfig(state, { goals: { team: { dailyContacts: 20, weeklyRdv: 5, monthlyRegistrations: 2 }, agents: {} } }, admin);
@@ -581,4 +881,69 @@ test("HTTP: permissions, CSRF, concurrency, persistence across a restart, regres
   assert.equal(state.status, 200);
   assert.equal(state.data.deskAccess, false);
   assert.equal((await call(app.base, "/api/desk/data", { who: "admin" })).status, 200, "admin can still prepare the rollout");
+});
+
+// ---------------------------------------------------------------- levels of studies
+test("Levels: from the 2nd year of collège up; « Sans niveau » never qualifies and closes a prospect still being worked", () => {
+  const state = makeState();
+  const cfg = Desk.normalizeConfig({});
+  assert.deepEqual(cfg.levels.slice(0, 4), ["Sans niveau", "2ème année collège", "3ème année collège", "Tronc commun"]);
+  assert.deepEqual(Desk.normalizeConfig({ levels: ["Sans bac", "Niveau bac", "Bac", "Bac+2", "Licence / Bac+3", "Master / Bac+5", "Professionnel en poste"] }).levels, cfg.levels, "the first version's list becomes the new one");
+  assert.deepEqual(Desk.normalizeConfig({ levels: ["Bac", "Bac+2"] }).levels, ["Bac", "Bac+2"], "a list set by the centre is kept");
+  const created = Desk.createProspect(state, { phone: "0612000090", name: "Sara", level: "Sans niveau" }, wiam);
+  const lead = created.lead;
+  assert.equal(lead.status, "not_qualified");
+  assert.deepEqual([lead.qualification.code, lead.qualification.reason], ["niveau", "Sans niveau"]);
+  assert.match(created.info, /non qualifié/);
+  assert.equal(Desk.fitFor(state, lead).result, "non_eligible");
+  // Corrected level: active again.
+  const edited = Desk.editProspect(state, lead, { level: "3ème année collège", rev: lead.rev }, wiam);
+  assert.match(edited.info, /de nouveau actif/);
+  assert.equal(lead.status, "new");
+  assert.equal(Desk.fitFor(state, lead).level, "ok");
+  // Written on a prospect being worked: closed at once (any spelling).
+  Desk.editProspect(state, lead, { level: "sans niveau", rev: lead.rev }, wiam);
+  assert.equal(lead.status, "not_qualified");
+  // "Pas le niveau" chosen by the agent is her decision: another level does not reopen it.
+  const other = Desk.createProspect(state, { phone: "0612000091", name: "Amine", level: "Bac" }, wiam).lead;
+  Desk.applyAction(state, other, { action: "not_qualified", qualification: "niveau" }, wiam);
+  Desk.editProspect(state, other, { level: "Bac+2", rev: other.rev }, wiam);
+  assert.equal(other.status, "not_qualified");
+  // A prospect with an RDV is never closed by its level (the fit says it).
+  const booked = Desk.createProspect(state, { phone: "0612000092", name: "Hiba" }, wiam).lead;
+  Desk.applyAction(state, booked, { action: "rdv", at: `${tomorrow()}T15:00` }, wiam);
+  Desk.editProspect(state, booked, { level: "Sans niveau", rev: booked.rev }, wiam);
+  assert.equal(booked.status, "booked");
+  assert.equal(Desk.fitFor(state, booked).result, "non_eligible");
+  // A paper sheet keeps its own status.
+  const paper = Desk.createProspect(state, { phone: "0612000097", level: "Sans niveau", skipZone: true }, wiam).lead;
+  assert.equal(paper.status, "new");
+});
+
+test("PROSPECT SUIVANT: the messages of today come before older new prospects", () => {
+  const state = makeState();
+  const old = Desk.createProspect(state, { phone: "0612000093" }, wiam).lead;
+  old.createdAt = new Date(Date.now() - 50 * HOUR).toISOString();
+  const older = Desk.createProspect(state, { phone: "0612000098" }, wiam).lead;
+  older.createdAt = new Date(Date.now() - 80 * HOUR).toISOString();
+  const fresh = Desk.createProspect(state, { phone: "0612000094" }, wiam).lead;
+  const queue = Desk.buildQueue(state, wiam);
+  assert.deepEqual(queue.filter((item) => item.group === 4).map((item) => item.leadId), [fresh.id, older.id, old.id], "today first, then the oldest");
+  assert.match(queue.find((item) => item.leadId === fresh.id).reason, /aujourd'hui/);
+  assert.match(queue.find((item) => item.leadId === older.id).reason, /le plus ancien/);
+});
+
+test("Ad code read later (Ref): set only on a prospect without one, never replaced", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612000095" }, wiam);
+  assert.equal(Desk.setAdCode(state, lead, "b3", wiam, { capture: "listener" }), true);
+  assert.equal(lead.adCode, "B3");
+  assert.deepEqual(lead.attribution, { provenance: "code_in_message", channel: lead.channel, adCode: "B3" });
+  const event = lead.history.at(-1);
+  assert.deepEqual([event.type, event.adCode, event.capture, event.source], ["ad_code", "B3", "listener", "listener"]);
+  assert.equal(Desk.setAdCode(state, lead, "A7", wiam, { capture: "chat" }), false);
+  assert.equal(lead.adCode, "B3", "a code is never replaced");
+  assert.equal(Desk.setAdCode(state, Desk.createProspect(state, { phone: "0612000099" }, wiam).lead, "  ", wiam), false, "nothing to set");
+  const long = Desk.createProspect(state, { phone: "0612000096", adCode: "cpt-2024x" }, wiam).lead;
+  assert.equal(long.adCode, "CPT2024X", "letters and digits, up to 12");
 });

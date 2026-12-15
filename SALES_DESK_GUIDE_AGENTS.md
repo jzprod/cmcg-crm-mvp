@@ -8,6 +8,7 @@ Les leads du formulaire Facebook restent sur l'**Écran Leads**, comme avant. Le
 
 1. Tapez le **téléphone** dans la première ligne (celle avec le **+**).
 2. Complétez le prénom, le niveau, la formation et la ville. Seul le téléphone est obligatoire.
+   - **Ville** : deux choix seulement, **Tanger** ou **Autre ville**. « Autre ville » veut dire hors zone : le prospect est classé **non qualifié** tout de suite.
 3. Appuyez sur **Entrée** (ou **Ajouter**). La ligne est enregistrée et le curseur revient sur une nouvelle ligne.
 
 Si le numéro existe déjà, un cadre s'affiche : **pas de doublon**.
@@ -17,9 +18,19 @@ Si le numéro existe déjà, un cadre s'affiche : **pas de doublon**.
 
 Pour corriger une case, cliquez dessus et tapez : c'est enregistré automatiquement. **Ctrl+Z** ou le bouton **Annuler** défait votre dernière modification.
 
+### Les cartes en haut, le mode focus et la flamme
+
+- **Les cartes de couleur** au-dessus du tableau sont vos listes : Tous, Nouveaux, À contacter, **Intro WhatsApp**, À rappeler, Rappels en retard, RDV aujourd'hui, RDV à venir, RDV manqués, **Venus, pas inscrits**, Inscrits, Sans réponse / BV. Le grand chiffre est le nombre de prospects ; un clic affiche la liste.
+- **Mode focus** (bouton rose à côté de la recherche) : il est **activé d'office**. Il masque les prospects qui ne se qualifient pas, pour ne garder que ceux à travailler. Le bouton indique combien sont masqués. Cliquez dessus pour tout afficher (trois cartes s'ajoutent : Non intéressés, Non qualifiés, Hors zone) ; le lendemain, le mode focus est de nouveau activé.
+- Si une recherche ne trouve rien alors que le prospect existe, une ligne rose vous dit qu'il est masqué par le mode focus, avec le bouton **Tout afficher**.
+- **La flamme** 🔥 à côté de « Nouveau » : ce prospect n'a pas encore été appelé. Elle bouge pendant la première heure (appelez vite), et le temps écoulé est écrit à côté (« 12 min », « 3 h », « 2 j »).
+- **Intro envoyée** (pastille verte avec une bulle cochée) : vous avez déjà envoyé votre message ou votre vocal de présentation à ce prospect sur WhatsApp, et vous attendez sa réponse. **Ne lui écrivez pas une deuxième fois.** Le prospect quitte « À contacter » et se range dans la carte **Intro WhatsApp** ; un petit ✓ vert apparaît aussi sur son bouton WhatsApp. Après 24 h sans réponse, la pastille devient orange (« Intro sans réponse ») et le prospect revient dans « À contacter » : appelez-le.
+- **A répondu sur WhatsApp** (pastille verte foncée) : dans l'application CMCG Agent, quand sa réponse arrive sur WhatsApp, la pastille change et un rappel « appeler » est créé. Si la réponse n'a pas été vue par l'application (pas de notification), changez le statut vous-même.
+- Le tableau est trié du **plus récent au plus ancien**.
+
 ## 2. Changer le statut après l'appel
 
-Cliquez sur la colonne **Statut** et choisissez :
+Cliquez sur la colonne **Statut** : une grande fenêtre s'ouvre au milieu de l'écran, avec une case illustrée par statut (et son raccourci clavier). Choisissez :
 
 | Statut | Quand | Raccourci |
 |---|---|---|
@@ -28,13 +39,32 @@ Cliquez sur la colonne **Statut** et choisissez :
 | **Sans réponse** | Ça sonne, personne ne répond. | S |
 | **À rappeler** | Elle demande qu'on la rappelle : dans 30 min, cet après-midi, demain, une date précise, ou **date à préciser**. | A |
 | **Intéressé** | Vous avez parlé, la discussion continue. | I |
+| **Intro WhatsApp** | Vous lui avez envoyé votre message ou votre vocal de présentation sur WhatsApp et vous attendez sa réponse. Proposé seulement pour un prospect que personne n'a encore joint. | W |
+
+En dessous, la rangée **Ne se qualifie pas**. Une seule de ces raisons suffit : le prospect sort de votre liste de travail.
+
+| Raison | Quand | Raccourci |
+|---|---|---|
 | **Pas intéressé** | La raison est facultative. Cochez « ne plus contacter » seulement si elle le demande. | P |
-| **Autre ville** | Indiquez la ville ; le CRM vérifie selon la formation (certaines sont ouvertes à toutes les villes). | V |
-| **Inscrit** | Elle s'inscrit. L'inscription reste **à vérifier** jusqu'à ce que le responsable la relie au paiement. | N |
+| **Autre ville** | Elle n'habite pas à Tanger : hors zone. | V |
+| **Clic par erreur** | « Bel ghalat » : elle a touché la publicité sans le vouloir. | E |
+| **Pas le niveau** | Son niveau d'études ne suffit pas pour la formation. Écrivez ce qu'elle vous a dit, jamais une supposition. | N |
+
+**Venu au centre** et **Inscrit** ne sont pas dans cette fenêtre : personne ne s'inscrit au téléphone. Ces deux étapes se notent dans la fenêtre du prospect, partie **Au centre** (section 5).
+
+Classé par erreur ? Cliquez **Annuler** juste après, ou ouvrez le prospect et cliquez la tuile **Rouvrir** : il reprend le statut qu'il avait.
 
 Après un **BV** ou un **Sans réponse**, le CRM vous **propose** un rappel. Il ne programme rien sans votre accord.
 
-Un clic sur 📞 ou WhatsApp ouvre l'appel ou la conversation. Le CRM note le clic, pas le résultat : choisissez toujours le statut après l'appel.
+Quatre boutons par prospect : 📞 **Appeler** (carte SIM), ▦ **QR** (appeler avec votre propre téléphone : voir plus bas), 📞 **WA** (**Appel WhatsApp** : dans l'application CMCG Agent, un seul clic, elle ouvre la discussion, vérifie que c'est le bon contact et lance l'appel ; si elle a un doute, elle ne clique pas et vous dit de cliquer sur l'icône d'appel ; ne touchez pas la souris pendant 3 à 5 secondes) et 💬 **WhatsApp** (la discussion). Le CRM note le clic, pas le résultat : choisissez toujours le statut après l'appel (la fenêtre du résultat s'ouvre toute seule après un appel).
+
+- **Appeler avec mon téléphone (QR code)** : le bouton carré à côté de 📞 **Appeler**. Pour un PC sans Bluetooth ou un téléphone trop ancien pour l'application Lien avec Windows. Une grande fenêtre montre un QR code et le numéro en grand : ouvrez l'appareil photo du téléphone (ou Google Lens), visez le code, touchez le numéro, puis **Appeler** sur le téléphone. Après l'appel, cliquez **J'ai appelé : noter le résultat**. Le téléphone ne lit pas les QR codes ? Tapez le numéro affiché. Le bouton 📞 **Appeler** habituel reste là.
+
+**Après WhatsApp aussi.** Quand vous cliquez sur 💬 **WhatsApp** (la discussion) ou sur le message de bienvenue, la fenêtre du statut vous attend à votre retour, avec la mention « De retour de WhatsApp » :
+
+- vous avez seulement envoyé votre présentation : cliquez **Intro WhatsApp** (la case est marquée « Suggéré » pour un nouveau prospect) ;
+- vous avez discuté avec la personne : choisissez le vrai résultat (RDV, À rappeler, Intéressé, Pas intéressé…) ;
+- rien n'a changé : cliquez **Rien à noter**.
 
 ## 3. Savoir qui appeler : « Aujourd'hui » et PROSPECT SUIVANT
 
@@ -42,26 +72,43 @@ Un clic sur 📞 ou WhatsApp ouvre l'appel ou la conversation. Le CRM note le cl
   1. les rappels en retard ;
   2. les rappels de maintenant ;
   3. les confirmations de RDV ;
-  4. les nouveaux prospects, le plus ancien d'abord ;
+  4. les nouveaux prospects : les messages d'aujourd'hui d'abord, puis les plus anciens ;
   5. les relances.
-- L'onglet **Aujourd'hui** montre la même liste par groupes : RDV du jour, en retard, à rappeler maintenant, confirmations, nouveaux.
+- Un prospect en **Intro envoyée** n'est pas proposé pendant 24 h : vous attendez sa réponse. Ensuite il revient dans les relances (« Intro WhatsApp sans réponse : appeler »).
+- L'onglet **Aujourd'hui** commence par les **Résultats du jour** (nouveaux messages, contactés, RDV pris…) et les **Prospects du jour**, à traiter en premier (un onglet par situation : À contacter, À rappeler…). Ensuite la même liste que PROSPECT SUIVANT, par groupes : RDV du jour, en retard, à rappeler maintenant, confirmations, nouveaux. **Tous les prospects →** ouvre le tableau.
 - La **cloche** 🔔 regroupe vos rappels et les messages du responsable. Activez les notifications du téléphone pour être prévenue même CRM fermé.
 
 ## 4. Les RDV
 
 - L'onglet **Calendrier RDV** affiche le jour, la semaine ou une liste.
 - La veille d'un RDV, une tâche **Confirmer le RDV** apparaît.
-- Dans la fiche, chaque RDV a ses boutons : **Confirmé**, **Reporter**, **Annuler**, **Visite effectuée**, puis **Non présenté** une fois l'heure passée.
+- Chaque RDV fixé est fêté 🎉 : la date du RDV, votre nombre de RDV du jour et où vous en êtes de l'objectif de la semaine. La fenêtre se ferme seule (ou d'un clic).
+- **Confirmation envoyée toute seule (application CMCG Agent)** : quand vous fixez ou reportez un RDV, laissez cochée la case verte **Envoyer tout de suite sur WhatsApp**. L'application envoie elle-même au prospect le message de confirmation (jour, heure, adresse, itinéraire), puis le plan, la vidéo d'accès et le message vocal du centre. Comptez 10 à 20 secondes **sans toucher la souris ni le clavier**. Si elle a un doute, elle n'envoie rien et vous propose le bouton vert pour l'envoyer vous-même. Pour renvoyer ces informations plus tard : **Options** → **Infos du RDV**.
+- Dans le CRM ouvert dans un navigateur ou sur téléphone, rien ne part seul : après le RDV, une petite fenêtre vous propose le bouton vert **Confirmation du RDV**.
+- Dans la fenêtre du prospect, chaque RDV a ses boutons : **Confirmé**, **Reporter**, **Annuler**, **Visite effectuée**, puis **Non présenté** une fois l'heure passée.
 - Après un « non présenté », une relance est créée et le CRM vous propose de la programmer. Si la personne arrive en retard, cliquez sur **Finalement venu**.
 
-## 5. La fiche (historique)
+## 5. La fenêtre du prospect (bouton rose « Options »)
 
-Cliquez sur le **N°** (ou ›) pour ouvrir la fiche, qui contient :
-- les coordonnées, les formations d'intérêt et la remarque ;
-- les rappels et les RDV ;
-- tout l'historique (qui a fait quoi, et quand).
+Au bout de chaque ligne, le bouton rose **Options** (ou un clic sur le **N°**) ouvre une grande fenêtre au milieu de l'écran, avec tout ce qui concerne ce prospect :
+- en haut, de grandes tuiles : **Appeler**, **Appel WhatsApp**, **Discussion**, **Fixer un RDV** (ou **Reporter le RDV**), **Infos du RDV**, **Rappel**, **Note**, **Statut** (et **Rouvrir** pour un prospect classé non qualifié) ;
+- juste en dessous, la partie **Au centre**, pour les deux dernières étapes :
+  1. **Est venu au centre** : la personne est venue. Elle passe en « **Venu, pas inscrit** » et apparaît dans la carte du même nom, pour la relancer ;
+  2. **S'est inscrit** : elle s'est inscrite au centre. L'inscription reste **à vérifier** jusqu'à ce que le responsable la relie à la fiche étudiant et au paiement ;
+- à gauche : les messages WhatsApp, les coordonnées, les formations d'intérêt, la remarque, la qualification et l'inscription ;
+- à droite : les RDV, les rappels et tout l'historique (qui a fait quoi, et quand).
 
-Rien ne s'efface : une erreur se corrige en choisissant le bon statut.
+Fermez-la avec la croix, la touche Échap ou un clic à côté.
+
+Rien ne s'efface : une erreur se corrige en choisissant le bon statut, ou avec **Rouvrir** pour un prospect classé non qualifié.
+
+**Envoyer sur WhatsApp** (dans la fenêtre du prospect) :
+- le **bouton vert** est le message qui convient maintenant : premier message, appel sans réponse, confirmation du RDV, rappel du RDV, RDV manqué, relance. Le même bouton est sur les cartes d'**Aujourd'hui** et sur **PROSPECT SUIVANT** ;
+- un clic ouvre WhatsApp avec le texte **déjà écrit** (prénom, jour et heure exacts du RDV, adresse, liens). Relisez, puis appuyez vous-même sur **Entrée** : rien ne part tout seul, sauf la confirmation d'un RDV dans l'application CMCG Agent (section 4) ;
+- dans l'application CMCG Agent, si le message a des **fichiers joints** (plan, vidéo d'accès), ils sont copiés au même clic : **Entrée** pour le texte, puis **Ctrl + V** et **Entrée** pour les fichiers ;
+- **Autres messages** : tous les messages. **📍 Localisation** : l'adresse, le lien Google Maps et la vidéo pour trouver le centre. **Copier le numéro**.
+
+Les textes, l'adresse, les liens et les fichiers joints se règlent dans **Réglages → Messages WhatsApp et centre** (administrateur).
 
 ## 6. Recopier une fiche papier
 
@@ -78,5 +125,10 @@ Même écran, en cartes : la ligne d'ajout est en haut, et **PROSPECT SUIVANT** 
 ## Bon à savoir
 
 - Vous voyez uniquement **vos** prospects. Le responsable voit l'équipe.
+- **Application CMCG Agent** : connectez-vous avec **votre** nom d'utilisateur et votre mot de passe (la première fois : **Créer mon accès**). Mot de passe oublié : l'administrateur vous en donne un nouveau. Toutes les 10 minutes, une copie de vos prospects part au CRM : elle s'y lit avec la pastille **PC**, sans pouvoir être modifiée. Travaillez ces prospects dans l'application.
+- **Niveau d'études** : Sans niveau, 2ème année collège, 3ème année collège, Tronc commun, 1ère année bac… **Sans niveau** ne remplit pas les conditions : le prospect est classé non qualifié tout seul (sauf s'il a un RDV). Niveau corrigé : il revient dans vos listes.
+- **Code pub** : le mot après « Ref: » dans le premier message (le message d'accueil de la pub) devient le code pub, tout seul. Sans code (message arrivé PC éteint) : fenêtre du prospect, **Lire la Ref (code pub)** (application CMCG Agent).
+- **Couleurs de l'écran** : en haut, à côté de la cloche, choisissez **Rose** ou **CMCG** (les couleurs du logo). Le choix reste sur cet ordinateur (ou ce téléphone).
+- Cartes **Anciens RDV** et **Anciens clients** (application CMCG Agent) : les personnes de vos anciennes étiquettes WhatsApp « RDV » et « Paid ». Elles restent à part : jamais dans PROSPECT SUIVANT ni dans les chiffres du jour. Dès que vous changez leur statut, fixez un rappel ou un RDV, ou qu'elles vous réécrivent, elles reviennent dans vos listes de travail. Voir `agent-app/INSTALLATION.md`.
 - Si quelqu'un a modifié la même fiche en même temps, un message vous le dit et rien n'est écrasé : rechargez et refaites votre modification.
 - En cas de problème, le **papier reste autorisé** : notez, puis recopiez avec « Importer une fiche ».

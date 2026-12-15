@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="fr" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CMCG Agent</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/desk.css" />
+  <link rel="stylesheet" href="/agent.css" />
+  <script src="/theme.js"></script>
+</head>
+<body class="ag-body">
+  <header class="ag-bar" id="agBar">
+    <div class="ag-brand"><span class="ag-logo">C</span><div><strong>CMCG Agent</strong><small id="agWho">Sur ce PC</small></div></div>
+    <div class="ag-pills" id="agPills"></div>
+    <div class="ag-actions">
+      <button type="button" class="ag-btn is-primary" data-ag="capture" hidden>📷 Capture WhatsApp</button>
+      <button type="button" class="ag-btn" data-ag="import-list" hidden title="Importer les anciens RDV et anciens clients d'une étiquette WhatsApp Business">🗂 Importer une liste</button>
+      <button type="button" class="ag-btn" data-ag="accounts" hidden title="Ouvrir le compte d'un agent de ce PC">👥 Comptes</button>
+      <button type="button" class="ag-btn" data-ag="settings" hidden aria-label="Réglages">⚙</button>
+      <button type="button" class="ag-btn is-ghost" data-ag="logout" hidden>Se déconnecter</button>
+    </div>
+  </header>
+  <main class="ag-main">
+    <section id="agSetup" class="ag-setup" hidden></section>
+    <section id="desk" class="panel" lang="fr" dir="ltr"><div id="deskRoot" class="desk-root"></div></section>
+  </main>
+  <div id="agModal"></div>
+  <div id="agToasts" class="ag-toasts" aria-live="polite"></div>
+  <script src="/agent.js"></script>
+  <script src="/qrcode.js"></script>
+  <script src="/desk-messages.js"></script>
+  <script src="/desk-ui.js"></script>
+</body>
+</html>

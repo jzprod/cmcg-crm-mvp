@@ -80,7 +80,7 @@ Student, group, and payment tools are intentionally locked unless login variable
 
 See [HOSTINGER_DEPLOYMENT.md](HOSTINGER_DEPLOYMENT.md) for deployment, verification, and recovery steps.
 
-The Sales Desk (agent prospect sheet, agenda, RDV calendar) is documented in [SALES_DESK.md](SALES_DESK.md): environment variables, rollout, rollback and backups. The French guide for agents is [SALES_DESK_GUIDE_AGENTS.md](SALES_DESK_GUIDE_AGENTS.md).
+The Sales Desk (agent prospect sheet, agenda, RDV calendar) is documented in [SALES_DESK.md](SALES_DESK.md): environment variables, rollout, rollback and backups. The French guide for agents is [SALES_DESK_GUIDE_AGENTS.md](SALES_DESK_GUIDE_AGENTS.md). The agents' laptop app (WhatsApp capture, counts-only reports to the **Agent reports** page) is described in [SALES_DESK.md](SALES_DESK.md#9-agent-laptop-app-cmcg-agent-and-the-agent-reports-page), with its French installation guide in [agent-app/INSTALLATION.md](agent-app/INSTALLATION.md). Pre-filled WhatsApp messages, the centre location button and file shortcuts are in [SALES_DESK.md](SALES_DESK.md#10-whatsapp-messages-and-centre-location-crm-and-laptop-app).
 
 ## Daily Workflow
 

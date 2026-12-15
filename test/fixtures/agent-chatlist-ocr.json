@@ -1,0 +1,98 @@
+{
+ "width": 420,
+ "height": 360,
+ "lang": "en-US",
+ "lines": [
+  {
+   "text": "+212 6 12-345678",
+   "x": 74,
+   "y": 19,
+   "w": 127,
+   "h": 11
+  },
+  {
+   "text": "Bonjour A7 je veux des infos sur la formation O",
+   "x": 73,
+   "y": 35,
+   "w": 306,
+   "h": 18
+  },
+  {
+   "text": "+212 7 00-1 12233",
+   "x": 74,
+   "y": 86,
+   "w": 127,
+   "h": 11
+  },
+  {
+   "text": "Salam, c'est combien la formation comptabilité ?",
+   "x": 73,
+   "y": 106,
+   "w": 298,
+   "h": 13
+  },
+  {
+   "text": "Sara Comptabilité",
+   "x": 73,
+   "y": 152,
+   "w": 124,
+   "h": 16
+  },
+  {
+   "text": "D'accord merci, je passe demain",
+   "x": 73,
+   "y": 173,
+   "w": 197,
+   "h": 13
+  },
+  {
+   "text": "+212 6 61-234567",
+   "x": 74,
+   "y": 220,
+   "w": 127,
+   "h": 11
+  },
+  {
+   "text": "Bonsoir 83, svp les horaires?",
+   "x": 73,
+   "y": 240,
+   "w": 176,
+   "h": 13
+  },
+  {
+   "text": "+33 6 12 34 56 78",
+   "x": 74,
+   "y": 287,
+   "w": 125,
+   "h": 11
+  },
+  {
+   "text": "Bonjour, c'est possible en ligne ?",
+   "x": 73,
+   "y": 307,
+   "w": 199,
+   "h": 13
+  },
+  {
+   "text": "1142",
+   "x": 379,
+   "y": 17,
+   "w": 27,
+   "h": 9
+  },
+  {
+   "text": "11:30",
+   "x": 379,
+   "y": 84,
+   "w": 27,
+   "h": 9
+  },
+  {
+   "text": "10:15",
+   "x": 379,
+   "y": 151,
+   "w": 26,
+   "h": 9
+  }
+ ]
+}

@@ -25,6 +25,7 @@
 
 const crypto = require("crypto");
 const Leads = require("./leads");
+const DeskMessages = require("./public/desk-messages");
 
 // ---------------------------------------------------------------- helpers
 const MINUTE = 60 * 1000;
@@ -135,6 +136,8 @@ const STAGE_OF_STATUS = {
   not_interested: "perdu", other_city: "perdu", not_qualified: "perdu", wrong_number: "perdu",
 };
 const CLOSED = new Set(["registered", "not_interested", "other_city", "not_qualified", "wrong_number"]);
+// Closed without a registration: nothing left to work on (hidden by the Desk's focus mode).
+const LOST = new Set(["not_interested", "other_city", "not_qualified", "wrong_number"]);
 const OUTCOMES = {
   answered: "A répondu",
   no_answer: "Sans réponse",
@@ -142,16 +145,24 @@ const OUTCOMES = {
   busy: "Occupé",
   wrong_number: "Numéro incorrect",
   callback_requested: "A demandé un rappel",
+  wa_intro: "Intro WhatsApp envoyée (attend sa réponse)",
   not_interested: "Pas intéressé",
   other: "Autre",
 };
-const UNREACHED = new Set(["no_answer", "voicemail", "busy"]);
+const UNREACHED = new Set(["no_answer", "voicemail", "busy", "wa_intro"]);
+// Intro on WhatsApp ("we received your request, tell us when we can call"): the agent
+// waits for the answer and does not contact the person again during that time.
+const INTRO_WAIT = 24 * 3600 * 1000;
+const introOf = (lead) => (lead.status === "no_answer" && lead.outcome?.code === "wa_intro" ? lead.outcome : null);
+const introWaiting = (lead, nowMs = Date.now()) => Boolean(introOf(lead)) && !lead.introReplyAt && nowMs - Date.parse(lead.outcome.at) < INTRO_WAIT;
 const QUALIFICATIONS = {
   qualifie: "Qualifié",
   a_verifier: "À vérifier",
   hors_zone: "Hors zone",
   mauvais_profil: "Mauvais profil",
   mauvaise_formation: "Mauvaise formation",
+  niveau: "Niveau insuffisant", // not the level of studies the centre asks for
+  clic_erreur: "Clic par erreur", // "I pressed the ad by mistake"
   numero_invalide: "Numéro invalide",
   non_interesse: "Non intéressé",
   autre: "Autre raison",
@@ -159,11 +170,13 @@ const QUALIFICATIONS = {
 const NEXT_ACTIONS = {
   appeler: "Appeler",
   rappeler: "Rappeler",
+  attendre: "Attendre sa réponse (WhatsApp)",
   confirmer_rdv: "Confirmer RDV",
   presence: "Noter la présence",
   reprogrammer_rdv: "Reprogrammer RDV",
   verifier_inscription: "Vérifier inscription",
   aucune: "Aucune action",
+  ancien: "Ancien contact : à relancer si besoin",
 };
 const APPT_STATUSES = {
   fixe: "RDV fixé",
@@ -176,14 +189,29 @@ const APPT_STATUSES = {
 };
 const APPT_ACTIVE = new Set(["fixe", "a_confirmer", "confirme"]);
 const TASK_TYPES = { callback: "Rappel", follow_up: "Relance", confirm_rdv: "Confirmer le RDV" };
-const ACTIONS = ["rdv", "bv", "no_answer", "busy", "callback", "interested", "not_interested", "other_city", "wrong_number", "not_qualified", "registered", "note"];
+const ACTIONS = ["rdv", "bv", "no_answer", "busy", "wa_intro", "callback", "interested", "not_interested", "other_city", "wrong_number", "not_qualified", "ad_mistake", "visited", "registered", "reopen", "note"];
 const ROLES = new Set(["admin", "manager", "sales"]);
+
+// The zone of the centre. On the sheet a prospect is either in a city of the zone
+// (Tanger) or in "Autre ville": out of zone, so not qualified, unless the formation
+// has its own rule in the settings (every city accepted, or its own list of cities).
+const OTHER_CITY = "Autre ville";
+const FIRST_CITY_LIST = ["Tanger", "Tétouan", "M'diq", "Fnideq", "Martil", "Larache", "Asilah", "Ksar El Kébir", "Chefchaouen", "Al Hoceïma", "Rabat", "Casablanca", "Autre"];
+const TANGER_SPELLINGS = new Set(["tanger", "tangier", "tanja", "tanger ville", "طنجة", "طنجه"]);
+// Levels of studies: from the 2nd year of collège up. "Sans niveau" (anything below)
+// never qualifies, whatever the formation. The first version's list becomes this one.
+const NO_LEVEL = "Sans niveau";
+const FIRST_LEVEL_LIST = ["Sans bac", "Niveau bac", "Bac", "Bac+2", "Licence / Bac+3", "Master / Bac+5", "Professionnel en poste"];
+const isNoLevel = (value) => Boolean(clean(value)) && fold(value) === fold(NO_LEVEL);
+// Ad tracking codes: letters and digits only (CRM codes have 2 to 4; a "Ref:" written
+// in an ad's message may be longer).
+const cleanCode = (value) => clean(value, 16).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
 
 const DEFAULT_CONFIG = {
   enabled: false, // feature flag: off until the admin turns it on
   agents: [], // rollout: agent ids allowed; empty = every agent once enabled
-  cities: ["Tanger", "Tétouan", "M'diq", "Fnideq", "Martil", "Larache", "Asilah", "Ksar El Kébir", "Chefchaouen", "Al Hoceïma", "Rabat", "Casablanca", "Autre"],
-  levels: ["Sans bac", "Niveau bac", "Bac", "Bac+2", "Licence / Bac+3", "Master / Bac+5", "Professionnel en poste"],
+  cities: ["Tanger", OTHER_CITY], // the zone, then "Autre ville" (always last)
+  levels: [NO_LEVEL, "2ème année collège", "3ème année collège", "Tronc commun", "1ère année bac", "2ème année bac", "Bac", "Bac+2", "Licence / Bac+3", "Master / Bac+5"],
   extraFormations: [], // interests not (yet) a programme in Groupes & paiements
   channels: ["Appel entrant", "WhatsApp", "Visite au centre", "Recommandation", "Messenger / Instagram", "Fiche papier", "Autre"],
   lostReasons: ["Prix", "Horaires", "Formation", "Distance", "Projet abandonné", "Autre"],
@@ -197,6 +225,9 @@ const DEFAULT_CONFIG = {
   goals: { team: { dailyContacts: 0, weeklyRdv: 0, monthlyRegistrations: 0 }, agents: {} },
   goalLog: [],
   permissions: { managerVerifiesRegistrations: true, managerReassigns: true, managerEditsConfig: false },
+  // Pre-filled WhatsApp messages and the centre's details (address, Maps, video).
+  center: { name: "CMCG", address: "", mapsUrl: "", videoUrl: "" },
+  messages: DeskMessages.DEFAULT_MESSAGES,
 };
 const GOAL_FIELDS = ["dailyContacts", "weeklyRdv", "monthlyRegistrations"];
 
@@ -228,6 +259,21 @@ function normalizeRules(input = {}) {
   });
   return out;
 }
+const isOtherCity = (name) => ["autre ville", "autre", "autres", "hors zone"].includes(fold(name));
+// Cities of the zone, always followed by "Autre ville". The long list of the first
+// version (suggestions only) becomes the zone: Tanger.
+function normalizeCities(input) {
+  let values = uniqueList(input === undefined ? DEFAULT_CONFIG.cities : input);
+  if (values.length === FIRST_CITY_LIST.length && values.every((city, index) => city === FIRST_CITY_LIST[index])) values = [...DEFAULT_CONFIG.cities];
+  const zone = values.filter((city) => !isOtherCity(city));
+  return [...(zone.length ? zone : ["Tanger"]), OTHER_CITY];
+}
+const zoneCities = (cfg) => cfg.cities.filter((city) => !isOtherCity(city));
+function normalizeLevels(input) {
+  const values = uniqueList(input === undefined ? DEFAULT_CONFIG.levels : input);
+  const first = values.length === FIRST_LEVEL_LIST.length && values.every((level, index) => level === FIRST_LEVEL_LIST[index]);
+  return values.length && !first ? values : [...DEFAULT_CONFIG.levels];
+}
 function normalizeConfig(input = {}) {
   const src = input && typeof input === "object" ? input : {};
   const list = (key) => {
@@ -238,8 +284,8 @@ function normalizeConfig(input = {}) {
   return {
     enabled: src.enabled === true,
     agents: uniqueList(src.agents, 50, 80),
-    cities: list("cities"),
-    levels: list("levels"),
+    cities: normalizeCities(src.cities),
+    levels: normalizeLevels(src.levels),
     extraFormations: uniqueList(src.extraFormations || [], 80, 80),
     channels: list("channels"),
     lostReasons: list("lostReasons"),
@@ -260,6 +306,8 @@ function normalizeConfig(input = {}) {
       managerReassigns: src.permissions?.managerReassigns !== false,
       managerEditsConfig: src.permissions?.managerEditsConfig === true,
     },
+    center: DeskMessages.normalizeCenter(src.center),
+    messages: DeskMessages.normalizeMessages(src.messages),
   };
 }
 
@@ -271,6 +319,7 @@ function normalizeDesk(state) {
   state.deskTasks = Array.isArray(state.deskTasks) ? state.deskTasks : [];
   state.deskAppointments = Array.isArray(state.deskAppointments) ? state.deskAppointments : [];
   state.deskNotices = Array.isArray(state.deskNotices) ? state.deskNotices.slice(-400) : [];
+  state.deskImports = Array.isArray(state.deskImports) ? state.deskImports.slice(-200) : [];
   return state;
 }
 const configOf = (state) => state.settings?.desk || normalizeConfig({});
@@ -373,7 +422,7 @@ function findDuplicates(state, rawPhone, { excludeId = "", actor = null } = {}) 
     if (lead.demo || lead.id === excludeId || lead.phone !== phone) return;
     const mine = actor ? (isSupervisor(actor) || lead.agentId === actor.agentId) : true;
     out.push({
-      kind: "lead", id: lead.id, desk: Boolean(lead.desk), source: lead.desk ? "Sales Desk" : lead.source === "whatsapp" ? "WhatsApp" : "Formulaire Meta",
+      kind: "lead", id: lead.id, desk: Boolean(lead.desk), source: lead.origin === "laptop" ? "CMCG Agent (PC de l'agent)" : lead.desk ? "Sales Desk" : lead.source === "whatsapp" ? "WhatsApp" : "Formulaire Meta",
       name: clean(lead.name, 60).split(" ")[0] || "", ownerId: lead.agentId || "", ownerName: agentName(state, lead.agentId) || "Non attribué",
       status: lead.status, stage: STAGES[stageOf(lead)], createdAt: lead.createdAt, formation: mine ? lead.formation || "" : "", mine, canOpen: mine && Boolean(lead.desk),
     });
@@ -409,6 +458,8 @@ function computeNextAction(state, lead, nowMs = Date.now()) {
   if (task) return { type: task.type === "confirm_rdv" ? "confirmer_rdv" : "rappeler", dueAt: task.dueAt || "", taskId: task.id };
   if (appt) return { type: "aucune", dueAt: appt.startAt, appointmentId: appt.id };
   if (lead.doNotContact || CLOSED.has(lead.status)) return { type: "aucune", dueAt: "" };
+  if (lead.archived) return { type: "ancien", dueAt: "" };
+  if (introWaiting(lead, nowMs)) return { type: "attendre", dueAt: new Date(Date.parse(lead.outcome.at) + INTRO_WAIT).toISOString() };
   if (["new", "no_answer"].includes(lead.status)) return { type: "appeler", dueAt: "" };
   return { type: "aucune", dueAt: "" };
 }
@@ -606,23 +657,89 @@ function updateAppointment(state, appt, payload, actor, nowMs = Date.now()) {
 }
 
 // ---------------------------------------------------------------- fit (transparent rules)
-function sameCity(a, b) { return fold(a) && fold(a) === fold(b); }
+function cityKey(value) { const key = fold(value); return TANGER_SPELLINGS.has(key) ? "tanger" : key; }
+function sameCity(a, b) { return Boolean(cityKey(a)) && cityKey(a) === cityKey(b); }
 function fitFor(state, lead) {
-  const rule = configOf(state).rules[lead.formationId] || null;
+  const cfg = configOf(state);
+  const rule = cfg.rules[lead.formationId] || null;
   const reasons = [];
   let geo = "ok";
-  if (rule && !rule.online && rule.cities.length) {
+  if (!rule?.online) {
+    // The formation's own cities when it has some; otherwise the zone of the centre.
+    const own = Boolean(rule?.cities.length);
+    const accepted = own ? rule.cities : zoneCities(cfg);
     if (!lead.city) { geo = "inconnu"; reasons.push("Ville non renseignée"); }
-    else if (!rule.cities.some((city) => sameCity(city, lead.city))) { geo = "hors_zone"; reasons.push(`${lead.formation || "Cette formation"} : villes acceptées ${rule.cities.join(", ")}`); }
+    else if (!accepted.some((city) => sameCity(city, lead.city))) {
+      geo = "hors_zone";
+      reasons.push(own ? `${lead.formation || "Cette formation"} : villes acceptées ${rule.cities.join(", ")}` : `Hors zone : le centre reçoit les prospects de ${accepted.join(", ")}`);
+    }
   }
   let level = "ok";
-  if (rule && rule.levels.length) {
+  if (isNoLevel(lead.level)) { level = "niveau"; reasons.push(`${NO_LEVEL} : ne remplit pas les conditions des formations`); }
+  else if (rule && rule.levels.length) {
     if (!lead.level) { level = "inconnu"; reasons.push("Niveau non renseigné"); }
     else if (!rule.levels.some((item) => fold(item) === fold(lead.level))) { level = "niveau"; reasons.push(`Niveaux acceptés : ${rule.levels.join(", ")}`); }
   }
   const result = geo === "hors_zone" || level === "niveau" ? "non_eligible" : geo === "inconnu" || level === "inconnu" ? "a_verifier" : "eligible";
-  if (!rule) reasons.push("Aucune règle pour cette formation : toutes les villes et tous les niveaux sont acceptés.");
+  if (!rule) reasons.push(`Aucune règle propre à cette formation : zone du centre (${zoneCities(cfg).join(", ")}), tous les niveaux sauf « ${NO_LEVEL} ».`);
   return { result, geo, level, reasons, rule };
+}
+function closeOutOfZone(state, lead, actor) {
+  Leads.updateLead(state, lead, { status: "other_city", lostReason: `Hors zone (${lead.city})` }, actor.by);
+  setQualification(lead, "hors_zone", lead.city, actor);
+  cancelOpenWork(state, lead, actor, "Hors zone");
+}
+// The city has just been written on the sheet. "Autre ville" classifies a prospect
+// still being worked at once (never one with an RDV, a visit or a registration);
+// a city put back in the zone reopens a prospect that was closed only for that.
+function applyZone(state, lead, actor) {
+  const geo = fitFor(state, lead).geo;
+  if (geo === "hors_zone" && ["new", "no_answer", "callback", "contacted"].includes(lead.status) && !activeAppointment(state, lead.id)) {
+    closeOutOfZone(state, lead, actor);
+    return "Autre ville : hors zone. Le prospect est classé non qualifié.";
+  }
+  if (geo !== "hors_zone" && lead.status === "other_city") {
+    reopenLead(state, lead, actor, "Ville corrigée");
+    return "Ville corrigée : le prospect est de nouveau actif.";
+  }
+  return "";
+}
+// The level has just been written on the sheet. "Sans niveau" classifies a prospect
+// still being worked at once (never one with an RDV, a visit or a registration, nor an
+// old contact); a level corrected afterwards reopens a prospect closed only for that.
+function applyLevel(state, lead, actor) {
+  if (lead.archived) return "";
+  if (isNoLevel(lead.level)) {
+    if (!["new", "no_answer", "callback", "contacted"].includes(lead.status) || activeAppointment(state, lead.id)) return "";
+    Leads.updateLead(state, lead, { status: "not_qualified", lostReason: QUALIFICATIONS.niveau }, actor.by);
+    setQualification(lead, "niveau", NO_LEVEL, actor);
+    cancelOpenWork(state, lead, actor, NO_LEVEL);
+    return `${NO_LEVEL} : le prospect est classé non qualifié.`;
+  }
+  if (lead.status === "not_qualified" && lead.qualification?.code === "niveau" && lead.qualification.reason === NO_LEVEL) {
+    reopenLead(state, lead, actor, "Niveau corrigé");
+    return "Niveau corrigé : le prospect est de nouveau actif.";
+  }
+  return "";
+}
+// Back to work: a prospect closed by mistake returns to the status it had before.
+// Reminders and RDVs cancelled by the closing are not recreated.
+function reopenLead(state, lead, actor, reason = "") {
+  if (!LOST.has(lead.status)) throw new DeskError(400, "Ce prospect n'est pas clôturé.");
+  const from = lead.status;
+  const closing = [...(lead.history || [])].reverse().find((item) => item.type === "updated" && item.status?.to === from);
+  const before = closing?.status?.from || "";
+  const back = ["new", "no_answer", "contacted", "visited"].includes(before) ? before
+    : ["callback", "booked"].includes(before) ? "contacted" // their reminder or RDV was cancelled
+      : lead.lastContactAt ? "contacted" : "new";
+  const kept = { callAttempts: lead.callAttempts, visitedAt: lead.visitedAt };
+  Leads.updateLead(state, lead, { status: back, lostReason: "" }, actor.by);
+  lead.callAttempts = kept.callAttempts; // a reopening is not a call
+  if (kept.visitedAt) lead.visitedAt = kept.visitedAt;
+  lead.lostReasonCode = "";
+  lead.qualification = null;
+  pushEvent(lead, "reopened", { from, to: back, reason: clean(reason, 120) }, actor);
+  return back;
 }
 
 // ---------------------------------------------------------------- status actions
@@ -661,6 +778,7 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
   const note = cleanNote(payload.note, 1000);
   const out = { lead };
   const prevStatus = lead.status;
+  if (lead.archived && action !== "note") wakeUp(lead, actor, "action");
   switch (action) {
     case "rdv": {
       // Booking first: a refused slot (hours, conflict) leaves the lead untouched.
@@ -678,6 +796,18 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
       // A suggestion only: nothing is scheduled without the agent's click.
       const cfg = configOf(state);
       out.suggestion = { preset: "custom", at: casaLocal(Math.ceil((nowMs + cfg.followUp.suggestAfterMinutes * MINUTE) / (5 * MINUTE)) * 5 * MINUTE), label: `Rappeler dans ${Math.round(cfg.followUp.suggestAfterMinutes / 60) || 1} h ?` };
+      break;
+    }
+    case "wa_intro": {
+      // Declared by the agent: an introduction (text or voice message) was sent on
+      // WhatsApp. A contact attempt, not a call and not an answer. Only for a prospect
+      // nobody has reached yet: later on, the status already says more than "intro sent".
+      if (!["new", "no_answer"].includes(lead.status)) throw new DeskError(400, "L'intro WhatsApp concerne un prospect pas encore joint. Choisissez un autre statut.");
+      if (lead.status === "new") Leads.updateLead(state, lead, { status: "no_answer" }, actor.by);
+      if (lead.status === "no_answer" && prevStatus === "new") lead.callAttempts = Math.max(0, Number(lead.callAttempts || 0) - 1); // updateLead already counted it
+      recordAttempt(lead, "wa_intro", actor, note);
+      lead.introReplyAt = "";
+      out.info = "Intro WhatsApp notée : on attend sa réponse. Le prospect sort de « À contacter » pendant 24 h.";
       break;
     }
     case "callback": {
@@ -708,15 +838,15 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
       break;
     }
     case "other_city": {
-      const city = clean(payload.city, 60);
-      if (!city) throw new DeskError(400, "Indiquez la ville du prospect.");
+      // One click on "Autre ville": the exact city is optional (a city already written
+      // on the sheet and outside the zone is kept).
+      const zone = zoneCities(configOf(state));
+      const city = clean(payload.city, 60) || (lead.city && !zone.some((item) => sameCity(item, lead.city)) ? lead.city : OTHER_CITY);
       if (city !== lead.city) { pushEvent(lead, "edited", { field: "city", from: lead.city || "", to: city }, actor); lead.city = city; }
       const fit = fitFor(state, lead);
       out.fit = fit;
       if (fit.geo === "hors_zone") {
-        Leads.updateLead(state, lead, { status: "other_city", lostReason: `Hors zone (${city})` }, actor.by);
-        setQualification(lead, "hors_zone", city, actor);
-        cancelOpenWork(state, lead, actor, "Hors zone");
+        closeOutOfZone(state, lead, actor);
       } else {
         out.info = `${city} est acceptée pour ${lead.formation || "cette formation"} : le prospect reste actif.`;
       }
@@ -730,13 +860,46 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
       break;
     }
     case "not_qualified": {
-      const code = ["mauvais_profil", "mauvaise_formation", "autre"].includes(payload.qualification) ? payload.qualification : "autre";
+      const code = ["mauvais_profil", "mauvaise_formation", "niveau", "autre"].includes(payload.qualification) ? payload.qualification : "autre";
       Leads.updateLead(state, lead, { status: "not_qualified", lostReason: QUALIFICATIONS[code] }, actor.by);
       setQualification(lead, code, payload.reason, actor);
       cancelOpenWork(state, lead, actor, "Non qualifié");
       break;
     }
+    case "ad_mistake": {
+      // The person says the click on the ad was a mistake: not a prospect. Kept apart
+      // from the other "not qualified" reasons, it says something about the ad.
+      Leads.updateLead(state, lead, { status: "not_qualified", lostReason: QUALIFICATIONS.clic_erreur }, actor.by);
+      setQualification(lead, "clic_erreur", "", actor);
+      cancelOpenWork(state, lead, actor, "Clic par erreur");
+      break;
+    }
+    case "visited": {
+      // Last steps happen at the centre, not on a call. The person came: with an RDV
+      // that RDV becomes "visite effectuée"; without one the visit is noted as it is.
+      if (lead.status === "registered") { out.info = "Ce prospect est déjà inscrit."; break; }
+      if (lead.status === "visited") { out.info = "La visite est déjà notée."; break; }
+      const appt = activeAppointment(state, lead.id) || appointmentsOf(state, lead.id).filter((item) => item.status === "non_presente").pop() || null;
+      if (LOST.has(lead.status)) { lead.qualification = null; lead.lostReasonCode = ""; }
+      if (appt) {
+        appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to: "visite", note });
+        appt.status = "visite";
+      }
+      closeTasks(state, lead, ["confirm_rdv", "follow_up"], "done", actor, "Visite effectuée");
+      Leads.updateLead(state, lead, { status: "visited", lostReason: "" }, actor.by);
+      if (appt) pushEvent(lead, "rdv_attended", { appointmentId: appt.id, startAt: appt.startAt, note }, actor);
+      else pushEvent(lead, "visit", { note }, actor); // came without an RDV
+      out.info = "Visite notée : venu au centre, pas encore inscrit.";
+      break;
+    }
+    case "reopen": {
+      const back = reopenLead(state, lead, actor, note);
+      out.info = `Prospect rouvert : ${STAGES[STAGE_OF_STATUS[back]] || "actif"}.`;
+      break;
+    }
     case "registered": {
+      // Registration happens at the centre, never at the end of a call: the Desk offers
+      // it from the prospect's window, not among the call results.
       // "Inscrit" chosen by an agent is a request, not revenue: an authorised role
       // links it to a real student record (Groupes & paiements) before the CRM
       // treats the lead as registered.
@@ -757,7 +920,7 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
     default:
       break;
   }
-  if (note && action !== "note" && !["rdv", "callback", "bv", "no_answer", "busy", "interested", "not_interested", "wrong_number", "registered"].includes(action)) pushEvent(lead, "note", { note }, actor);
+  if (note && action !== "note" && !["rdv", "callback", "bv", "no_answer", "busy", "wa_intro", "interested", "not_interested", "wrong_number", "registered", "reopen", "visited"].includes(action)) pushEvent(lead, "note", { note }, actor);
   refreshNextAction(state, lead);
   touch(lead, actor);
   return out;
@@ -790,22 +953,30 @@ function createProspect(state, body, actor) {
   }
   if (!isSupervisor(actor) && !agentId) throw new DeskError(403, "Ce compte n'est relié à aucun agent.");
   const at = nowIso();
+  // When the message really arrived (WhatsApp capture): response times stay honest.
+  // Only a past time within 30 days is accepted.
+  const receivedMs = Date.parse(body.receivedAt || "");
+  const received = Number.isFinite(receivedMs) && receivedMs <= Date.now() + 60 * 1000 && receivedMs >= Date.now() - 30 * DAY
+    ? new Date(Math.min(receivedMs, Date.now())).toISOString() : at;
   const { formationId, formation } = resolveFormation(state, body);
   const channel = cfg.channels.find((item) => fold(item) === fold(body.channel)) || clean(body.channel, 40) || "";
+  const adCode = cleanCode(body.adCode);
+  const capture = ["listener", "sweep", "manual"].includes(body.capture) ? body.capture : "";
   const lead = {
     id: newId("lea"), desk: true, source: "desk", channel, externalId: "", clientRef,
     phone: check.phone, phoneRaw: clean(body.phone, 40), name: clean(body.name, 80), email: "",
     city: clean(body.city, 60), level: clean(body.level, 60), formationId, formation,
     interests: formation ? [{ formationId, formation, at, by: actor.by }] : [],
-    createdAt: at, firstReceivedAt: at, status: "new", statusAt: at, agentId, assignedAt: agentId ? at : "",
+    createdAt: received, firstReceivedAt: received, status: "new", statusAt: received, agentId, assignedAt: agentId ? received : "",
+    adCode, capture, receivedApprox: received !== at && body.receivedApprox === true, firstMessage: cleanNote(body.firstMessage, 500),
     appointmentAt: "", bookedAt: "", remindedAt: "", callbackAt: "", callAttempts: 0, notes: "",
     creativeId: "", adSetId: "", campaignId: "", attributionSource: "",
     // Provenance: only what the agent declared. No campaign or placement is inferred.
-    attribution: { provenance: "declared_by_agent", channel },
+    attribution: adCode ? { provenance: "code_in_message", channel, adCode } : { provenance: "declared_by_agent", channel },
     outcome: null, qualification: null, nextAction: { type: "appeler", dueAt: "" }, doNotContact: false, registration: null,
     history: [], rev: 0, updatedAt: at, lastEditBy: actor.by,
   };
-  pushEvent(lead, "created", { channel, agentId, phoneWarning: check.warning || "" }, actor);
+  pushEvent(lead, "created", { channel, agentId, phoneWarning: check.warning || "", ...(capture ? { capture } : {}), ...(adCode ? { adCode } : {}) }, actor, capture === "listener" ? "listener" : "human");
   if (agentId && agentId !== actor.agentId) pushEvent(lead, "assigned", { to: agentId, toName: agentName(state, agentId) }, actor);
   state.crmLeads.push(lead);
   const note = cleanNote(body.note, 1000);
@@ -814,11 +985,59 @@ function createProspect(state, body, actor) {
     result = applyAction(state, lead, { ...(body.actionPayload || {}), action: body.action, note }, actor);
   } else {
     if (note) pushEvent(lead, "note", { note }, actor);
+    // Added with "Autre ville": classified at once (a paper sheet keeps its own status).
+    if (lead.city && body.skipZone !== true) { const info = applyZone(state, lead, actor); if (info) result.info = info; }
+    if (lead.level && body.skipZone !== true) { const info = applyLevel(state, lead, actor); if (info) result.info = [result.info, info].filter(Boolean).join(" "); }
     refreshNextAction(state, lead);
     touch(lead, actor);
   }
   if (agentId && agentId !== actor.agentId) addNotice(state, { to: agentId, type: "assigned", leadId: lead.id, text: `Nouveau prospect attribué par ${actor.by}.` });
   return { ...result, lead, warning: check.warning || "", duplicates: studentDupes };
+}
+
+// A known prospect writes again (WhatsApp). Counted once per quiet period: while
+// the agent is already talking with the person (activity in the last 24 h),
+// new messages are normal conversation, not a recontact. Puts the lead back in the
+// agent's queue with a follow-up due now. Returns { recorded }.
+function recordRecontact(state, lead, { at = "", message = "", capture = "" } = {}, actor, nowMs = Date.now()) {
+  const atMs = Number.isFinite(Date.parse(at)) ? Math.min(Date.parse(at), nowMs) : nowMs;
+  const lastActivity = Math.max(
+    Date.parse(lead.createdAt || 0) || 0,
+    Date.parse(lead.lastCallAt || 0) || 0,
+    Date.parse(lead.lastRecontactAt || 0) || 0,
+    ...(lead.history || []).filter((item) => !["recontact", "tap"].includes(item.type)).map((item) => Date.parse(item.at) || 0),
+  );
+  // The answer to the intro is what the agent is waiting for: recorded whatever the
+  // delay (the 24 h rule is for a conversation already under way).
+  const intro = introOf(lead);
+  const answersIntro = Boolean(intro) && !lead.introReplyAt && atMs > Date.parse(intro.at);
+  if (!answersIntro && atMs - lastActivity < DAY) return { recorded: false };
+  lead.lastRecontactAt = new Date(atMs).toISOString();
+  if (answersIntro) lead.introReplyAt = lead.lastRecontactAt;
+  pushEvent(lead, "recontact", { channel: "WhatsApp", capture: ["listener", "sweep", "manual"].includes(capture) ? capture : "", message: cleanNote(message, 300), ...(answersIntro ? { reply: "intro" } : {}) }, actor, capture === "listener" ? "listener" : "human");
+  if (lead.archived) wakeUp(lead, actor, "recontact");
+  if (lead.doNotContact) { touch(lead, actor); return { recorded: true, task: null }; }
+  const open = tasksOf(state, lead.id, { open: true, types: ["callback", "follow_up"] });
+  let task = open[0] || null;
+  const due = new Date(nowMs).toISOString();
+  if (task) { if (!task.dueAt || Date.parse(task.dueAt) > nowMs) { task.history.push({ at: nowIso(), by: actor.by, type: "rescheduled", from: task.dueAt, to: due, note: "A réécrit" }); task.dueAt = due; task.notifiedAt = ""; task.overdueNotifiedAt = ""; } }
+  else task = newTask(state, lead, { type: "follow_up", dueAt: due, note: answersIntro ? "A répondu à l'intro WhatsApp : appeler" : "A réécrit sur WhatsApp" }, actor);
+  refreshNextAction(state, lead);
+  touch(lead, actor);
+  return { recorded: true, task };
+}
+
+// The ad code read later: the "Ref:" of a new message from a known prospect, or of
+// the chat read on screen. Only on a prospect that has none: a code is never replaced.
+function setAdCode(state, lead, code, actor, { capture = "" } = {}) {
+  const adCode = cleanCode(code);
+  if (!adCode || lead.adCode) return false;
+  lead.adCode = adCode;
+  lead.attribution = { provenance: "code_in_message", channel: lead.channel || "", adCode };
+  const how = ["listener", "sweep", "chat"].includes(capture) ? capture : "";
+  pushEvent(lead, "ad_code", { adCode, ...(how ? { capture: how } : {}) }, actor, how === "listener" ? "listener" : "human");
+  touch(lead, actor);
+  return true;
 }
 
 const EDITABLE = ["phone", "name", "level", "formation", "city", "channel", "notes"];
@@ -864,11 +1083,14 @@ function editProspect(state, lead, body, actor) {
     }
   }
   changes.forEach((change) => pushEvent(lead, "edited", change, actor));
+  const cityChanged = changes.some((change) => change.field === "city");
+  const levelChanged = changes.some((change) => change.field === "level");
+  const info = [cityChanged ? applyZone(state, lead, actor) : "", cityChanged || levelChanged ? applyLevel(state, lead, actor) : ""].filter(Boolean).join(" ");
   if (changes.length || body.doNotContact !== undefined) {
     refreshNextAction(state, lead);
     touch(lead, actor);
   }
-  return { lead, changed: changes.map((item) => item.field) };
+  return { lead, changed: changes.map((item) => item.field), info };
 }
 // One contact, several course interests (e.g. Comptabilité, then Executive RH).
 function addInterest(state, lead, body, actor) {
@@ -883,11 +1105,35 @@ function addInterest(state, lead, body, actor) {
   }
   return { lead };
 }
-function logTap(state, lead, channel, actor) {
+function logTap(state, lead, channel, actor, { template = "", label = "", auto = null } = {}) {
   const kind = channel === "whatsapp" ? "whatsapp" : "call";
-  // A tap only proves a link was opened, never that a conversation happened.
+  // A tap only proves a link was opened, never that a conversation happened: a
+  // pre-filled message is "opened in WhatsApp", the agent sends it herself.
   if (kind === "call") lead.lastTapAt = nowIso(); else lead.lastWhatsappAt = nowIso();
-  pushEvent(lead, "tap", { channel: kind }, actor);
+  const details = { channel: kind };
+  // A WhatsApp call is a call (same outcome popover), opened through WhatsApp.
+  if (channel === "wacall") details.via = "whatsapp";
+  // The number shown as a QR code: the agent dials it on her own phone.
+  if (channel === "qrcall") details.via = "qr";
+  if (kind === "whatsapp" && template === "file") {
+    details.template = "file";
+    details.label = clean(label, 60) || "Fichier";
+  } else if (kind === "whatsapp" && template) {
+    // The 📍 button falls back to the default "localisation" text when the admin removed it.
+    const message = configOf(state).messages.find((item) => item.id === template)
+      || (template === "localisation" ? DeskMessages.DEFAULT_MESSAGES.find((item) => item.id === template) : null);
+    if (message) {
+      details.template = message.id;
+      details.label = message.label;
+      lead.lastMessage = { id: message.id, when: message.when, at: nowIso() };
+    }
+  }
+  // Laptop app only: it pasted the message and pressed Enter itself in the verified
+  // chat. Still "sent from this PC", never "received" or "read".
+  if (auto && kind === "whatsapp" && details.template && details.template !== "file") {
+    details.auto = { text: auto.text === true, files: Math.max(0, Math.min(5, Math.round(Number(auto.files) || 0))), filesSeen: auto.filesSeen === true };
+  }
+  pushEvent(lead, "tap", details, actor);
   return { lead };
 }
 function updateTask(state, task, payload, actor) {
@@ -982,15 +1228,17 @@ function noticesFor(state, actor) {
 }
 // Server worker: tasks reaching their time (and overdue ones, once) become push
 // jobs. Idempotent: each task is marked so a restart or a retry never repeats it.
-function collectReminders(state, nowMs = Date.now()) {
+// agentId: only that agent's reminders (the laptop app, one account at a time).
+function collectReminders(state, nowMs = Date.now(), { agentId = "" } = {}) {
   const cfg = configOf(state);
   const jobs = [];
   (state.deskTasks || []).forEach((task) => {
     if (task.status !== "open" || !task.dueAt || !task.agentId) return;
+    if (agentId && task.agentId !== agentId) return;
     const due = Date.parse(task.dueAt);
     if (!Number.isFinite(due) || due > nowMs) return;
     const lead = (state.crmLeads || []).find((item) => item.id === task.leadId);
-    if (!lead || !lead.desk) return;
+    if (!lead || !lead.desk || lead.origin === "laptop") return; // a laptop prospect: reminded on the laptop
     const firstName = clean(lead.name, 40).split(" ")[0] || "un prospect";
     if (!task.notifiedAt) {
       if (nowMs - due > 6 * HOUR) { task.notifiedAt = nowIso(nowMs); return; } // too old: listed in the CRM, no late push
@@ -1006,20 +1254,26 @@ function collectReminders(state, nowMs = Date.now()) {
 
 // ---------------------------------------------------------------- filters & queue
 const FILTERS = [
-  ["tous", "Tous"], ["nouveaux", "Nouveaux"], ["a_contacter", "À contacter"], ["a_rappeler", "À rappeler"],
+  ["tous", "Tous"], ["nouveaux", "Nouveaux"], ["a_contacter", "À contacter"], ["intro", "Intro WhatsApp"], ["a_rappeler", "À rappeler"],
   ["rappels_retard", "Rappels en retard"], ["rdv_aujourdhui", "RDV aujourd'hui"], ["rdv_a_venir", "RDV à venir"],
-  ["rdv_manques", "RDV manqués"], ["visites", "Visités"], ["inscrits", "Inscrits"], ["sans_reponse", "Sans réponse / BV"],
-  ["non_interesses", "Non intéressés"], ["hors_zone", "Hors zone"],
+  ["rdv_manques", "RDV manqués"], ["visites", "Venus, pas inscrits"], ["inscrits", "Inscrits"], ["sans_reponse", "Sans réponse / BV"],
+  ["non_interesses", "Non intéressés"], ["non_qualifies", "Non qualifiés"], ["hors_zone", "Hors zone"],
+  ["anciens_rdv", "Anciens RDV"], ["anciens_clients", "Anciens clients"],
 ];
 function flagsFor(state, lead, nowMs = Date.now(), cache = null) {
   const today = casaDay(nowMs);
   const tasks = cache?.tasks.get(lead.id) || tasksOf(state, lead.id, { open: true });
   const appts = cache?.appts.get(lead.id) || appointmentsOf(state, lead.id);
+  const pastKey = (kind) => (kind === "old_client" ? "anciens_clients" : "anciens_rdv");
+  // An old contact: only in its own list(s), e.g. both an old RDV and an old client.
+  if (lead.archived) return ["tous", ...new Set([lead.imported, ...(lead.importTags || [])].filter(Boolean).map((item) => pastKey(item.kind)))];
   const flags = ["tous"];
   const attemptsCount = cache ? (lead.callAttempts || 0) : attempts(lead).length;
   const active = appts.filter((appt) => APPT_ACTIVE.has(appt.status));
   if (lead.status === "new" && !attemptsCount && !lead.callAttempts) flags.push("nouveaux");
-  if (["new", "no_answer"].includes(lead.status) && !lead.doNotContact && !active.length) flags.push("a_contacter");
+  // An intro sent on WhatsApp: not to be contacted again while the answer is awaited.
+  if (["new", "no_answer"].includes(lead.status) && !lead.doNotContact && !active.length && !introWaiting(lead, nowMs)) flags.push("a_contacter");
+  if (introOf(lead) && !lead.introReplyAt && !lead.doNotContact) flags.push("intro");
   const callbacks = tasks.filter((task) => task.status === "open" && ["callback", "follow_up"].includes(task.type));
   if (callbacks.length) flags.push("a_rappeler");
   if (tasks.some((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) < nowMs)) flags.push("rappels_retard");
@@ -1029,9 +1283,12 @@ function flagsFor(state, lead, nowMs = Date.now(), cache = null) {
   if (last && last.status === "non_presente" && !active.length && lead.status !== "visited" && lead.status !== "registered") flags.push("rdv_manques");
   if (lead.status === "visited") flags.push("visites");
   if (lead.status === "registered" || lead.registration?.status === "pending") flags.push("inscrits");
-  if (UNREACHED.has(lead.outcome?.code) && !CLOSED.has(lead.status)) flags.push("sans_reponse");
+  if (UNREACHED.has(lead.outcome?.code) && lead.outcome.code !== "wa_intro" && !CLOSED.has(lead.status)) flags.push("sans_reponse");
   if (lead.status === "not_interested") flags.push("non_interesses");
+  if (lead.status === "not_qualified" || lead.status === "wrong_number") flags.push("non_qualifies");
   if (lead.status === "other_city" || lead.qualification?.code === "hors_zone") flags.push("hors_zone");
+  // Already a prospect, and also found in an old WhatsApp list: shown in that list as well.
+  [lead.imported, ...(lead.importTags || [])].filter(Boolean).forEach((item) => { const key = pastKey(item.kind); if (!flags.includes(key)) flags.push(key); });
   return flags;
 }
 function indexBy(list, key) {
@@ -1046,7 +1303,8 @@ function indexBy(list, key) {
 // 5 regular follow-ups (longest without contact first).
 function buildQueue(state, actor, nowMs = Date.now()) {
   const cfg = configOf(state);
-  const leads = visibleLeads(state, actor).filter((lead) => !lead.doNotContact && !CLOSED.has(lead.status));
+  // Laptop prospects (copied to the CRM) are worked in the CMCG Agent app, not here.
+  const leads = visibleLeads(state, actor).filter((lead) => !lead.doNotContact && !CLOSED.has(lead.status) && !lead.archived && lead.origin !== "laptop");
   const ids = new Set(leads.map((lead) => lead.id));
   const byId = new Map(leads.map((lead) => [lead.id, lead]));
   const tasks = (state.deskTasks || []).filter((task) => task.status === "open" && ids.has(task.leadId));
@@ -1080,21 +1338,125 @@ function buildQueue(state, actor, nowMs = Date.now()) {
   // 3. RDV confirmations that are due.
   dated.filter((task) => task.type === "confirm_rdv" && Date.parse(task.dueAt) <= nowMs + 15 * MINUTE)
     .forEach((task) => add(byId.get(task.leadId), 3, `Confirmer le RDV (${task.note || ""})`.replace(" ()", ""), { taskId: task.id }));
-  // 4. New, never attempted, oldest first. A lead that asked to be called later waits for its time.
-  leads.filter((lead) => lead.status === "new" && !lead.callAttempts && !(Date.parse(lead.dueAt || "") > nowMs))
-    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+  // 4. New, never attempted: the messages of today first (oldest first), then the older
+  // ones, oldest first: none is forgotten. A lead that asked to be called later waits for its time.
+  const fresh = leads.filter((lead) => lead.status === "new" && !lead.callAttempts && !(Date.parse(lead.dueAt || "") > nowMs))
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  const today = casaDay(nowMs);
+  fresh.filter((lead) => casaDay(lead.createdAt) === today)
+    .forEach((lead) => add(lead, 4, `Message d'aujourd'hui${lead.receivedApprox ? "" : ` (${casaTime(lead.createdAt)})`}, en attente depuis ${ago(nowMs - Date.parse(lead.createdAt))}`));
+  fresh.filter((lead) => casaDay(lead.createdAt) !== today)
     .forEach((lead, index, list) => add(lead, 4, `Nouveau, en attente depuis ${ago(nowMs - Date.parse(lead.createdAt))}${index === 0 && list.length > 1 ? " (le plus ancien)" : ""}`));
   // 5. Follow-ups: no future commitment, last contact long enough ago.
   const busy = new Set(tasks.filter((task) => task.dueAt && Date.parse(task.dueAt) > nowMs + 15 * MINUTE).map((task) => task.leadId));
   (state.deskAppointments || []).filter((appt) => APPT_ACTIVE.has(appt.status) && Date.parse(appt.startAt) >= nowMs - 30 * MINUTE).forEach((appt) => busy.add(appt.leadId));
   leads.filter((lead) => ["no_answer", "contacted", "callback"].includes(lead.status) && !busy.has(lead.id))
     .map((lead) => ({ lead, last: Date.parse(lead.lastCallAt || lead.lastContactAt || lead.statusAt || lead.createdAt) || 0 }))
-    .filter((row) => nowMs - row.last >= cfg.followUp.minGapMinutes * MINUTE)
+    .filter((row) => nowMs - row.last >= (introOf(row.lead) && !row.lead.introReplyAt ? INTRO_WAIT : cfg.followUp.minGapMinutes * MINUTE))
     .sort((a, b) => a.last - b.last)
-    .forEach((row) => add(row.lead, 5, `Relance : dernier contact il y a ${ago(nowMs - row.last)}`));
+    .forEach((row) => add(row.lead, 5, introOf(row.lead) && !row.lead.introReplyAt ? `Intro WhatsApp sans réponse depuis ${ago(nowMs - row.last)} : appeler` : `Relance : dernier contact il y a ${ago(nowMs - row.last)}`));
   // Unscheduled callbacks ("date à préciser") stay in their own queue, listed after.
   tasks.filter((task) => !task.dueAt).forEach((task) => add(byId.get(task.leadId), 6, "Rappel sans date : à préciser", { taskId: task.id }));
   return items.slice(0, 300);
+}
+
+// ---------------------------------------------------------------- old WhatsApp lists
+// An agent's WhatsApp Business labels ("RDV", "Paid"), read from her screen: people
+// she dealt with before the Desk. Kept apart so nothing mixes:
+// - their own lists (Anciens RDV / Anciens clients), out of the work lists, out of
+//   PROSPECT SUIVANT, out of the new-lead, response-time and ad figures;
+// - nothing invented: an old RDV is a mark, not an appointment (its date and the
+//   visit are unknown); "paid" is declared, never a payment;
+// - a number already known is never duplicated: it only gets the mark;
+// - one batch per import, which can be undone.
+// The first real action (or a message from the person) brings an old contact back to work.
+const IMPORT_KINDS = { old_rdv: "Ancien RDV (liste WhatsApp)", old_client: "Ancien client (déclaré, liste WhatsApp)" };
+function wakeUp(lead, actor, why) {
+  lead.archived = false;
+  pushEvent(lead, "reactivated", { why }, actor);
+}
+function importWhatsAppList(state, body, actor, { dryRun = false } = {}) {
+  const kind = IMPORT_KINDS[body.kind] ? body.kind : "";
+  if (!kind) throw new DeskError(400, "Choisissez la liste : anciens RDV ou anciens clients.");
+  if (!actor.agentId) throw new DeskError(403, "Ce compte n'est relié à aucun agent.");
+  const label = clean(body.label, 40) || (kind === "old_rdv" ? "RDV" : "Paid");
+  const rows = Array.isArray(body.rows) ? body.rows.slice(0, 2000) : [];
+  if (!rows.length) throw new DeskError(400, "Aucun contact à importer.");
+  const batchId = newId("imp");
+  const at = nowIso();
+  const report = { batchId, kind, label, total: rows.length, created: 0, tagged: 0, already: 0, skipped: [] };
+  const byPhone = new Map(deskLeads(state).map((lead) => [lead.phone, lead]));
+  const seen = new Set();
+  rows.forEach((row) => {
+    const name = clean(row?.name, 80);
+    const check = phoneCheck(row?.phone);
+    if (check.error) { report.skipped.push({ phone: clean(row?.phone, 40), name, reason: check.error }); return; }
+    if (seen.has(check.phone)) return;
+    seen.add(check.phone);
+    const lastMs = Date.parse(row?.lastAt || "");
+    const lastAt = Number.isFinite(lastMs) && lastMs <= Date.now() + 60 * 1000 ? new Date(Math.min(lastMs, Date.now())).toISOString() : "";
+    const existing = byPhone.get(check.phone);
+    if (existing) {
+      if (!canSeeLead(existing, actor)) { report.skipped.push({ phone: check.phone, name, reason: "Déjà suivi par un autre agent" }); return; }
+      if (existing.imported?.kind === kind || (existing.importTags || []).some((tag) => tag.kind === kind)) { report.already += 1; return; }
+      report.tagged += 1;
+      if (dryRun) return;
+      existing.importTags = [...(existing.importTags || []), { batchId, kind, label, at }];
+      pushEvent(existing, "imported", { kind, label, batchId, existing: true }, actor);
+      touch(existing, actor);
+      return;
+    }
+    report.created += 1;
+    if (dryRun) return;
+    const { lead } = createProspect(state, { phone: check.phone, name, channel: "WhatsApp", clientRef: `import:${batchId}:${check.phone}`, confirmStudent: true, skipZone: true }, actor);
+    // Not a new lead: no "Nouveau", no first-contact clock.
+    lead.status = "contacted";
+    lead.imported = { batchId, kind, label, at, lastAt };
+    lead.archived = true;
+    lead.nextAction = { type: "ancien", dueAt: "" };
+    pushEvent(lead, "imported", { kind, label, batchId, lastAt }, actor);
+    byPhone.set(lead.phone, lead);
+  });
+  if (!dryRun && (report.created || report.tagged)) {
+    state.deskImports.push({ id: batchId, at, by: actor.by, agentId: actor.agentId, kind, label, created: report.created, tagged: report.tagged, already: report.already, skipped: report.skipped.length });
+  }
+  return report;
+}
+// Undo a whole import: the people it added are removed unless someone has worked on
+// them since (then they stay, marked); the marks it put on known prospects go.
+function undoImport(state, batchId, actor) {
+  const batch = (state.deskImports || []).find((item) => item.id === batchId);
+  if (!batch) throw new DeskError(404, "Import introuvable.");
+  if (batch.undoneAt) throw new DeskError(400, "Cet import est déjà annulé.");
+  if (!isSupervisor(actor) && batch.agentId !== actor.agentId) throw new DeskError(403, "Cet import appartient à un autre agent.");
+  const untouched = (lead) => lead.archived && (lead.history || []).every((item) => ["created", "imported"].includes(item.type))
+    && !(state.deskTasks || []).some((task) => task.leadId === lead.id) && !(state.deskAppointments || []).some((appt) => appt.leadId === lead.id);
+  const result = { removed: 0, kept: 0, untagged: 0 };
+  const removedIds = [];
+  state.crmLeads = (state.crmLeads || []).filter((lead) => {
+    if (lead.imported?.batchId !== batchId) return true;
+    if (untouched(lead)) { result.removed += 1; removedIds.push(lead.id); return false; }
+    result.kept += 1;
+    return true;
+  });
+  // Remembered so the laptop's sync removes the CRM's copies too.
+  if (removedIds.length) {
+    const at = nowIso();
+    state.deskRemoved = [...(Array.isArray(state.deskRemoved) ? state.deskRemoved : []), ...removedIds.map((id) => ({ id, at }))].slice(-5000);
+  }
+  deskLeads(state).forEach((lead) => {
+    if (!(lead.importTags || []).some((tag) => tag.batchId === batchId)) return;
+    lead.importTags = lead.importTags.filter((tag) => tag.batchId !== batchId);
+    pushEvent(lead, "import_undone", { batchId, label: batch.label }, actor);
+    touch(lead, actor);
+    result.untagged += 1;
+  });
+  batch.undoneAt = nowIso();
+  batch.undone = result;
+  return result;
+}
+function importsFor(state, actor) {
+  return (state.deskImports || []).filter((item) => isSupervisor(actor) || item.agentId === actor.agentId).slice().reverse();
 }
 
 // ---------------------------------------------------------------- metrics
@@ -1117,11 +1479,11 @@ function agentNumbers(state, leads, from, to, nowMs = Date.now()) {
   const firstResponses = leads.map((lead) => {
     const first = (lead.history || []).find((item) => item.type === "attempt");
     const start = Date.parse(lead.assignedAt || lead.createdAt);
-    return first && inRange(lead.createdAt, from, to) ? Math.max(0, Date.parse(first.at) - start) : null;
+    return first && !lead.imported && inRange(lead.createdAt, from, to) ? Math.max(0, Date.parse(first.at) - start) : null;
   }).filter((value) => value !== null).sort((a, b) => a - b);
   return {
-    assigned: leads.filter((lead) => inRange(lead.assignedAt || lead.createdAt, from, to)).length,
-    awaitingFirstContact: leads.filter((lead) => lead.status === "new" && !lead.callAttempts).length,
+    assigned: leads.filter((lead) => !lead.imported && inRange(lead.assignedAt || lead.createdAt, from, to)).length,
+    awaitingFirstContact: leads.filter((lead) => !lead.imported && lead.status === "new" && !lead.callAttempts).length,
     contacted,
     reached,
     callbacksCompleted: tasks.filter((task) => ["callback", "follow_up"].includes(task.type) && task.status === "done" && inRange(task.doneAt, from, to)).length,
@@ -1170,7 +1532,7 @@ function teamDashboard(state, { from, to } = {}, nowMs = Date.now()) {
     const mine = leads.filter((lead) => lead.agentId === agent.id);
     return { agentId: agent.id, name: agent.name, open: mine.filter((lead) => !CLOSED.has(lead.status)).length, ...agentNumbers(state, mine, start, end, nowMs), goals: goalsFor(state, agent.id) };
   });
-  const open = leads.filter((lead) => !CLOSED.has(lead.status) && !lead.doNotContact);
+  const open = leads.filter((lead) => !CLOSED.has(lead.status) && !lead.doNotContact && !lead.archived);
   const aging = { "0-1 j": 0, "2-3 j": 0, "4-7 j": 0, "8-14 j": 0, "15 j et +": 0 };
   open.forEach((lead) => {
     const last = Date.parse(lead.lastCallAt || lead.lastContactAt || lead.createdAt) || nowMs;
@@ -1230,7 +1592,7 @@ function marketingReport(state, { from, to } = {}, nowMs = Date.now()) {
   const { today, monthFrom } = periodBounds(nowMs);
   const start = DAY_RE.test(from || "") ? from : monthFrom;
   const end = DAY_RE.test(to || "") ? to : today;
-  const leads = (state.crmLeads || []).filter((lead) => !lead.demo && inRange(lead.createdAt, start, end));
+  const leads = (state.crmLeads || []).filter((lead) => !lead.demo && !lead.imported && inRange(lead.createdAt, start, end)); // old WhatsApp lists are not ad leads
   const studentOf = (lead) => lead.studentId || (state.students || []).find((student) => student.crmLeadId === lead.id)?.id || "";
   const reachedLead = (lead) => (lead.history || []).some((item) => (item.type === "attempt" && !UNREACHED.has(item.outcome) && item.outcome !== "wrong_number") || item.contact || (item.type === "updated" && item.status && !["new", "no_answer", "wrong_number"].includes(item.status.to)))
     || ["contacted", "callback", "booked", "visited", "registered", "not_interested", "other_city", "not_qualified"].includes(lead.status);
@@ -1251,6 +1613,7 @@ function marketingReport(state, { from, to } = {}, nowMs = Date.now()) {
     const outstanding = pay.reduce((sum, item) => sum + item.remaining, 0);
     const wrongCity = list.filter((lead) => lead.status === "other_city" || lead.qualification?.code === "hors_zone").length;
     const unfit = list.filter((lead) => lead.status === "not_qualified" || ["mauvais_profil", "mauvaise_formation"].includes(lead.qualification?.code)).length;
+    const misclick = list.filter((lead) => lead.qualification?.code === "clic_erreur").length; // part of "unfit"
     const unreachable = list.filter((lead) => lead.status === "wrong_number" || (!reachedLead(lead) && Number(lead.callAttempts || 0) >= 3)).length;
     const rate = (a, b) => (b ? a / b : null);
     const cost = (count) => (spend === null || spend === undefined ? null : count ? spend / count : null);
@@ -1260,9 +1623,9 @@ function marketingReport(state, { from, to } = {}, nowMs = Date.now()) {
       collected: Math.round(collected * 100) / 100, outstanding: Math.round(outstanding * 100) / 100,
       rates: {
         qualified: rate(qualified, n), contact: rate(reached, n), booking: rate(rdv, reached), attendance: rate(visits, rdv),
-        registration: rate(linked.length, n), unreachable: rate(unreachable, n), wrongCity: rate(wrongCity, n), unfit: rate(unfit, n),
+        registration: rate(linked.length, n), unreachable: rate(unreachable, n), wrongCity: rate(wrongCity, n), unfit: rate(unfit, n), misclick: rate(misclick, n),
       },
-      fit: { judged: wrongCity + unfit + qualified, wrongCity, unfit, qualified },
+      fit: { judged: wrongCity + unfit + qualified, wrongCity, unfit, misclick, qualified },
       contactability: { attempted, reached, unreachable },
       spend: spend === undefined ? null : spend,
       costs: { lead: cost(n), qualified: cost(qualified), rdv: cost(rdv), visit: cost(visits), paidRegistration: cost(paidRegs) },
@@ -1310,7 +1673,7 @@ function updateConfig(state, body, actor) {
   if (!(actor.role === "admin" || permission(state, actor, "managerEditsConfig"))) throw new DeskError(403, "Réservé à l'administrateur.");
   const current = configOf(state);
   const next = { ...current };
-  ["enabled", "agents", "cities", "levels", "extraFormations", "channels", "lostReasons", "hours", "slotCapacity", "presets", "confirm", "followUp", "reminders", "rules"].forEach((key) => {
+  ["enabled", "agents", "cities", "levels", "extraFormations", "channels", "lostReasons", "hours", "slotCapacity", "presets", "confirm", "followUp", "reminders", "rules", "center", "messages"].forEach((key) => {
     if (body[key] !== undefined) next[key] = body[key];
   });
   if (body.permissions !== undefined && actor.role === "admin") next.permissions = { ...current.permissions, ...body.permissions };
@@ -1360,12 +1723,12 @@ function importPaperRows(state, text, actor, { dryRun = false } = {}) {
     const dupes = findDuplicates(state, check.phone, { actor }).filter((item) => item.kind === "lead");
     if (dupes.length) { report.duplicates.push({ line, phone: row.phone, owner: dupes[0].ownerName }); return; }
     if (dryRun) { report.created += 1; return; }
-    const { lead } = createProspect(state, { phone: row.phone, name: row.name, level: row.level, formation: row.formation, city: row.city, channel: "Fiche papier", confirmStudent: true }, actor);
+    const { lead } = createProspect(state, { phone: row.phone, name: row.name, level: row.level, formation: row.formation, city: row.city, channel: "Fiche papier", confirmStudent: true, skipZone: true }, actor);
     const status = PAPER_STATUS.find(([re]) => re.test(row.status))?.[1] || "";
     const note = row.status ? `Statut sur papier : ${row.status}` : "";
     try {
       if (status === "rdv_nodate") applyAction(state, lead, { action: "callback", preset: "unscheduled", talked: false, note: `${note} (date du RDV non saisie : à fixer)` }, actor);
-      else if (status === "other_city") applyAction(state, lead, { action: "other_city", city: row.city || "Autre", note }, actor);
+      else if (status === "other_city") applyAction(state, lead, { action: "other_city", city: row.city, note }, actor);
       else if (status === "not_interested") applyAction(state, lead, { action: "not_interested", note }, actor);
       else if (status === "callback") applyAction(state, lead, { action: "callback", preset: "unscheduled", note }, actor);
       else if (status) applyAction(state, lead, { action: status, note }, actor);
@@ -1384,14 +1747,28 @@ function leadView(state, lead, nowMs, cache) {
     id: lead.id, rev: lead.rev || 0, phone: lead.phone, phoneDisplay: phoneDisplay(lead.phone), phoneRaw: lead.phoneRaw || "",
     name: lead.name || "", level: lead.level || "", formationId: lead.formationId || "", formation: lead.formation || "", city: lead.city || "",
     channel: lead.channel || "", notes: lead.notes || "", interests: lead.interests || [],
+    adCode: lead.adCode || "", capture: lead.capture || "", firstMessage: lead.firstMessage || "", lastRecontactAt: lead.lastRecontactAt || "",
     status: lead.status, stage: stageOf(lead), outcome: lead.outcome || null, qualification: lead.qualification || null,
     nextAction: computeNextAction(state, lead, nowMs), doNotContact: Boolean(lead.doNotContact),
+    lost: LOST.has(lead.status) || Boolean(lead.doNotContact), // nothing left to work on: hidden by the focus mode
+    archived: Boolean(lead.archived), imported: lead.imported || null, importTags: lead.importTags || [],
+    intro: introOf(lead) ? { at: lead.outcome.at, repliedAt: lead.introReplyAt || "", waiting: introWaiting(lead, nowMs) } : null,
     registration: lead.registration || null, studentId: lead.studentId || "",
     agentId: lead.agentId || "", createdAt: lead.createdAt, updatedAt: lead.updatedAt, lastEditBy: lead.lastEditBy || "",
     callAttempts: Number(lead.callAttempts || 0), lastCallAt: lead.lastCallAt || "", lostReason: lead.lostReason || "",
     flags: flagsFor(state, lead, nowMs, cache),
+    lastMessage: lead.lastMessage || null,
+    nextRdv: nextRdvOf(state, lead, nowMs, cache),
+    fromLaptop: lead.origin === "laptop" ? { syncedAt: lead.syncedAt || "" } : null,
   };
   return view;
+}
+// The coming RDV (or one that started less than 3 h ago), for messages.
+function nextRdvOf(state, lead, nowMs, cache) {
+  const appts = (cache?.appts.get(lead.id) || appointmentsOf(state, lead.id))
+    .filter((appt) => APPT_ACTIVE.has(appt.status) && Date.parse(appt.startAt) > nowMs - 3 * 3600000)
+    .sort((a, b) => String(a.startAt).localeCompare(String(b.startAt)));
+  return appts.length ? { local: appts[0].local, createdAt: appts[0].createdAt || "", status: appts[0].status } : null;
 }
 function deskPayload(state, actor, nowMs = Date.now()) {
   const leads = visibleLeads(state, actor);
@@ -1411,6 +1788,7 @@ function deskPayload(state, actor, nowMs = Date.now()) {
       hours: cfg.hours, slotCapacity: cfg.slotCapacity, presets: cfg.presets, confirm: cfg.confirm, followUp: cfg.followUp, reminders: cfg.reminders,
       extraFormations: cfg.extraFormations, rules: cfg.rules, goals: isSupervisor(actor) ? cfg.goals : { team: goalsFor(state, actor.agentId), agents: {} },
       goalLog: actor.role === "admin" ? cfg.goalLog.slice(-60) : [], permissions: actor.role === "admin" ? cfg.permissions : {},
+      center: cfg.center, messages: cfg.messages,
     },
     vocab: { stages: STAGES, outcomes: OUTCOMES, qualifications: QUALIFICATIONS, nextActions: NEXT_ACTIONS, appointmentStatuses: APPT_STATUSES, taskTypes: TASK_TYPES, filters: FILTERS },
     formations: formationsOf(state).map(({ id, name, active, rule }) => ({ id, name, active, rule })),
@@ -1437,11 +1815,12 @@ function leadDetail(state, lead, actor) {
 }
 
 module.exports = {
-  DeskError, DEFAULT_CONFIG, STAGES, OUTCOMES, QUALIFICATIONS, NEXT_ACTIONS, APPT_STATUSES, TASK_TYPES, FILTERS, ACTIONS,
+  DeskError, DEFAULT_CONFIG, NO_LEVEL, STAGES, OUTCOMES, QUALIFICATIONS, NEXT_ACTIONS, APPT_STATUSES, TASK_TYPES, FILTERS, ACTIONS,
   casaLocal, casaDay, casaTime, casaToUtc, addDays, weekStart,
   normalizeConfig, normalizeDesk, configOf, formationsOf, deskEnabledFor, actorOf, canSeeLead, visibleLeads, leadForActor, deskLeads,
   phoneCheck, phoneDisplay, findDuplicates, stageOf, computeNextAction, fitFor,
-  createProspect, editProspect, addInterest, logTap, applyAction, scheduleCallback, bookAppointment, updateAppointment, updateTask, conflictsFor, slotError, resolveDue,
+  importWhatsAppList, undoImport, importsFor, IMPORT_KINDS,
+  createProspect, recordRecontact, setAdCode, editProspect, addInterest, logTap, applyAction, scheduleCallback, bookAppointment, updateAppointment, updateTask, conflictsFor, slotError, resolveDue,
   assignLead, verifyRegistration, paymentsFor, addNotice, noticesFor, collectReminders,
   flagsFor, buildQueue, agentDashboard, teamDashboard, marketingReport, spendInRange, updateConfig, parsePaperRows, importPaperRows,
   deskPayload, leadDetail,

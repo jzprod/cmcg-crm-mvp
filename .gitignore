@@ -4,3 +4,4 @@ data/crm.json
 data/backups/
 *.log
 .DS_Store
+dist/

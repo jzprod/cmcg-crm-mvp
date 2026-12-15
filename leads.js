@@ -469,8 +469,10 @@ function leadHadRdv(lead) {
   return Number.isFinite(appointment) && changed >= appointment;
 }
 function syncLeadOutcomes(state, lead) {
-  // Demo leads never touch the ad results.
-  if (lead.demo) { state.outcomes = state.outcomes.filter((outcome) => outcome.leadId !== lead.id); return; }
+  // Demo leads never touch the ad results. Nor do the copies of the agents' laptop
+  // prospects (detailed sync): their RDV, visits and registrations already reach the
+  // results through the laptop's counts report (agent-reports.js), never twice.
+  if (lead.demo || lead.origin === "laptop") { state.outcomes = state.outcomes.filter((outcome) => outcome.leadId !== lead.id); return; }
   const wanted = new Map();
   const day = (iso) => String(iso || "").slice(0, 10);
   const firstContact = day(lead.createdAt);
@@ -707,8 +709,10 @@ function upsertWhatsappLead(state, message, { distribution, agentId = "" } = {})
   if (!phone) return { lead: null, created: false };
   const referral = message.referral || null;
   const fromAd = Boolean(referral && (referral.ctwaClid || (referral.sourceType === "ad" && referral.sourceId)));
+  // A copy synced from an agent's laptop is worked there (and replaced by every
+  // sync): a WhatsApp message never lands on it.
   const existing = state.crmLeads
-    .filter((lead) => !lead.demo && lead.phone === phone)
+    .filter((lead) => !lead.demo && lead.origin !== "laptop" && lead.phone === phone)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
   const touch = (lead) => {
     lead.lastInboundAt = message.at || now();
@@ -770,7 +774,7 @@ function upsertWhatsappLead(state, message, { distribution, agentId = "" } = {})
 // The agent answered from the WhatsApp Business app (coexistence echo).
 function recordWhatsappEcho(state, echo) {
   const phone = normalizePhone(echo.to);
-  const lead = (state.crmLeads || []).filter((item) => !item.demo && item.phone === phone).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+  const lead = (state.crmLeads || []).filter((item) => !item.demo && item.origin !== "laptop" && item.phone === phone).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
   if (!lead) return null;
   lead.lastWhatsappAt = echo.at || now();
   lead.lastTapAt = lead.lastWhatsappAt;
@@ -878,7 +882,7 @@ function transferLeads(state, { from = [], statuses = ["new"], to = [], by = "",
   if (!statusSet.size) throw new Error("اختاري حالة واحدة على الأقل");
   if (!targets.length) throw new Error("اختاري إلى من ستُحوَّل الرسائل");
   const leads = (state.crmLeads || [])
-    .filter((lead) => fromSet.has(lead.agentId || "") && statusSet.has(lead.status))
+    .filter((lead) => fromSet.has(lead.agentId || "") && statusSet.has(lead.status) && lead.origin !== "laptop") // laptop prospects move in the app
     .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   const name = (agentId) => state.agents.find((agent) => agent.id === agentId)?.name || "";
   const plan = {};

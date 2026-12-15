@@ -6,6 +6,7 @@ const { createStorage } = require("./storage");
 const { buildReport, toCsv, toMarkdown, todayIn } = require("./report");
 const Leads = require("./leads");
 const Desk = require("./desk");
+const AgentReports = require("./agent-reports");
 const Push = require("./push");
 const { createIntegrations, normalizeIntegrationSettings } = require("./integrations");
 
@@ -176,6 +177,7 @@ function normalizeState(input) {
   state.agents.forEach((agent) => { agent.aliases = cleanAliases(agent.aliases); });
   rematchImportedAdSets(state); // keeps assignments in step with the current matching rules
   Desk.normalizeDesk(state); // Sales Desk: tasks, appointments, notices, settings (additive)
+  AgentReports.normalizeAgentReports(state); // counts sent by the local agent app (no personal data)
   return state;
 }
 
@@ -460,7 +462,7 @@ function stateForUser(state, context) {
     // Same stripped view as a link-login agent (no ads, students or payments), with
     // the agent names the Sales Desk needs. Desk data comes from /api/desk/data.
     const safe = stateForUser(state, { role: "sales", agentId: "", linkLogin: true });
-    safe.agents = state.agents.map(({ accessToken, ...agent }) => agent);
+    safe.agents = state.agents.map(({ accessToken, appKeyHash, ...agent }) => agent);
     return safe;
   }
   if (context.role !== "sales") return state;
@@ -485,7 +487,8 @@ function stateForUser(state, context) {
   safe.payments = state.payments.filter((payment) => studentIds.has(payment.studentId));
   safe.events = state.events.filter((event) => event.studentId && studentIds.has(event.studentId));
   safe.crmLeads = context.agentId ? (state.crmLeads || []).filter((lead) => lead.agentId === context.agentId) : [];
-  safe.agents = safe.agents.map(({ accessToken, ...agent }) => agent);
+  safe.agents = safe.agents.map(({ accessToken, appKeyHash, ...agent }) => agent);
+  safe.agentReports = {};
   if (context.linkLogin) {
     safe.programs = [];
     safe.groups = [];
@@ -1453,6 +1456,9 @@ function deskCsrfOk(req) {
   if (!origin || origin === "null") return !origin;
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
+// Prospects of the agents' laptops (detailed sync): worked in the CMCG Agent app,
+// read-only here so nothing typed in the CRM is lost at the next sync.
+const LAPTOP_LOCKED = "Ce prospect est suivi dans l'application CMCG Agent (ordinateur de l'agent) : modifiez-le là-bas. Le CRM reçoit les changements toutes les 10 minutes.";
 async function handleDeskApi(req, res, url, state, context) {
   const method = req.method;
   if (!Desk.deskEnabledFor(state, context)) return json(res, 403, { error: "Le Sales Desk n'est pas activé pour ce compte." });
@@ -1510,7 +1516,11 @@ async function handleDeskApi(req, res, url, state, context) {
       const body = await parseBody(req);
       const ids = Array.isArray(body.leadIds) ? body.leadIds.map(String).slice(0, 500) : [];
       let moved = 0;
-      ids.forEach((leadId) => { if (Desk.assignLead(state, Desk.leadForActor(state, leadId, actor), cleanText(body.agentId), actor).moved) moved += 1; });
+      ids.forEach((leadId) => {
+        const lead = Desk.leadForActor(state, leadId, actor);
+        if (lead.origin === "laptop") return; // worked on the agent's laptop
+        if (Desk.assignLead(state, lead, cleanText(body.agentId), actor).moved) moved += 1;
+      });
       if (moved) await save();
       return json(res, 200, { moved });
     }
@@ -1519,12 +1529,13 @@ async function handleDeskApi(req, res, url, state, context) {
       const lead = Desk.leadForActor(state, leadMatch[1], actor);
       const sub = leadMatch[2] || "";
       if (method === "GET" && !sub) return json(res, 200, view(lead));
+      if (lead.origin === "laptop" && sub !== "registration") return json(res, 409, { error: LAPTOP_LOCKED });
       const body = method === "GET" ? {} : await parseBody(req);
       let result = null;
       if (method === "PATCH" && !sub) result = Desk.editProspect(state, lead, body, actor);
       else if (method === "POST" && sub === "action") result = Desk.applyAction(state, lead, body, actor);
       else if (method === "POST" && sub === "interest") result = Desk.addInterest(state, lead, body, actor);
-      else if (method === "POST" && sub === "tap") result = Desk.logTap(state, lead, cleanText(body.channel), actor);
+      else if (method === "POST" && sub === "tap") result = Desk.logTap(state, lead, cleanText(body.channel), actor, { template: cleanText(body.template), label: cleanText(body.label) });
       else if (method === "POST" && sub === "assign") result = Desk.assignLead(state, lead, cleanText(body.agentId), actor);
       else if (method === "POST" && sub === "registration") result = Desk.verifyRegistration(state, lead, body, actor);
       if (!result) return json(res, 404, { error: "Route inconnue" });
@@ -1535,6 +1546,7 @@ async function handleDeskApi(req, res, url, state, context) {
     if (taskMatch && method === "POST") {
       const task = (state.deskTasks || []).find((item) => item.id === taskMatch[1]);
       if (!task) return json(res, 404, { error: "Tâche introuvable" });
+      if (task.origin === "laptop") return json(res, 409, { error: LAPTOP_LOCKED });
       const result = Desk.updateTask(state, task, await parseBody(req), actor);
       await save();
       return json(res, 200, { task: result.task, ...view(result.lead) });
@@ -1543,6 +1555,7 @@ async function handleDeskApi(req, res, url, state, context) {
     if (apptMatch && method === "POST") {
       const appt = (state.deskAppointments || []).find((item) => item.id === apptMatch[1]);
       if (!appt) return json(res, 404, { error: "RDV introuvable" });
+      if (appt.origin === "laptop") return json(res, 409, { error: LAPTOP_LOCKED });
       const result = Desk.updateAppointment(state, appt, await parseBody(req), actor);
       await save();
       return json(res, 200, { appointment: result.appointment, ...view(result.lead) });
@@ -1552,6 +1565,65 @@ async function handleDeskApi(req, res, url, state, context) {
     if (error instanceof Desk.DeskError) return json(res, error.status, { error: error.message, ...error.extra });
     if (error instanceof SyntaxError) return json(res, 400, { error: "Requête invalide" });
     throw error;
+  }
+}
+
+// ---------- Local agent app (agent-app/) ----------
+// Authenticated by a per-laptop key (Bearer), never by the CRM login. Receives the
+// counts report (AgentReports.validateReport refuses any field that is not a number,
+// a date, a known ad code or a configured reason), the agents' usernames created in
+// the app and the detailed sync of the laptop's prospects (AgentReports.applySync).
+async function handleAgentAppApi(req, res, url) {
+  if (!storageReady) return json(res, 503, { error: "CRM storage is starting. Try again in a moment." });
+  const key = AgentReports.bearerKey(req);
+  const ipKey = `app:${req.socket?.remoteAddress || ""}`;
+  if (deskRateLimited(key ? `app:${AgentReports.sha256(key).slice(0, 16)}` : ipKey, 60)) return json(res, 429, { error: "Too many requests" });
+  const method = req.method;
+  try {
+    if (method === "GET" && url.pathname === "/api/agent-app/config") {
+      const state = await storage.read();
+      const agent = AgentReports.agentForKey(state, key);
+      if (!agent) return json(res, 401, { error: "Clé de l'application invalide ou révoquée." });
+      return json(res, 200, AgentReports.configFor(state, agent, Desk.configOf(state)));
+    }
+    if (method === "POST" && url.pathname === "/api/agent-app/report") {
+      const body = await parseBody(req);
+      const release = await acquireMutationLock();
+      try {
+        const state = await storage.read();
+        const agent = AgentReports.agentForKey(state, key);
+        if (!agent) return json(res, 401, { error: "Clé de l'application invalide ou révoquée." });
+        // One report per account of the laptop: agentId says whose counts these are.
+        const { agentId, ...counts } = body && typeof body === "object" && !Array.isArray(body) ? body : {};
+        const target = AgentReports.agentForApp(state, agent, typeof agentId === "string" ? agentId : "");
+        const report = AgentReports.validateReport(state, counts, Desk.configOf(state).lostReasons);
+        const result = AgentReports.applyReport(state, target, report);
+        if (target !== agent) agent.appKeyLastUsedAt = target.appKeyLastUsedAt;
+        await storage.write(state);
+        return json(res, 200, { ok: true, ...result });
+      } finally {
+        release();
+      }
+    }
+    if (method === "POST" && (url.pathname === "/api/agent-app/agents" || url.pathname === "/api/agent-app/sync")) {
+      const body = await parseBody(req);
+      const release = await acquireMutationLock();
+      try {
+        const state = await storage.read();
+        const agent = AgentReports.agentForKey(state, key);
+        if (!agent) return json(res, 401, { error: "Clé de l'application invalide ou révoquée." });
+        const result = url.pathname.endsWith("/agents") ? AgentReports.registerAgent(state, agent, body) : AgentReports.applySync(state, agent, body);
+        await storage.write(state);
+        return json(res, 200, result);
+      } finally {
+        release();
+      }
+    }
+    return json(res, 404, { error: "Route not found" });
+  } catch (error) {
+    if (error instanceof AgentReports.ReportError) return json(res, error.status, { error: error.message });
+    if (error instanceof SyntaxError) return json(res, 400, { error: "Invalid JSON" });
+    return json(res, 500, { error: "Server error" });
   }
 }
 
@@ -1604,6 +1676,8 @@ async function handleApi(req, res) {
   const method = req.method;
   if (method === "POST" && url.pathname === "/api/lead-intake") return handleLeadIntake(req, res, url);
   if (method === "GET" && url.pathname === "/api/public/lead-agent") return handlePublicLeadAgent(req, res, url);
+  // Local agent app (one key per laptop, no CRM login): config in, counts out.
+  if (url.pathname.startsWith("/api/agent-app/")) return handleAgentAppApi(req, res, url);
   const initialAuth = requireAuth(req, res);
   if (!initialAuth) return;
   if (initialAuth.role === "manager" && !managerCanAccessApi(method, url.pathname)) {
@@ -1633,6 +1707,31 @@ async function handleApi(req, res) {
     }
     if (context.role === "sales" && context.agentId) agentLastSeen.set(context.agentId, now());
     if (url.pathname.startsWith("/api/desk/")) return await handleDeskApi(req, res, url, state, context);
+    // Agent app reports and laptop keys: admin only (sales and manager are refused earlier).
+    if (url.pathname === "/api/agent-reports" || url.pathname.startsWith("/api/agent-app-keys")) {
+      if (context.role !== "admin") return json(res, 403, { error: "Admin only" });
+      if (method === "GET" && url.pathname === "/api/agent-reports") {
+        return json(res, 200, AgentReports.reportsView(state, { from: validDateInput(url.searchParams.get("from")), to: validDateInput(url.searchParams.get("to")) }));
+      }
+      try {
+        if (method === "POST" && url.pathname === "/api/agent-app-keys") {
+          const body = await parseBody(req);
+          const result = AgentReports.createAppKey(state, cleanText(body.agentId));
+          await storage.write(state);
+          return json(res, 201, { key: result.key, agentId: result.agent.id, createdAt: result.agent.appKeyCreatedAt });
+        }
+        const keyMatch = url.pathname.match(/^\/api\/agent-app-keys\/([\w-]{1,80})$/);
+        if (method === "DELETE" && keyMatch) {
+          const result = AgentReports.revokeAppKey(state, keyMatch[1]);
+          await storage.write(state);
+          return json(res, 200, result);
+        }
+      } catch (error) {
+        if (error instanceof AgentReports.ReportError) return json(res, error.status, { error: error.message });
+        throw error;
+      }
+      return json(res, 404, { error: "Route not found" });
+    }
     if (method === "GET" && url.pathname === "/api/state") {
       const sensitiveLocked = !hasAuth() && hasSensitiveStudentData(state);
       return json(res, 200, {
@@ -2438,6 +2537,7 @@ async function handleApi(req, res) {
     if (crmLeadMatch && (method === "PATCH" || method === "DELETE")) {
       const lead = state.crmLeads.find((item) => item.id === crmLeadMatch[1]);
       if (!lead || (!isAdmin && lead.agentId !== context.agentId)) return json(res, 404, { error: "Lead not found" });
+      if (lead.origin === "laptop") return json(res, 409, { error: LAPTOP_LOCKED });
       if (method === "DELETE") {
         if (!isAdmin) return json(res, 403, { error: "Only an admin can delete leads" });
         state.crmLeads = state.crmLeads.filter((item) => item.id !== lead.id);
