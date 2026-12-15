@@ -821,6 +821,11 @@ button.dk-cstep:hover, button.dk-cstep:focus-visible { border-color: var(--t); b
   .dk-cstep-arrow { display: none; }
 }
 
+/* Pencil next to « Formation » (CMCG Agent app): edit the course list. */
+.desk-root .dk-th-edit { display: inline-grid; place-items: center; width: 26px; height: 26px; margin-left: 6px; vertical-align: middle; border-radius: 7px; background: var(--dk-pink-bg); color: var(--dk-pink-d); cursor: pointer; transition: background-color .15s; }
+.desk-root .dk-th-edit:hover { background: var(--dk-pink-soft); }
+.desk-root .dk-th-edit:focus-visible { outline: 2px solid var(--dk-sky-2); outline-offset: 1px; }
+.desk-root .dk-th-edit svg { width: 15px; height: 15px; }
 /* Theme switch in the header: two swatches, the chosen one raised. */
 .dk-theme { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; border: 1px solid var(--dk-line); background: var(--dk-line-2); }
 .desk-root .dk-theme button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 10px 4px 6px; border: 0; border-radius: 999px; background: transparent; color: var(--dk-ink-2); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color .15s, box-shadow .15s, color .15s; }

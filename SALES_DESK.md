@@ -126,7 +126,7 @@ The Google-Sheet feedback is not affected: Desk prospects are never sheet-eligib
 
 ## 7. Tests and verification
 
-`npm test` runs **172 tests, all passing**: the 99 existing tests, the 32 Desk tests, the 8 WhatsApp-message tests (section 10), the 29 agent-app tests (section 9) and the 3 theme tests. The Desk tests include an HTTP end-to-end run against a real server process, with:
+`npm test` runs **173 tests, all passing**: the 99 existing tests, the 32 Desk tests, the 8 WhatsApp-message tests (section 10), the 30 agent-app tests (section 9) and the 3 theme tests. The Desk tests include an HTTP end-to-end run against a real server process, with:
 - the admin, Wiam (basic auth), the manager and Souad (agent link) logins;
 - a restart in the middle, to check that a callback persists.
 

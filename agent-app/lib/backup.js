@@ -102,6 +102,11 @@ function merge(state, data) {
   };
   upsert(state.deskTasks, rows.tasks, out.tasks);
   // The agents' own quick messages (only in the PC's backups, not in the CRM).
+  // The course list chosen on the lost PC, when this one has not chosen its own yet.
+  if (Array.isArray(data.meta?.courses) && !Array.isArray(state.meta?.courses)) {
+    const courses = data.meta.courses.filter((name) => typeof name === "string" && name.trim()).map((name) => name.trim().slice(0, 60)).slice(0, 40);
+    if (courses.length) { state.meta = state.meta || {}; state.meta.courses = courses; }
+  }
   if (Array.isArray(data.quickMessages)) {
     if (!Array.isArray(state.quickMessages)) state.quickMessages = [];
     const known = new Set(state.quickMessages.map((item) => item.id));

@@ -32,6 +32,13 @@ if (-not $nodeOk) {
 
 # 2. Stop a running copy, then copy the files (data folder untouched).
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like "*CMCG-Agent*server.js*" -or $_.CommandLine -like "*agent-app*server.js*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# Started at Windows logon, the server's command line is only "node server.js": also stop
+# the node process that holds the app's port, or the old code keeps running after an update.
+Get-NetTCPConnection -LocalPort 4820 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object {
+  $old = Get-Process -Id $_ -ErrorAction SilentlyContinue
+  if ($old -and $old.ProcessName -eq "node") { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+}
+Start-Sleep -Milliseconds 500
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 foreach ($item in @("desk.js", "leads.js")) { Copy-Item (Join-Path $source $item) (Join-Path $target $item) -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $target "public") | Out-Null

@@ -691,7 +691,7 @@
     <p class="dk-hint">Saisissez comme sur la fiche papier. <b>Entrée</b> enregistre la ligne et passe à la suivante. Cliquez le statut pour RDV, BV, À rappeler…</p>
     <div class="dk-sheet" role="region" aria-label="Tableau des prospects" tabindex="-1">
       <table class="dk-table">
-        <thead><tr>${sup() && D.data.me.canReassign ? `<th class="c-sel"><span class="sr-only">Sélection</span></th>` : ""}<th class="c-no">N°</th><th class="c-phone">Téléphone</th><th class="c-name">Nom</th><th class="c-level">Niveau / Étude</th><th class="c-form">Formation</th><th class="c-city">Ville</th><th class="c-status">Statut</th>${extra.map((key) => `<th class="c-${key}">${head[key]}</th>`).join("")}<th class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
+        <thead><tr>${sup() && D.data.me.canReassign ? `<th class="c-sel"><span class="sr-only">Sélection</span></th>` : ""}<th class="c-no">N°</th><th class="c-phone">Téléphone</th><th class="c-name">Nom</th><th class="c-level">Niveau / Étude</th><th class="c-form">Formation${window.deskCourses ? `<button type="button" class="dk-th-edit" data-dk-courses aria-label="Modifier la liste des formations" title="Modifier la liste des formations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button>` : ""}</th><th class="c-city">Ville</th><th class="c-status">Statut</th>${extra.map((key) => `<th class="c-${key}">${head[key]}</th>`).join("")}<th class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>${quickRow(extra.length)}${shown.map((lead, i) => rowHtml(lead, i + 1)).join("") || `<tr class="dk-none"><td colspan="${10 + extra.length}">${empty}</td></tr>`}</tbody>
       </table>
     </div>
@@ -1707,6 +1707,7 @@
         return;
       }
       if (t.closest("[data-dk-view]")) { setView(t.closest("[data-dk-view]").dataset.dkView); return; }
+      if (t.closest("[data-dk-courses]")) { window.deskCourses?.open(); return; }
       if (t.closest("[data-dk-theme]")) { window.CMCGTheme?.set(t.closest("[data-dk-theme]").dataset.dkTheme); syncThemeSwitch(); return; }
       if (t.closest("[data-dk-daybucket]")) { D.dayBucket = t.closest("[data-dk-daybucket]").dataset.dkDaybucket; D.dayMore = false; render(); return; }
       if (t.closest("[data-dk-filter]")) { D.filter = t.closest("[data-dk-filter]").dataset.dkFilter; D.limit = 100; if (D.view !== "table") D.view = "table"; render(); return; }

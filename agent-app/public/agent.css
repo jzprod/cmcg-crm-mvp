@@ -143,6 +143,15 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
 .ag-adminpass form { max-width: 360px; }
 
 /* Sauvegardes (⚙) */
+/* Formations: the course list, one editable row each. */
+.ag-courses { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 6px; }
+.ag-course { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--dk-line); border-radius: 10px; background: var(--dk-surface); }
+.ag-course-no { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--dk-pink-bg); color: var(--dk-pink-ink); font-weight: 700; font-size: 13px; }
+.ag-course-name, .ag-course-add input { flex: 1; min-width: 0; height: 38px; padding: 0 10px; border: 1px solid var(--dk-line); border-radius: 8px; background: #fff; color: var(--dk-ink); font: inherit; font-size: 15px; font-weight: 600; }
+.ag-course-name:focus, .ag-course-add input:focus { outline: 2px solid var(--dk-sky-2); outline-offset: 0; }
+.ag-course .ag-btn { min-width: 38px; min-height: 38px; padding: 0 8px; font-size: 16px; }
+.ag-course .ag-course-del { color: var(--dk-red); }
+.ag-course-add { display: flex; gap: 8px; margin-bottom: 6px; }
 .ag-backup { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--dk-line); }
 .ag-backup h3 { margin: 0 0 6px; font-size: 1rem; }
 .ag-backup p { margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }

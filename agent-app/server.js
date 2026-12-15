@@ -78,12 +78,34 @@ function laptopAgents() {
   state.accounts.forEach((account) => add(account.agentId, account.name));
   return list;
 }
+// The courses offered in the Formation list: this PC's own list, edited in the app
+// (« Formations »), in the order the agents chose. A course with the same name as a
+// CRM programme keeps the programme's id, so the CRM links it.
+const DEFAULT_COURSES = ["RH", "RH Executive", "Compta", "Compta complète", "Cours de soutien"];
+const courseKey = (value) => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+const coursesOf = () => (Array.isArray(state.meta.courses) ? state.meta.courses : DEFAULT_COURSES);
+function cleanCourses(input) {
+  const out = [];
+  (Array.isArray(input) ? input : []).forEach((value) => {
+    const name = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+    if (name && !out.some((item) => courseKey(item) === courseKey(name))) out.push(name);
+  });
+  return out.slice(0, 40);
+}
+function coursePrograms() {
+  const crm = Array.isArray(config.programs) ? config.programs : [];
+  return coursesOf().map((name) => {
+    const match = crm.find((program) => courseKey(program.name) === courseKey(name));
+    return { id: match?.id || `c-${courseKey(name).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "formation"}`, name, active: true };
+  });
+}
 function applyConfig() {
   if (!config.agent?.id) return;
   state.agents = laptopAgents();
-  state.programs = Array.isArray(config.programs) ? config.programs : [];
-  // The Desk settings come from the CRM; on the laptop the Desk is always on.
-  state.settings.desk = { ...(config.desk || state.settings.desk || {}), enabled: true, agents: [] };
+  state.programs = coursePrograms();
+  // The Desk settings come from the CRM; on the laptop the Desk is always on, and the
+  // course list is this PC's own (no extra CRM courses on top).
+  state.settings.desk = { ...(config.desk || state.settings.desk || {}), enabled: true, agents: [], extraFormations: [] };
   Desk.normalizeDesk(state);
 }
 Desk.normalizeDesk(state);
@@ -253,6 +275,7 @@ function writeDailyBackup({ force = false } = {}) {
 function restoreFrom(data, from) {
   const result = Backup.merge(state, data);
   Desk.normalizeDesk(state);
+  applyConfig(); // a course list from the backup
   delete state.meta.fullSyncAt;
   save({ report: false });
   writeDailyBackup({ force: true });
@@ -671,6 +694,21 @@ async function handleAgent(req, res, url, session) {
     } catch (error) {
       return send(res, error.status === 401 ? 401 : error.status || 502, { error: error.status === 401 ? "Clé refusée par le CRM." : error.message });
     }
+  }
+  // The course list of the Formation field: anyone signed in on this PC can change it.
+  if (pathName === "/api/agent/courses") {
+    const crmNames = (Array.isArray(config.programs) ? config.programs : []).map((program) => program.name).filter(Boolean);
+    const view = () => ({ courses: coursesOf(), defaults: DEFAULT_COURSES, crm: crmNames });
+    if (method === "GET") return send(res, 200, view());
+    if (method === "POST") {
+      const courses = body.reset ? DEFAULT_COURSES.slice() : cleanCourses(body.courses);
+      if (!courses.length) return send(res, 400, { error: "Keep at least one course." });
+      state.meta.courses = courses;
+      applyConfig();
+      save({ report: false });
+      return send(res, 200, view());
+    }
+    return send(res, 405, { error: "Method not allowed." });
   }
   // Each agent's own quick messages, kept on this PC (and in its backups).
   if (pathName === "/api/agent/quick" || pathName.startsWith("/api/agent/quick/")) {

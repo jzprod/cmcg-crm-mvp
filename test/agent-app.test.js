@@ -1202,3 +1202,48 @@ test("Quick messages: each agent keeps her own on the PC, one click sends it on 
   assert.equal(other.quickMessages.length, 1);
   assert.equal((await json(`${app}/api/agent/quick/${message.id}`, { method: "DELETE", headers: LOCAL })).data.messages.length, 0);
 });
+
+test("Courses: the Formation list is the PC's own, default RH → Cours de soutien, edited in the app without a new install", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-courses-"));
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: [], programs: [{ id: "prg_rh", name: "RH", active: true }, { id: "prg_old", name: "conta 3", active: true }], desk: { extraFormations: ["Ancienne"] }, reportEveryMinutes: 5 }));
+  const env = { CMCG_AGENT_HOME: home, CMCG_AGENT_WPN_DB: path.join(dir, "none.db"), CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media") };
+  let port = await freePort();
+  let child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), { ...env, CMCG_AGENT_PORT: String(port) }, "CMCG Agent");
+  t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+  let app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  assert.equal(init.status, 200, init.data.error);
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  const formations = async () => (await json(`${app}/api/desk/data`, { headers: LOCAL })).data.formations;
+
+  const first = await formations();
+  assert.deepEqual(first.map((f) => f.name), ["RH", "RH Executive", "Compta", "Compta complète", "Cours de soutien"], "default list, in this order; old CRM names hidden");
+  assert.equal(first[0].id, "prg_rh", "a course named like a CRM programme keeps its id");
+  assert.equal((await json(`${app}/api/agent/courses`, { headers: { "X-CMCG-Desk": "1" } })).status, 401, "behind the login");
+  assert.equal((await json(`${app}/api/agent/courses`, { method: "POST", headers: LOCAL, body: { courses: ["  "] } })).status, 400, "never an empty list");
+
+  const saved = await json(`${app}/api/agent/courses`, { method: "POST", headers: LOCAL, body: { courses: ["Compta", "  RH   Executive ", "rh executive", "Anglais", "RH"] } });
+  assert.equal(saved.status, 200, saved.data.error);
+  assert.deepEqual(saved.data.courses, ["Compta", "RH Executive", "Anglais", "RH"], "trimmed, duplicates dropped, order kept");
+  assert.deepEqual((await formations()).map((f) => f.name), ["Compta", "RH Executive", "Anglais", "RH"]);
+  const lead = (await json(`${app}/api/desk/leads`, { method: "POST", headers: LOCAL, body: { phone: "0612345681", name: "Lina", formation: "anglais" } })).data.lead;
+  assert.equal(lead.formation, "Anglais", "a new course is offered and matched at once");
+
+  // Kept after a restart (and in the PC's backups).
+  child.kill();
+  port = await freePort();
+  child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), { ...env, CMCG_AGENT_PORT: String(port) }, "CMCG Agent");
+  app = `http://127.0.0.1:${port}`;
+  const again = await json(`${app}/api/auth/login`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { username: "admin", password: "admin-pass-1" } });
+  assert.equal(again.status, 200, again.data.error);
+  const list = await json(`${app}/api/agent/courses`, { headers: { "X-CMCG-Desk": "1", Cookie: again.cookie } });
+  assert.deepEqual(list.data.courses, ["Compta", "RH Executive", "Anglais", "RH"]);
+  const reset = await json(`${app}/api/agent/courses`, { method: "POST", headers: { "X-CMCG-Desk": "1", Cookie: again.cookie }, body: { reset: true } });
+  assert.deepEqual(reset.data.courses, ["RH", "RH Executive", "Compta", "Compta complète", "Cours de soutien"]);
+  const backup = Backup.backupOf({ meta: { courses: ["X"] }, accounts: [], crmLeads: [], deskTasks: [], deskAppointments: [] });
+  const fresh = { meta: {}, crmLeads: [], deskTasks: [], deskAppointments: [] };
+  Backup.merge(fresh, backup);
+  assert.deepEqual(fresh.meta.courses, ["X"], "a lost PC's course list comes back with its backup");
+});

@@ -493,13 +493,22 @@ function showPanel(name) {
   };
   const sizeLabel = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} Mo` : `${Math.max(1, Math.round(bytes / 1024))} Ko`);
   const kindIcon = (item) => (item.kind === "video" ? "🎬" : item.kind === "image" ? "🖼️" : item.kind === "audio" ? "🎤" : "📎");
+  // The settings window (⚙) is in English (the agents' screens stay in French).
+  const agoEn = (iso) => {
+    if (!iso) return "never";
+    const minutes = Math.round((Date.now() - Date.parse(iso)) / 60000);
+    if (minutes < 1) return "just now";
+    if (minutes < 60) return `${minutes} min ago`;
+    if (minutes < 1440) return `${Math.round(minutes / 60)} h ago`;
+    return `${Math.round(minutes / 1440)} days ago`;
+  };
   function filesHtml(s) {
     const media = s.media || [];
-    return `<section class="ag-files"><h3>Médias du centre (photos, vidéo d'accès, brochure…)</h3>
-      <p class="ag-muted">L'application lit les fichiers du dossier ci-dessous. Nommez-les par usage : <code>localisation-plan.jpg</code>, <code>localisation-video.mp4</code>, <code>localisation-vocal.mp3</code> (un message vocal enregistré), <code>brochure.pdf</code>. Un message dont les « Fichiers joints » valent <code>localisation</code> prend tous les fichiers qui commencent par « localisation ». Astuce : un dossier partagé (Google Drive pour ordinateur, OneDrive) donne les mêmes fichiers sur tous les PC.</p>
-      <div class="ag-folder"><code>${esc(s.mediaDir || "")}</code><button type="button" class="ag-btn" data-ag="media-open">Ouvrir le dossier</button><button type="button" class="ag-btn is-ghost" data-ag="media-folder">Changer de dossier</button></div>
-      ${media.length ? `<ul>${media.map((item) => `<li><span>${kindIcon(item)} <b>${esc(item.name)}</b> <small class="ag-muted">${esc(item.ext.toUpperCase())} · ${sizeLabel(item.size)}${item.tooBig ? " · trop lourd (100 Mo max.)" : ""}</small></span></li>`).join("")}</ul>` : `<p class="ag-muted">Le dossier est vide.</p>`}
-      <form class="ag-media-form" data-ag-media><input name="file" type="file" required accept=".mp4,.mov,.m4v,.3gp,.jpg,.jpeg,.png,.webp,.pdf,.mp3,.m4a,.ogg,.opus,.wav,.aac" /><button type="submit" class="ag-btn">Copier dans le dossier</button></form>
+    return `<section class="ag-files"><h3>Centre media (photos, directions video, brochure…)</h3>
+      <p class="ag-muted">The app reads the files in the folder below. Name them by use: <code>localisation-plan.jpg</code>, <code>localisation-video.mp4</code>, <code>localisation-vocal.mp3</code> (a recorded voice message), <code>brochure.pdf</code>. A message whose attached files are <code>localisation</code> takes every file that starts with "localisation". Tip: a shared folder (Google Drive for desktop, OneDrive) gives every PC the same files.</p>
+      <div class="ag-folder"><code>${esc(s.mediaDir || "")}</code><button type="button" class="ag-btn" data-ag="media-open">Open folder</button><button type="button" class="ag-btn is-ghost" data-ag="media-folder">Change folder</button></div>
+      ${media.length ? `<ul>${media.map((item) => `<li><span>${kindIcon(item)} <b>${esc(item.name)}</b> <small class="ag-muted">${esc(item.ext.toUpperCase())} · ${sizeLabel(item.size)}${item.tooBig ? " · too large (100 MB max.)" : ""}</small></span></li>`).join("")}</ul>` : `<p class="ag-muted">The folder is empty.</p>`}
+      <form class="ag-media-form" data-ag-media><input name="file" type="file" required accept=".mp4,.mov,.m4v,.3gp,.jpg,.jpeg,.png,.webp,.pdf,.mp3,.m4a,.ogg,.opus,.wav,.aac" /><button type="submit" class="ag-btn">Copy to folder</button></form>
     </section>`;
   }
 
@@ -522,35 +531,73 @@ function showPanel(name) {
     const s = A.status;
     const u = s.user || {};
     const admin = u.role === "admin";
-    $("#agModal").innerHTML = `<div class="ag-scrim" data-ag="modal-close"></div><div class="ag-modal" role="dialog" aria-label="Réglages">
-      <div class="ag-modal-head"><h2>Réglages de ce PC</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Fermer</button></div>
-      <dl class="ag-dl"><dt>Compte ouvert</dt><dd>${esc(u.agentName || "")} ${admin ? "(ouvert par l'admin)" : `(${esc(u.username || "")})`}</dd><dt>Clé de l'application</dt><dd>${esc(s.agent?.name || "")}</dd><dt>CRM</dt><dd>${esc(s.crmHost)}</dd><dt>Codes pub connus</dt><dd>${s.codes}</dd>
-        <dt>Données sur ce PC</dt><dd>${esc(s.dataDir)}</dd><dt>Version</dt><dd>${esc(s.version)}</dd></dl>
+    $("#agModal").innerHTML = `<div class="ag-scrim" data-ag="modal-close"></div><div class="ag-modal" role="dialog" aria-label="Settings" lang="en">
+      <div class="ag-modal-head"><h2>Settings for this PC</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Close</button></div>
+      <dl class="ag-dl"><dt>Open account</dt><dd>${esc(u.agentName || "")} ${admin ? "(opened by the admin)" : `(${esc(u.username || "")})`}</dd><dt>App key</dt><dd>${esc(s.agent?.name || "")}</dd><dt>CRM</dt><dd>${esc(s.crmHost)}</dd><dt>Known ad codes</dt><dd>${s.codes}</dd>
+        <dt>Data on this PC</dt><dd>${esc(s.dataDir)}</dd><dt>Version</dt><dd>${esc(s.version)}</dd></dl>
+      <section class="ag-backup"><h3>Training courses</h3>
+        <p class="ag-muted">The list in the "Formation" field, in your order. Add, remove or reorder courses here, no new install needed.</p>
+        <div class="ag-foot" style="justify-content:flex-start"><button type="button" class="ag-btn is-primary" data-ag="courses-open">Edit course list</button></div></section>
       ${filesHtml(s)}
       <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap">
-        ${admin ? `<a class="ag-btn" href="/api/agent/backup">Télécharger une sauvegarde</a>` : ""}
-        <button type="button" class="ag-btn" data-ag="notify">Activer les rappels Windows</button>
-        <button type="button" class="ag-btn" data-ag="listen-toggle">${s.listener?.paused ? "Reprendre" : "Mettre en pause"} l'écoute WhatsApp</button>
-        ${admin ? `<button type="button" class="ag-btn" data-ag="reconnect">Changer de clé</button>` : ""}
+        ${admin ? `<a class="ag-btn" href="/api/agent/backup">Download a backup</a>` : ""}
+        <button type="button" class="ag-btn" data-ag="notify">Turn on Windows reminders</button>
+        <button type="button" class="ag-btn" data-ag="listen-toggle">${s.listener?.paused ? "Resume" : "Pause"} WhatsApp listening</button>
+        ${admin ? `<button type="button" class="ag-btn" data-ag="reconnect">Change key</button>` : ""}
       </div>
       ${backupHtml(s, admin)}</div>`;
   }
   // Three copies of the prospects: this PC, the day's files outside the app, the CRM.
   function backupHtml(s, admin) {
     const b = s.backup || {};
-    return `<section class="ag-backup"><h3>Sauvegardes</h3>
-      <p>Chaque heure, la copie du jour (<b>.json</b> pour restaurer, <b>.csv</b> pour Excel) est écrite dans <b>${esc(b.dir || "")}</b>, gardée 60 jours. Dernière : <b>${esc(ago(b.lastAt))}</b>.${b.lastError ? ` <span class="ag-bad">Problème : ${esc(b.lastError)}</span>` : ""}</p>
-      <p class="ag-muted">Le CRM garde aussi une copie (toutes les 10 minutes). Un PC neuf connecté avec la clé de l'agente récupère tout seul ses prospects.</p>
+    return `<section class="ag-backup"><h3>Backups</h3>
+      <p>Every hour, today's copy (<b>.json</b> to restore, <b>.csv</b> for Excel) is written to <b>${esc(b.dir || "")}</b> and kept 60 days. Last one: <b>${esc(agoEn(b.lastAt))}</b>.${b.lastError ? ` <span class="ag-bad">Problem: ${esc(b.lastError)}</span>` : ""}</p>
+      <p class="ag-muted">The CRM keeps a copy too (every 10 minutes). A new PC connected with the agent's key gets her prospects back automatically.</p>
       ${admin ? `<div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap">
-        <button type="button" class="ag-btn" data-ag="backups-open">Ouvrir le dossier</button>
-        <button type="button" class="ag-btn" data-ag="backups-now">Sauvegarder maintenant</button>
-        <button type="button" class="ag-btn" data-ag="restore-crm">Récupérer depuis le CRM</button>
-        <label class="ag-btn">Importer une sauvegarde<input type="file" accept=".json,application/json" data-ag-restore-file hidden /></label>
+        <button type="button" class="ag-btn" data-ag="backups-open">Open folder</button>
+        <button type="button" class="ag-btn" data-ag="backups-now">Back up now</button>
+        <button type="button" class="ag-btn" data-ag="restore-crm">Restore from the CRM</button>
+        <label class="ag-btn">Import a backup<input type="file" accept=".json,application/json" data-ag-restore-file hidden /></label>
       </div>
-      <p class="ag-muted">Récupérer ou importer n'efface rien : les prospects manquants sont ajoutés, ceux déjà là gardent leur version la plus récente.</p>` : ""}
+      <p class="ag-muted">Restoring or importing never deletes anything: missing prospects are added, existing ones keep their most recent version.</p>` : ""}
     </section>`;
   }
-  const restoredText = (r) => `${r.leads.added} prospect(s) ajouté(s), ${r.leads.updated} mis à jour, ${r.leads.kept} déjà à jour.`;
+  // The course list of the Formation field (this PC). Any account can edit it.
+  async function openCourses() {
+    try {
+      const data = await call("/api/agent/courses");
+      A.courses = { list: data.courses.slice(), defaults: data.defaults, crm: data.crm || [] };
+      renderCourses();
+      setTimeout(() => document.querySelector("[data-ag-course-new]")?.focus(), 50);
+    } catch (error) { toast(error.message, "error"); }
+  }
+  function renderCourses() {
+    const c = A.courses;
+    if (!c) return;
+    const rows = c.list.map((name, i) => `<li class="ag-course">
+        <span class="ag-course-no">${i + 1}</span>
+        <input class="ag-course-name" data-ag-course="${i}" value="${esc(name)}" maxlength="60" aria-label="Course ${i + 1}" />
+        <button type="button" class="ag-btn is-ghost" data-ag="course-up" data-i="${i}" ${i ? "" : "disabled"} aria-label="Move up" title="Move up">↑</button>
+        <button type="button" class="ag-btn is-ghost" data-ag="course-down" data-i="${i}" ${i < c.list.length - 1 ? "" : "disabled"} aria-label="Move down" title="Move down">↓</button>
+        <button type="button" class="ag-btn is-ghost ag-course-del" data-ag="course-del" data-i="${i}" aria-label="Remove ${esc(name)}" title="Remove">✕</button></li>`).join("");
+    $("#agModal").innerHTML = `<div class="ag-scrim" data-ag="modal-close"></div><div class="ag-modal is-mid" role="dialog" aria-label="Training courses" lang="en">
+      <div class="ag-modal-head"><h2>Training courses</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Close</button></div>
+      <p class="ag-muted">The list in the "Formation" field, in this order. Prospects already entered keep their course.</p>
+      <ol class="ag-courses">${rows || '<li class="ag-muted">No course yet.</li>'}</ol>
+      <div class="ag-course-add"><input data-ag-course-new maxlength="60" placeholder="New course" aria-label="New course" /><button type="button" class="ag-btn" data-ag="course-add">Add</button></div>
+      <div class="ag-foot"><button type="button" class="ag-btn is-ghost" data-ag="courses-reset">Default list</button><button type="button" class="ag-btn is-primary" data-ag="courses-save">Save</button></div></div>`;
+  }
+  function addCourse() {
+    const input = document.querySelector("[data-ag-course-new]");
+    const name = (input?.value || "").replace(/\s+/g, " ").trim();
+    if (!name || !A.courses) return;
+    if (A.courses.list.some((item) => item.toLowerCase() === name.toLowerCase())) { toast("Already in the list.", "error"); return; }
+    A.courses.list.push(name.slice(0, 60));
+    renderCourses();
+    document.querySelector("[data-ag-course-new]")?.focus();
+  }
+  window.deskCourses = { open: openCourses };
+  const restoredText = (r) => `${r.leads.added} prospect(s) added, ${r.leads.updated} updated, ${r.leads.kept} already up to date.`;
   // The admin's list of this PC's accounts: open one, give a new password.
   async function openAccounts() {
     try {
@@ -680,21 +727,21 @@ function showPanel(name) {
       event.preventDefault();
       const file = upload.file.files[0];
       if (!file) return;
-      if (file.size > 100 * 1024 * 1024) { toast("Fichier trop lourd (100 Mo maximum).", "error"); return; }
+      if (file.size > 100 * 1024 * 1024) { toast("File too large (100 MB max.)", "error"); return; }
       const button = upload.querySelector("button");
       button.disabled = true;
-      button.textContent = "Ajout…";
+      button.textContent = "Copying…";
       try {
         const response = await fetch(`/api/agent/media?name=${encodeURIComponent(file.name)}`, { method: "POST", headers: { "X-CMCG-Desk": "1", "Content-Type": "application/octet-stream" }, body: file });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || `Erreur ${response.status}`);
-        toast(`« ${data.item.name} » copié dans le dossier des médias.`, "good");
+        toast(`"${data.item.name}" copied to the media folder.`, "good");
         await refresh();
         openSettings();
       } catch (error) {
         toast(error.message, "error");
         button.disabled = false;
-        button.textContent = "Copier dans le dossier";
+        button.textContent = "Copy to folder";
       }
       return;
     }
@@ -792,9 +839,9 @@ function showPanel(name) {
     }
     if (act === "media-open") { call("/api/agent/media/open", { method: "POST", body: {} }).catch((error) => toast(error.message, "error")); return; }
     if (act === "media-folder") {
-      const path = window.prompt("Chemin complet du dossier des médias (ex. : G:\\Mon Drive\\CMCG Médias) :", A.status?.mediaDir || "");
+      const path = window.prompt("Full path of the media folder (e.g. G:\\My Drive\\CMCG Media):", A.status?.mediaDir || "");
       if (!path) return;
-      try { await call("/api/agent/media/folder", { method: "POST", body: { path } }); toast("Dossier des médias changé.", "good"); await refresh(); openSettings(); } catch (error) { toast(error.message, "error"); }
+      try { await call("/api/agent/media/folder", { method: "POST", body: { path } }); toast("Media folder changed.", "good"); await refresh(); openSettings(); } catch (error) { toast(error.message, "error"); }
       return;
     }
     if (act === "listen-open") { openListen(); return; }
@@ -802,17 +849,41 @@ function showPanel(name) {
     if (act === "open-lead") { A.listenOpen = false; $("#agModal").innerHTML = ""; window.location.hash = `#view=desk&lead=${target.dataset.id}`; return; }
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
+    if (act === "courses-open") { openCourses(); return; }
+    if (act === "course-add") { addCourse(); return; }
+    if (["course-up", "course-down", "course-del"].includes(act) && A.courses) {
+      const i = Number(target.dataset.i);
+      const list = A.courses.list;
+      if (act === "course-del") list.splice(i, 1);
+      else { const j = act === "course-up" ? i - 1 : i + 1; if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]]; }
+      renderCourses();
+      return;
+    }
+    if (act === "courses-reset" && A.courses) { A.courses.list = A.courses.defaults.slice(); renderCourses(); return; }
+    if (act === "courses-save" && A.courses) {
+      const pending = document.querySelector("[data-ag-course-new]")?.value.trim();
+      if (pending) addCourse();
+      target.disabled = true;
+      try {
+        await call("/api/agent/courses", { method: "POST", body: { courses: A.courses.list } });
+        A.courses = null;
+        $("#agModal").innerHTML = "";
+        await window.deskReload?.();
+        toast("Course list saved ✓", "good");
+      } catch (error) { toast(error.message, "error"); target.disabled = false; }
+      return;
+    }
     if (act === "report-preview") { openReportPreview(); return; }
-    if (act === "notify") { A.notifyAsked = false; askNotifications(); toast("Autorisez les notifications quand la fenêtre le demande."); return; }
+    if (act === "notify") { A.notifyAsked = false; askNotifications(); toast("Allow notifications when the window asks."); return; }
     if (act === "backups-open") { try { await call("/api/agent/backups/open", { method: "POST" }); } catch (error) { toast(error.message, "error"); } return; }
     if (act === "backups-now") {
-      try { await call("/api/agent/backups/now", { method: "POST" }); await refresh(); openSettings(); toast("Sauvegarde du jour écrite ✓", "good"); } catch (error) { toast(`Pas sauvegardé : ${error.message}`, "error"); }
+      try { await call("/api/agent/backups/now", { method: "POST" }); await refresh(); openSettings(); toast("Today's backup written ✓", "good"); } catch (error) { toast(`Not backed up: ${error.message}`, "error"); }
       return;
     }
     if (act === "restore-crm") {
       target.disabled = true;
-      try { const r = await call("/api/agent/restore/crm", { method: "POST" }); toast(`Depuis le CRM : ${restoredText(r)}`, "good"); setTimeout(() => window.location.reload(), 1500); }
-      catch (error) { toast(`Pas récupéré : ${error.message}`, "error"); target.disabled = false; }
+      try { const r = await call("/api/agent/restore/crm", { method: "POST" }); toast(`From the CRM: ${restoredText(r)}`, "good"); setTimeout(() => window.location.reload(), 1500); }
+      catch (error) { toast(`Not restored: ${error.message}`, "error"); target.disabled = false; }
       return;
     }
     if (act === "reconnect") { $("#agModal").innerHTML = ""; renderSetup(); return; }
@@ -848,15 +919,17 @@ function showPanel(name) {
       try {
         const data = JSON.parse(await backup.files[0].text());
         const r = await call("/api/agent/restore/file", { method: "POST", body: { data } });
-        toast(`Sauvegarde importée : ${restoredText(r)}`, "good");
+        toast(`Backup imported: ${restoredText(r)}`, "good");
         setTimeout(() => window.location.reload(), 1500);
-      } catch (error) { toast(`Pas importé : ${error instanceof SyntaxError ? "ce fichier n'est pas une sauvegarde .json" : error.message}`, "error"); }
+      } catch (error) { toast(`Not imported: ${error instanceof SyntaxError ? "this file is not a .json backup" : error.message}`, "error"); }
       backup.value = "";
     }
     const file = event.target.closest("[data-ag-contacts]");
     if (file?.files?.[0]) { await readContacts(file.files[0]); file.value = ""; }
   });
   document.addEventListener("input", (event) => {
+    const course = event.target.closest("[data-ag-course]");
+    if (course && A.courses) { A.courses.list[Number(course.dataset.agCourse)] = course.value; return; }
     const field = event.target.closest("[data-ag-phone]");
     if (!field || !A.capture) return;
     const item = A.capture.items[Number(field.dataset.agPhone)];
@@ -864,6 +937,9 @@ function showPanel(name) {
     if (A.capture.mode === "import" && A.capture.preview) { A.capture.preview = null; const btn = document.querySelector('[data-ag="imp-save"]'); if (btn) { btn.outerHTML = `<button type="button" class="ag-btn is-primary" data-ag="imp-check">Vérifier</button>`; } document.querySelector(".ag-imp-preview")?.remove(); }
     const digits = field.value.replace(/\D/g, "");
     if (digits.length >= 9 && !item.pick) { item.pick = true; const box = document.querySelector(`[data-ag-pick="${field.dataset.agPhone}"]`); if (box) box.checked = true; }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target.closest?.("[data-ag-course-new]")) { event.preventDefault(); addCourse(); }
   });
   document.addEventListener("paste", (event) => {
     if (!A.capture) return;

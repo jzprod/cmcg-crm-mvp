@@ -130,6 +130,9 @@ Dans la fenêtre d'un prospect (bouton rose **Options** au bout de sa ligne), pa
 - L'historique du prospect note « Message … ouvert dans WhatsApp » : cela ne prouve pas que le message a été envoyé.
 - Les textes, l'adresse et les liens viennent du CRM (réglés par l'administrateur). Le PC les reçoit dans l'heure, ou tout de suite avec **CRM synchronisé** → **Synchroniser maintenant**.
 
+### Liste des formations (crayon à côté de « Formation »)
+Le crayon ✎ à côté du titre de colonne « Formation » (ou ⚙ → *Edit course list*) ouvre la liste des formations de ce PC : ajouter, retirer, changer l'ordre, puis *Save*. Pas besoin de nouvelle installation. Liste de base : RH, RH Executive, Compta, Compta complète, Cours de soutien. Les prospects déjà saisis gardent leur formation. La fenêtre ⚙ des réglages est en anglais.
+
 ### Mes messages rapides (bouton ✈ sur la ligne)
 
 Chaque agente crée **ses propres messages** : ceux qu'elle envoie souvent (localisation, horaires, prix, documents à apporter…).
