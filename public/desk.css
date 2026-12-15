@@ -4,9 +4,8 @@
    in discussion, indigo = appointment, amber = callback/attention, green =
    confirmed/registered, red = urgent problem. Built for long working sessions.
    Two themes, chosen in the header and kept in this browser (public/theme.js puts
-   data-theme on <html>): "Rose" (above, the default) and "CMCG", the logo's colours:
-   royal blue for the main action and what is selected, green for progress, orange
-   for what is new. The "--dk-pink*" names are historical: they hold the main accent. */
+   data-theme on <html>): "CMCG" (the default), the logo's colours with green first,
+   and "Rose" (above), pink and light blue. The "--dk-pink*" names are historical: they hold the main accent. */
 :root {
   --dk-bg: #f8f7fb; --dk-card: #ffffff; --dk-line: #e7e5ef; --dk-line-2: #f2f0f7; --dk-surface: #faf8fc; --dk-btn-line: #e0dcea;
   --dk-ink: #1b1f3b; --dk-ink-2: #4a4f6e; --dk-mute: #686d8b; --dk-title: #0f1f3d;
@@ -25,21 +24,25 @@
   --dk-shade: 49, 28, 66; --dk-deep: 60, 22, 66; --dk-veil: 52, 24, 56;
   --dk-radius: 14px; --dk-shadow: 0 1px 2px rgba(var(--dk-shade), .05), 0 6px 18px rgba(var(--dk-shade), .06);
 }
-/* CMCG theme: logo colours (royal blue #27387F, green #0F8A44, orange #E6883D), navy
-   ink, cool blue-white surfaces. Every text pair keeps at least 4.5:1 contrast. */
+/* CMCG theme (the default): logo colours, green first (green #0F8A44 for the main
+   action and what is selected, royal blue #27387F for links and focus, orange #E6883D
+   for what is new), navy ink, light green-white surfaces. Every text pair keeps at
+   least 4.5:1 contrast. */
 :root[data-theme="cmcg"] {
-  --dk-bg: #f4f6fb; --dk-line: #e1e6f0; --dk-line-2: #eef1f7; --dk-surface: #f6f8fc; --dk-btn-line: #d9dfec;
-  --dk-ink: #0e1a3d; --dk-ink-2: #3c4a6e; --dk-mute: #5a6582; --dk-title: #0e1a3d;
-  --dk-pink: #27387f; --dk-pink-d: #17235a; --dk-pink-2: #6a7cd1; --dk-pink-bg: #eef1f9; --dk-pink-line: #cdd5ee;
-  --dk-pink-soft: #e4e9f7; --dk-pink-faint: #dfe5f5; --dk-pink-ink: #27387f; --dk-wash: #f7f9fe; --dk-row-hover: #f3f6fc;
-  --dk-pink-rgb: 39, 56, 127; --dk-pink-2-rgb: 106, 124, 209;
-  --dk-sky-wash: #f1f4fb; --dk-sky-faint: #dce3f3; --dk-sky-ink: #1f2d6b; --dk-head-rule: #d5dcef;
+  --dk-bg: #f3f8f5; --dk-line: #dce9e1; --dk-line-2: #ecf4ef; --dk-surface: #f5faf7; --dk-btn-line: #d2e2d8;
+  --dk-ink: #0e1a3d; --dk-ink-2: #3c4a6e; --dk-mute: #56637f; --dk-title: #0e1a3d;
+  --dk-pink: #0d7d3e; --dk-pink-d: #0a5f2f; --dk-pink-2: #34b36a; --dk-pink-bg: #eaf6ef; --dk-pink-line: #bfe3cd;
+  --dk-pink-soft: #dcf0e4; --dk-pink-faint: #d3ecdc; --dk-pink-ink: #0a5f2f; --dk-wash: #f5fbf7; --dk-row-hover: #eff8f2;
+  --dk-pink-rgb: 13, 125, 62; --dk-pink-2-rgb: 52, 179, 106;
+  --dk-sky: #27387f; --dk-sky-d: #17235a; --dk-sky-2: #6a7cd1; --dk-sky-bg: #e8ecf8; --dk-sky-line: #cdd5ee;
+  --dk-sky-wash: #f1f4fb; --dk-sky-faint: #dce3f3; --dk-sky-ink: #1f2d6b; --dk-head-rule: #c9e5d3;
   --dk-new: #9a4a12; --dk-new-bg: #fdeee0; --dk-new-rgb: 154, 74, 18; --dk-hot: linear-gradient(90deg, #c2410c, #9a3412);
-  --dk-head-bg: linear-gradient(100deg, #e6ebf8 0%, #ffffff 52%, #e4f3e9 100%); --dk-head-line: #dde3f1;
-  --dk-hero-bg: linear-gradient(110deg, #eef1f9 0%, #ffffff 50%, #fdf1e6 100%);
-  --dk-bar: linear-gradient(90deg, #0f8a44, #27387f); --dk-bar-soft: linear-gradient(90deg, #6cc48f, #8d9be0); --dk-bar-solid: #8d9be0;
-  --dk-party-text: linear-gradient(90deg, #27387f, #0f8a44);
-  --dk-shade: 14, 26, 61; --dk-deep: 14, 26, 61; --dk-veil: 14, 26, 61;
+  --dk-green: #0f6b4f; --dk-green-bg: #e3f4ee;
+  --dk-head-bg: linear-gradient(100deg, #d9f0e2 0%, #ffffff 58%, #e6ebf8 100%); --dk-head-line: #d3e8da;
+  --dk-hero-bg: linear-gradient(110deg, #e3f4ea 0%, #ffffff 55%, #fdf1e6 100%);
+  --dk-bar: linear-gradient(90deg, #0f8a44, #34b36a 70%, #27387f); --dk-bar-soft: linear-gradient(90deg, #6cc48f, #9fd8b6 70%, #8d9be0); --dk-bar-solid: #6cc48f;
+  --dk-party-text: linear-gradient(90deg, #0d7d3e, #27387f);
+  --dk-shade: 12, 44, 30; --dk-deep: 12, 44, 30; --dk-veil: 10, 36, 26;
 }
 .desk-root {
   color: var(--dk-ink); font-size: 14px; line-height: 1.45;
@@ -826,7 +829,7 @@ button.dk-cstep:hover, button.dk-cstep:focus-visible { border-color: var(--t); b
 .dk-theme button:focus-visible { outline: 2px solid var(--dk-sky-2); outline-offset: 1px; }
 .dk-theme i { width: 16px; height: 16px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, .12); }
 .dk-theme .is-rose i { background: conic-gradient(#db2777 0 50%, #38bdf8 0); }
-.dk-theme .is-cmcg i { background: conic-gradient(#27387f 0 50%, #e6883d 0 75%, #0f8a44 0); }
+.dk-theme .is-cmcg i { background: conic-gradient(#0f8a44 0 60%, #e6883d 0 78%, #27387f 0); }
 @media (max-width: 760px) { .dk-theme span { display: none; } .desk-root .dk-theme button { min-height: 34px; padding: 4px 9px; } }
 /* CMCG theme: the real logo in place of the "C". */
 :root[data-theme="cmcg"] .dk-logo { width: 92px; background: #fff url("/cmcg-logo.png") center / 86px auto no-repeat; color: transparent; font-size: 0; box-shadow: inset 0 0 0 1px var(--dk-line), 0 2px 6px rgba(var(--dk-shade), .1); }

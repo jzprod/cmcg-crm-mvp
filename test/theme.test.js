@@ -40,7 +40,8 @@ test("Themes: every colour token used by the Desk and the agent app is defined; 
   assert.deepEqual(missing, [], "tokens used but not defined in :root");
   const extra = Object.keys(block(deskCss, ':root[data-theme="cmcg"]')).filter((name) => !(name in rose));
   assert.deepEqual(extra, [], "the CMCG theme defines tokens the default theme does not have");
-  assert.equal(cmcg["--dk-pink"], "#27387f", "main accent = CMCG royal blue (logo)");
+  assert.equal(cmcg["--dk-pink"], "#0d7d3e", "main accent = CMCG green (logo), green before blue");
+  assert.equal(cmcg["--dk-sky"], "#27387f", "links and focus = CMCG royal blue (logo)");
   assert.match(cmcg["--dk-bar"], /#0f8a44/, "progress bars use the logo's green");
   assert.equal(rose["--dk-pink"], "#db2777", "the original theme is unchanged");
   assert.match(agentCss, /:root\[data-theme="cmcg"\] \.ag-logo/, "the agent app shows the logo in the CMCG theme");
@@ -64,7 +65,7 @@ test("Themes: text stays readable (contrast 4.5:1 or more) in both themes", () =
   }
 });
 
-test("Themes: the choice is kept in this browser; anything unknown falls back to the original colours", () => {
+test("Themes: CMCG colours by default; the choice is kept in this browser; anything unknown means CMCG", () => {
   const code = read("public/theme.js");
   function boot(stored) {
     const attrs = {};
@@ -84,13 +85,14 @@ test("Themes: the choice is kept in this browser; anything unknown falls back to
     return { theme: window.CMCGTheme, attrs, store, listeners };
   }
   const fresh = boot(undefined);
-  assert.equal(fresh.theme.get(), "rose", "default: the original colours");
-  assert.equal(fresh.attrs["data-theme"], undefined);
-  assert.equal(fresh.theme.set("cmcg"), "cmcg");
+  assert.equal(fresh.theme.get(), "cmcg", "default: the CMCG logo colours");
   assert.equal(fresh.attrs["data-theme"], "cmcg");
-  assert.equal(fresh.store["cmcg-theme"], "cmcg");
-  assert.equal(fresh.theme.set("violet"), "rose", "an unknown name means the original theme");
+  assert.equal(fresh.theme.set("rose"), "rose");
   assert.equal(fresh.attrs["data-theme"], undefined);
+  assert.equal(fresh.store["cmcg-theme"], "rose");
+  assert.equal(boot("rose").theme.get(), "rose", "a saved Rose choice is kept");
+  assert.equal(fresh.theme.set("violet"), "cmcg", "an unknown name means the CMCG theme");
+  assert.equal(fresh.attrs["data-theme"], "cmcg");
   const again = boot("cmcg");
   assert.equal(again.theme.get(), "cmcg", "applied before the page is drawn");
   assert.equal(again.attrs["data-theme"], "cmcg");

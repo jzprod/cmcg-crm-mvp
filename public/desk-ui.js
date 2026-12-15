@@ -556,7 +556,7 @@
   }
   // Screen colours: the original rose / light blue, or the CMCG logo colours. The
   // choice is kept in this browser by public/theme.js (absent: no switch shown).
-  const THEMES = [["rose", "Rose", "Couleurs rose et bleu ciel"], ["cmcg", "CMCG", "Couleurs du logo CMCG : bleu, vert et orange"]];
+  const THEMES = [["cmcg", "CMCG", "Couleurs du logo CMCG : vert, bleu et orange"], ["rose", "Rose", "Couleurs rose et bleu ciel"]];
   function themeSwitch() {
     if (!window.CMCGTheme) return "";
     const current = window.CMCGTheme.get();
@@ -1036,7 +1036,7 @@
     const week = D.data.stats?.progress?.weeklyRdv;
     const rank = todayCount <= 1 ? "Premier RDV de la journée" : `${todayCount}ᵉ RDV aujourd'hui`;
     const colours = window.CMCGTheme?.get() === "cmcg"
-      ? ["#27387f", "#4a5cb8", "#e6883d", "#f4b57e", "#0f8a44", "#6cc48f", "#fbbf24"]
+      ? ["#0f8a44", "#34b36a", "#6cc48f", "#e6883d", "#0d7d3e", "#27387f", "#fbbf24"]
       : ["#f472b6", "#db2777", "#7dd3fc", "#38bdf8", "#fbbf24", "#a78bfa", "#34d399"];
     const rnd = (min, max) => min + Math.random() * (max - min);
     const bits = calm ? "" : Array.from({ length: 110 }, (_, i) => `<i style="--x:${rnd(0, 100).toFixed(1)}vw;--s:${rnd(-14, 14).toFixed(1)}vw;--r:${Math.round(rnd(-900, 900))}deg;--t:${Math.round(rnd(1500, 2600))}ms;--d:${Math.round(rnd(0, 500))}ms;width:${Math.round(rnd(7, 13))}px;height:${Math.round(rnd(9, 18))}px;background:${colours[i % colours.length]};border-radius:${i % 4 === 0 ? "50%" : "2px"}"></i>`).join("");
