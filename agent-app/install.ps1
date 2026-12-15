@@ -53,6 +53,16 @@ $desktop.WorkingDirectory = $app
 $desktop.IconLocation = "$env:WINDIR\System32\shell32.dll,160"
 $desktop.Save()
 
+# 3b. The agent's own zip holds her key (cmcg-agent-cle.txt): the app connects by
+#     itself at first start, then deletes the file. A generic zip has none.
+$keyFile = Join-Path $source "cmcg-agent-cle.txt"
+if (Test-Path $keyFile) {
+  $appHome = Join-Path $env:LOCALAPPDATA "CMCG-Agent"
+  New-Item -ItemType Directory -Force -Path $appHome | Out-Null
+  Copy-Item $keyFile (Join-Path $appHome "cmcg-agent-cle.txt") -Force
+  Write-Host "Cle de l'agente trouvee : connexion automatique au CRM." -ForegroundColor Green
+}
+
 # 4. Start now and open the window.
 Start-Process "$env:WINDIR\System32\wscript.exe" -ArgumentList "`"$app\open.vbs`""
 Write-Host "Installe. L'application s'ouvre : collez l'adresse du CRM et la cle de l'agent." -ForegroundColor Green

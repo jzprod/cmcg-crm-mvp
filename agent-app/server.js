@@ -227,6 +227,57 @@ async function runSync({ full = false } = {}) {
 function scheduleSync(delayMs = Math.max(1, Number(config.syncEveryMinutes || 10)) * 60 * 1000) {
   setTimeout(() => { runSync().catch(() => {}).finally(() => scheduleSync()); }, delayMs).unref();
 }
+// Connects this PC with a key the CRM accepted (setup screen or key file).
+async function connectTo(crmUrl, key, fresh, adminLogin) {
+  const sameCrm = config.crmUrl === crmUrl && config.agent?.id === fresh.agent.id;
+  config = {
+    ...(config.adminLogin ? { adminLogin: config.adminLogin } : {}), ...(config.laptopId ? { laptopId: config.laptopId } : {}),
+    crmUrl, key, agent: fresh.agent, codes: fresh.codes || [], programs: fresh.programs || [], desk: fresh.desk || {},
+    reportEveryMinutes: fresh.reportEveryMinutes || 5, syncEveryMinutes: fresh.syncEveryMinutes || 10, configAt: new Date().toISOString(),
+  };
+  if (adminLogin && !config.adminLogin) config.adminLogin = adminLogin;
+  if (!sameCrm) { delete state.meta.syncedUpTo; delete state.meta.fullSyncAt; } // another CRM: the next sync sends everything
+  store.writeConfig(config);
+  applyConfig();
+  save({ report: false });
+  if (!listenerPaused) listener.start();
+  await sendReport();
+  runSync().catch(() => {});
+}
+// The key file shipped in the agent's own zip (cmcg-agent-cle.txt, copied here by
+// install.ps1): the PC connects by itself, nobody types the key. Once connected the
+// file is deleted (the key then lives only in config.json, like a typed one).
+const KEY_FILE = path.join(store.dir, "cmcg-agent-cle.txt");
+function readKeyFile() {
+  let text = "";
+  try { text = fs.readFileSync(KEY_FILE, "utf8"); } catch { return null; }
+  const get = (name) => (text.match(new RegExp(`^\\s*${name}\\s*[=:]\\s*(\\S+)`, "mi")) || [])[1] || "";
+  const [salt, hash] = get("ADMIN").split(":");
+  return {
+    crmUrl: get("CRM"), key: get("CLE"),
+    adminLogin: /^[a-f0-9]{32}$/.test(salt || "") && /^[a-f0-9]{64}$/.test(hash || "") ? { salt, hash } : null,
+  };
+}
+let autoConnecting = false;
+async function autoConnect() {
+  if (autoConnecting) return;
+  if (configured()) { try { fs.unlinkSync(KEY_FILE); } catch {} return; }
+  const file = readKeyFile();
+  if (!file?.crmUrl || !file.key) return;
+  autoConnecting = true;
+  try {
+    const crmUrl = Crm.baseUrl(file.crmUrl);
+    const fresh = await Crm.fetchConfig(crmUrl, file.key);
+    if (configured()) return; // connected by hand meanwhile
+    await connectTo(crmUrl, file.key, fresh, file.adminLogin);
+    try { fs.unlinkSync(KEY_FILE); } catch {}
+    log(`connecté automatiquement au CRM avec la clé de ${fresh.agent.name}`);
+  } catch (error) {
+    log(`connexion automatique : ${error.status === 401 ? "clé refusée par le CRM (invalide ou révoquée)" : error.message}`);
+  } finally {
+    autoConnecting = false;
+  }
+}
 async function refreshConfig() {
   if (!configured()) return;
   try {
@@ -666,20 +717,7 @@ async function handleAgent(req, res, url, session) {
     if (config.agent?.id && fresh.agent.id !== config.agent.id && deskLeads().length) {
       return send(res, 409, { error: `Cette clé appartient à ${fresh.agent.name}, mais ce PC contient les prospects de ${config.agent.name}. Utilisez la clé de ${config.agent.name}.` });
     }
-    const sameCrm = config.crmUrl === crmUrl && config.agent?.id === fresh.agent.id;
-    config = {
-      ...(config.adminLogin ? { adminLogin: config.adminLogin } : {}), ...(config.laptopId ? { laptopId: config.laptopId } : {}),
-      crmUrl, key, agent: fresh.agent, codes: fresh.codes || [], programs: fresh.programs || [], desk: fresh.desk || {},
-      reportEveryMinutes: fresh.reportEveryMinutes || 5, syncEveryMinutes: fresh.syncEveryMinutes || 10, configAt: new Date().toISOString(),
-    };
-    if (firstAdmin) config.adminLogin = await Auth.hashPassword(body.adminPassword);
-    if (!sameCrm) { delete state.meta.syncedUpTo; delete state.meta.fullSyncAt; } // another CRM: the next sync sends everything
-    store.writeConfig(config);
-    applyConfig();
-    save({ report: false });
-    if (!listenerPaused) listener.start();
-    await sendReport();
-    runSync().catch(() => {});
+    await connectTo(crmUrl, key, fresh, firstAdmin ? await Auth.hashPassword(body.adminPassword) : null);
     const payload = { ok: true, agent: config.agent, report: reportStatus };
     // Whoever connected this PC is its admin in this window.
     if (!session) return startSession(res, { role: "admin", username: Auth.ADMIN, name: "Admin", agentId: activeAgentId() }, 200, payload);
@@ -820,6 +858,10 @@ server.listen(PORT, HOST, () => {
   // to give prospects to, and its first run picks up the last 12 hours anyway.
   if (!listenerPaused && configured()) listener.start();
   if (configured()) refreshConfig().then(() => sendReport()).catch(() => {});
+  // A key file from the installer: connect now, and retry every minute (no internet yet).
+  autoConnect().catch(() => {});
+  const retry = setInterval(() => { if (configured()) clearInterval(retry); else autoConnect().catch(() => {}); }, 60 * 1000);
+  retry.unref();
   // Detailed sync: 30 s after start, then every 10 minutes (does nothing until connected).
   scheduleSync(30 * 1000);
   // Both do nothing until the app is connected to the CRM.

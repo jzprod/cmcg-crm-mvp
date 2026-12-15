@@ -50,6 +50,8 @@ Une clé par PC, celle de l'agente qui l'utilise. Une autre agente sur le même 
    - **Connecter**. Le premier rapport part tout de suite : il apparaît dans le CRM (Agent reports) en moins d'une minute, suivi de la copie des prospects.
 6. Chaque agente crée ensuite **son accès** (ci-dessous).
 
+**Zip personnel de l'agente** (`cmcg-agent-souad.zip`, `cmcg-agent-wiam.zip`…) : il contient déjà sa clé et le mot de passe admin (fichier `cmcg-agent-cle.txt`). L'étape 5 se fait toute seule : après l'installation, l'application se connecte au CRM, efface ce fichier et affiche directement l'écran de connexion. Sans internet, elle réessaie chaque minute. Ne donnez ce zip qu'à cette agente : la clé est dedans. L'administrateur le prépare avec `agent-app\pack.ps1 -Agent souad -KeyFile dist\keys\souad.txt` (lignes `CRM=…`, `CLE=…`, et `ADMIN=…` facultatif).
+
 Une réinstallation ou une mise à jour (relancer `install.ps1` avec un nouveau zip) **ne touche jamais** aux données de l'agente. Une fenêtre CMCG Agent restée ouverte charge la nouvelle version toute seule dans les secondes qui suivent (jamais pendant que l'agente tape).
 
 ### Comptes et mots de passe

@@ -963,3 +963,45 @@ test("Logins on the laptop: each agent's own access linked in the CRM, the admin
   const reports = (await json(`${crm}/api/agent-reports`, { headers: ADMIN })).data;
   assert.ok(["ag_s", "ag_w", nadiaAgent.id].every((id) => reports.agents.find((agent) => agent.id === id)?.health), "a counts report for every agent of the PC");
 });
+
+test("Key file from the agent's zip: the PC connects by itself, the key file is then deleted; a refused key leaves the setup screen", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-keyfile-"));
+  const crmFile = path.join(dir, "crm.json");
+  fs.writeFileSync(crmFile, JSON.stringify(crmState()));
+  const children = [];
+  t.after(() => { children.forEach((child) => child.kill()); fs.rmSync(dir, { recursive: true, force: true }); });
+  const crmPort = await freePort();
+  children.push(await startProcess(path.join(__dirname, "..", "server.js"), {
+    PORT: String(crmPort), CRM_DATA_FILE: crmFile, CRM_USER: "admin", CRM_PASSWORD: "admin-secret",
+    DB_HOST: "", DB_USER: "", DB_PASSWORD: "", DB_NAME: "", SALES_DESK_DISABLED: "",
+  }, "CMCG CRM running"));
+  const crm = `http://127.0.0.1:${crmPort}`;
+  const made = await json(`${crm}/api/agent-app-keys`, { method: "POST", headers: { ...ADMIN, "X-CMCG-Desk": "1" }, body: { agentId: "ag_w" } });
+  assert.equal(made.status, 201, made.data.error);
+  const admin = await Auth.hashPassword("admin-pass-1");
+  const startApp = async (name, keyText) => {
+    const home = path.join(dir, name);
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(home, "cmcg-agent-cle.txt"), keyText);
+    const port = await freePort();
+    children.push(await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+      CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: path.join(dir, "none.db"), CMCG_AGENT_TEST_APP: "",
+      CMCG_AGENT_MEDIA_DIR: path.join(dir, `media-${name}`),
+    }, "CMCG Agent"));
+    return { home, app: `http://127.0.0.1:${port}` };
+  };
+
+  const good = await startApp("wiam-pc", `# CMCG Agent : clé de wiam\r\nCRM=${crm}\r\nCLE=${made.data.key}\r\nADMIN=${admin.salt}:${admin.hash}\r\n`);
+  const status = await waitFor(async () => { const s = (await json(`${good.app}/api/agent/status`)).data; return s.configured ? s : null; });
+  assert.ok(status, "connected without anyone typing the key");
+  assert.deepEqual([status.adminSet, status.needAdmin], [true, false], "the admin password came with the file");
+  assert.ok(await waitFor(() => !fs.existsSync(path.join(good.home, "cmcg-agent-cle.txt"))), "the key file is deleted once connected");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(good.home, "config.json"), "utf8")).agent.id, "ag_w");
+  const login = await json(`${good.app}/api/auth/login`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { username: "admin", password: "admin-pass-1" } });
+  assert.equal(login.status, 200, login.data.error);
+
+  const bad = await startApp("lost-pc", `CRM=${crm}\nCLE=cmcg_wrong\n`);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.equal((await json(`${bad.app}/api/agent/status`)).data.configured, false, "a refused key does not connect");
+  assert.ok(fs.existsSync(path.join(bad.home, "cmcg-agent-cle.txt")), "and the file stays for a retry");
+});
