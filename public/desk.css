@@ -790,6 +790,9 @@ a.dk-btn, a.dk-mini { text-decoration: none; }
 .dk-win .dk-picks.is-out .dk-pick small { align-self: start; font-size: 12px; }
 .dk-win .dk-picks.is-out .dk-pick kbd { top: 8px; right: 8px; }
 @media (max-width: 900px) { .dk-win .dk-picks.is-out { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.dk-picks-mine { border-top-style: solid; }
+.dk-pick.is-add { border-style: dashed; background: var(--dk-wash); }
+.dk-pick.is-add b { color: var(--dk-pink-d); }
 .dk-win.is-sheet .dk-picks.is-out { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .dk-win.is-sheet .dk-picks.is-out .dk-pick { grid-template-columns: 38px minmax(0, 1fr); padding: 10px; }
 .dk-win.is-sheet .dk-picks.is-out .dk-pick-ico { width: 38px; height: 38px; margin: 0; }

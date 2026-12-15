@@ -535,9 +535,9 @@ function showPanel(name) {
       <div class="ag-modal-head"><h2>Settings for this PC</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Close</button></div>
       <dl class="ag-dl"><dt>Open account</dt><dd>${esc(u.agentName || "")} ${admin ? "(opened by the admin)" : `(${esc(u.username || "")})`}</dd><dt>App key</dt><dd>${esc(s.agent?.name || "")}</dd><dt>CRM</dt><dd>${esc(s.crmHost)}</dd><dt>Known ad codes</dt><dd>${s.codes}</dd>
         <dt>Data on this PC</dt><dd>${esc(s.dataDir)}</dd><dt>Version</dt><dd>${esc(s.version)}</dd></dl>
-      <section class="ag-backup"><h3>Training courses</h3>
-        <p class="ag-muted">The list in the "Formation" field, in your order. Add, remove or reorder courses here, no new install needed.</p>
-        <div class="ag-foot" style="justify-content:flex-start"><button type="button" class="ag-btn is-primary" data-ag="courses-open">Edit course list</button></div></section>
+      <section class="ag-backup"><h3>Training courses and statuses</h3>
+        <p class="ag-muted">The list in the "Formation" field, and your own statuses in the status window. Edit them here, no new install needed.</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="courses-open">Edit course list</button><button type="button" class="ag-btn is-primary" data-ag="statuses-open">Edit my statuses</button></div></section>
       ${filesHtml(s)}
       <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap">
         ${admin ? `<a class="ag-btn" href="/api/agent/backup">Download a backup</a>` : ""}
@@ -597,6 +597,42 @@ function showPanel(name) {
     document.querySelector("[data-ag-course-new]")?.focus();
   }
   window.deskCourses = { open: openCourses };
+  // The agents' own statuses, shown in the status window under « Mes statuts ».
+  async function openStatuses() {
+    try {
+      const data = await call("/api/agent/statuses");
+      A.statuses = data.statuses.map((item) => ({ ...item }));
+      renderStatuses();
+      setTimeout(() => document.querySelector("[data-ag-status-new]")?.focus(), 50);
+    } catch (error) { toast(error.message, "error"); }
+  }
+  const DAY_CHOICES = [[0, "No follow-up"], [1, "Follow up in 1 day"], [2, "Follow up in 2 days"], [3, "Follow up in 3 days"], [7, "Follow up in 1 week"], [14, "Follow up in 2 weeks"], [30, "Follow up in 1 month"]];
+  const daySelect = (value, attrs) => `<select class="ag-status-days" ${attrs}>${DAY_CHOICES.map(([days, label]) => `<option value="${days}" ${Number(value) === days ? "selected" : ""}>${label}</option>`).join("")}${DAY_CHOICES.some(([days]) => days === Number(value)) ? "" : `<option value="${Number(value)}" selected>Follow up in ${Number(value)} days</option>`}</select>`;
+  function renderStatuses() {
+    const list = A.statuses;
+    if (!list) return;
+    const rows = list.map((item, i) => `<li class="ag-course">
+        <span class="ag-course-no">${i + 1}</span>
+        <input class="ag-course-name" data-ag-status="${i}" value="${esc(item.label)}" maxlength="40" aria-label="Status ${i + 1}" />
+        ${daySelect(item.days, `data-ag-status-days="${i}" aria-label="Follow-up for status ${i + 1}"`)}
+        <button type="button" class="ag-btn is-ghost ag-course-del" data-ag="status-del" data-i="${i}" aria-label="Remove ${esc(item.label)}" title="Remove">✕</button></li>`).join("");
+    $("#agModal").innerHTML = `<div class="ag-scrim" data-ag="modal-close"></div><div class="ag-modal is-mid" role="dialog" aria-label="My statuses" lang="en">
+      <div class="ag-modal-head"><h2>My statuses</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Close</button></div>
+      <p class="ag-muted">Your own results after talking to a prospect (e.g. "Will come with a friend"). They show in the status window under « Mes statuts ». The prospect stays in your list as « En discussion »; with a follow-up, a reminder is created.</p>
+      <ol class="ag-courses">${rows || '<li class="ag-muted">No status yet.</li>'}</ol>
+      <div class="ag-course-add"><input data-ag-status-new maxlength="40" placeholder="New status" aria-label="New status" />${daySelect(2, 'data-ag-status-new-days aria-label="Follow-up for the new status"')}<button type="button" class="ag-btn" data-ag="status-add">Add</button></div>
+      <div class="ag-foot"><span class="ag-muted">The CRM's own statuses (RDV, BV…) don't change.</span><button type="button" class="ag-btn is-primary" data-ag="statuses-save">Save</button></div></div>`;
+  }
+  function addStatus() {
+    const input = document.querySelector("[data-ag-status-new]");
+    const label = (input?.value || "").replace(/\s+/g, " ").trim();
+    if (!label || !A.statuses) return;
+    if (A.statuses.some((item) => item.label.toLowerCase() === label.toLowerCase())) { toast("Already in the list.", "error"); return; }
+    A.statuses.push({ label: label.slice(0, 40), days: Number(document.querySelector("[data-ag-status-new-days]")?.value || 0) });
+    renderStatuses();
+    document.querySelector("[data-ag-status-new]")?.focus();
+  }
+  window.deskStatuses = { open: openStatuses };
   const restoredText = (r) => `${r.leads.added} prospect(s) added, ${r.leads.updated} updated, ${r.leads.kept} already up to date.`;
   // The admin's list of this PC's accounts: open one, give a new password.
   async function openAccounts() {
@@ -850,6 +886,21 @@ function showPanel(name) {
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
     if (act === "courses-open") { openCourses(); return; }
+    if (act === "statuses-open") { openStatuses(); return; }
+    if (act === "status-add") { addStatus(); return; }
+    if (act === "status-del" && A.statuses) { A.statuses.splice(Number(target.dataset.i), 1); renderStatuses(); return; }
+    if (act === "statuses-save" && A.statuses) {
+      if (document.querySelector("[data-ag-status-new]")?.value.trim()) addStatus();
+      target.disabled = true;
+      try {
+        await call("/api/agent/statuses", { method: "POST", body: { statuses: A.statuses } });
+        A.statuses = null;
+        $("#agModal").innerHTML = "";
+        await window.deskReload?.();
+        toast("Statuses saved ✓", "good");
+      } catch (error) { toast(error.message, "error"); target.disabled = false; }
+      return;
+    }
     if (act === "course-add") { addCourse(); return; }
     if (["course-up", "course-down", "course-del"].includes(act) && A.courses) {
       const i = Number(target.dataset.i);
@@ -914,6 +965,8 @@ function showPanel(name) {
   document.addEventListener("change", async (event) => {
     const pick = event.target.closest("[data-ag-pick]");
     if (pick && A.capture) { A.capture.items[Number(pick.dataset.agPick)].pick = pick.checked; if (A.capture.mode === "import") A.capture.preview = null; renderCapture(); }
+    const days = event.target.closest("[data-ag-status-days]");
+    if (days && A.statuses) { A.statuses[Number(days.dataset.agStatusDays)].days = Number(days.value); return; }
     const backup = event.target.closest("[data-ag-restore-file]");
     if (backup?.files?.[0]) {
       try {
@@ -930,6 +983,8 @@ function showPanel(name) {
   document.addEventListener("input", (event) => {
     const course = event.target.closest("[data-ag-course]");
     if (course && A.courses) { A.courses.list[Number(course.dataset.agCourse)] = course.value; return; }
+    const status = event.target.closest("[data-ag-status]");
+    if (status && A.statuses) { A.statuses[Number(status.dataset.agStatus)].label = status.value; return; }
     const field = event.target.closest("[data-ag-phone]");
     if (!field || !A.capture) return;
     const item = A.capture.items[Number(field.dataset.agPhone)];
@@ -940,6 +995,7 @@ function showPanel(name) {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target.closest?.("[data-ag-course-new]")) { event.preventDefault(); addCourse(); }
+    if (event.key === "Enter" && event.target.closest?.("[data-ag-status-new]")) { event.preventDefault(); addStatus(); }
   });
   document.addEventListener("paste", (event) => {
     if (!A.capture) return;

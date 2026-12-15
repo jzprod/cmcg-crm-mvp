@@ -1247,3 +1247,44 @@ test("Courses: the Formation list is the PC's own, default RH → Cours de souti
   Backup.merge(fresh, backup);
   assert.deepEqual(fresh.meta.courses, ["X"], "a lost PC's course list comes back with its backup");
 });
+
+test("My statuses: agents add their own statuses in the app; one click labels the prospect, keeps it « En discussion », with a follow-up", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-statuses-"));
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: [], programs: [], desk: {}, reportEveryMinutes: 5 }));
+  const port = await freePort();
+  const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: path.join(dir, "none.db"), CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"),
+  }, "CMCG Agent");
+  t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  assert.deepEqual((await json(`${app}/api/agent/statuses`, { headers: LOCAL })).data.statuses, []);
+  assert.equal((await json(`${app}/api/agent/statuses`, { headers: { "X-CMCG-Desk": "1" } })).status, 401, "behind the login");
+  assert.equal((await json(`${app}/api/agent/statuses`, { method: "POST", headers: LOCAL, body: { statuses: [{ label: "A", days: 1 }, { label: " a ", days: 2 }] } })).status, 400, "no two statuses with the same name");
+  const saved = await json(`${app}/api/agent/statuses`, { method: "POST", headers: LOCAL, body: { statuses: [{ label: "Vient avec une amie", days: 3 }, { label: "Attend son salaire", days: 0 }] } });
+  assert.equal(saved.status, 200, saved.data.error);
+  const [friend, salary] = saved.data.statuses;
+  assert.match(friend.id, /^st_[a-f0-9]{10}$/);
+  assert.deepEqual([friend.days, salary.days], [3, 0]);
+  assert.deepEqual((await json(`${app}/api/desk/data`, { headers: LOCAL })).data.config.customStatuses.map((s) => s.label), ["Vient avec une amie", "Attend son salaire"], "offered in the status window");
+
+  const lead = (await json(`${app}/api/desk/leads`, { method: "POST", headers: LOCAL, body: { phone: "0612345690", name: "Rim" } })).data.lead;
+  const act = await json(`${app}/api/desk/leads/${lead.id}/action`, { method: "POST", headers: LOCAL, body: { action: "custom", statusId: friend.id, rev: lead.rev } });
+  assert.equal(act.status, 200, act.data.error);
+  assert.equal(act.data.lead.status, "contacted", "the real status stays « En discussion » (nothing new for the CRM or Meta)");
+  assert.deepEqual([act.data.lead.waiting.code, act.data.lead.waiting.label], ["perso", "Vient avec une amie"]);
+  const followUps = async () => (await json(`${app}/api/desk/data`, { headers: LOCAL })).data.tasks.filter((task) => task.leadId === lead.id && task.type === "follow_up" && task.status === "open");
+  assert.equal((await followUps()).length, 1, "a follow-up 3 days later");
+  const quiet = await json(`${app}/api/desk/leads/${lead.id}/action`, { method: "POST", headers: LOCAL, body: { action: "custom", statusId: salary.id, rev: act.data.lead.rev } });
+  assert.equal(quiet.data.lead.waiting.label, "Attend son salaire");
+  assert.equal((await followUps()).length, 0, "no follow-up when the status has none (the earlier one is done)");
+  assert.equal((await json(`${app}/api/desk/leads/${lead.id}/action`, { method: "POST", headers: LOCAL, body: { action: "custom", statusId: "st_0000000000", rev: quiet.data.lead.rev } })).status, 400, "a removed status is refused");
+  const busy = await json(`${app}/api/desk/leads/${lead.id}/action`, { method: "POST", headers: LOCAL, body: { action: "no_answer", rev: quiet.data.lead.rev } });
+  assert.equal(busy.data.lead.waiting, null, "any other result ends the label");
+  // Renamed or removed later: prospects keep the label they were given.
+  await json(`${app}/api/agent/statuses`, { method: "POST", headers: LOCAL, body: { statuses: [{ id: salary.id, label: "Attend sa paie", days: 1 }] } });
+  assert.deepEqual((await json(`${app}/api/agent/statuses`, { headers: LOCAL })).data.statuses, [{ id: salary.id, label: "Attend sa paie", days: 1 }], "ids kept when renamed");
+});

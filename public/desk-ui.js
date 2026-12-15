@@ -908,6 +908,14 @@
     pop.style.left = `${Math.max(10, left)}px`;
   }
   const pickButton = ([key, label, tone, keyHint, hint]) => `<button type="button" class="dk-pick is-${tone}" data-dk-pick="${key}"><span class="dk-pick-ico">${ICON[PICK_ICON[key]]}</span><b>${label}</b><small>${hint}</small><kbd title="Raccourci clavier">${keyHint.toUpperCase()}</kbd></button>`;
+  // The agents' own statuses (CMCG Agent app): a label + an optional follow-up.
+  function minePicks() {
+    const mine = D.data.config.customStatuses || [];
+    if (!mine.length && !window.deskStatuses) return "";
+    const buttons = mine.map((item) => `<button type="button" class="dk-pick is-teal" data-dk-custom="${esc(item.id)}"><span class="dk-pick-ico">${ICON.tag}</span><b>${esc(item.label)}</b><small>${item.days ? `Relance dans ${item.days} j` : "Sans relance"}</small></button>`).join("");
+    const add = window.deskStatuses ? `<button type="button" class="dk-pick is-add" data-dk-statuses><span class="dk-pick-ico">${ICON.note}</span><b>${mine.length ? "Modifier" : "Nouveau statut"}</b><small>${mine.length ? "Ajouter, renommer, retirer" : "Créer votre statut"}</small></button>` : "";
+    return `<div class="dk-picks-out dk-picks-mine"><h5>Mes statuts <small>le prospect reste dans votre liste</small></h5><div class="dk-picks is-out is-mine">${buttons}${add}</div></div>`;
+  }
   function popHtml() {
     const lead = byId().get(D.pop.leadId);
     if (!lead) return "";
@@ -924,6 +932,7 @@
       const picks = PICKS.filter((pick) => pick[0] !== "wa_intro" || ["new", "no_answer"].includes(lead.status));
       body = `<p class="dk-pop-q">${fromWa ? `<span class="dk-pop-back">${ICON.wa} De retour de WhatsApp</span>` : ""}Que s'est-il passé avec ${esc(lead.name ? lead.name.split(/\s+/)[0] : "ce prospect")} ?</p>
         <div class="dk-picks${picks.length === 5 ? " is-five" : picks.length > 6 ? " is-many" : ""}">${picks.map((pick) => (pick[0] === "wa_intro" && suggestIntro ? pickButton(pick).replace('class="dk-pick ', 'class="dk-pick is-suggested ') : pickButton(pick))).join("")}</div>
+        ${minePicks()}
         <div class="dk-picks-out"><h5>Ne se qualifie pas <small>le prospect sort de votre liste de travail</small></h5><div class="dk-picks is-out">${OUT_PICKS.map(pickButton).join("")}</div></div>
         <div class="dk-picks-more"><span>Autres :</span>${MORE.map(([key, label]) => `<button type="button" class="dk-pick-mini" data-dk-pick="${key}">${ICON[PICK_ICON[key]]}${label}</button>`).join("")}${fromWa ? `<button type="button" class="dk-link dk-pop-skip" data-dk="pop-close">Rien à noter</button>` : ""}</div>`;
     } else if (step === "rdv") {
@@ -1729,6 +1738,8 @@
         return;
       }
       if (t.closest("[data-dk-skip]")) { D.skip.add(t.closest("[data-dk-skip]").dataset.dkSkip); render(); return; }
+      if (t.closest("[data-dk-custom]")) { await runAction(D.pop.leadId, { action: "custom", statusId: t.closest("[data-dk-custom]").dataset.dkCustom }); return; }
+      if (t.closest("[data-dk-statuses]")) { closePop(); window.deskStatuses?.open(); return; }
       if (t.closest("[data-dk-pick]")) {
         const pick = t.closest("[data-dk-pick]").dataset.dkPick;
         if (DIRECT.has(pick)) { await runAction(D.pop.leadId, { action: pick }); return; }

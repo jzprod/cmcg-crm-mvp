@@ -133,6 +133,9 @@ Dans la fenêtre d'un prospect (bouton rose **Options** au bout de sa ligne), pa
 ### Liste des formations (crayon à côté de « Formation »)
 Le crayon ✎ à côté du titre de colonne « Formation » (ou ⚙ → *Edit course list*) ouvre la liste des formations de ce PC : ajouter, retirer, changer l'ordre, puis *Save*. Pas besoin de nouvelle installation. Liste de base : RH, RH Executive, Compta, Compta complète, Cours de soutien. Les prospects déjà saisis gardent leur formation. La fenêtre ⚙ des réglages est en anglais.
 
+### Mes statuts (fenêtre des statuts → « Mes statuts »)
+Chacun peut créer ses propres statuts (ex. « Vient avec une amie ») : fenêtre des statuts → *Nouveau statut* / *Modifier*, ou ⚙ → *Edit my statuses*. Un nom et une relance (aucune, 1 jour… 1 mois). Un clic sur ce statut met l'étiquette sur le prospect, qui reste « En discussion » dans la liste, et crée la relance. Les vrais statuts du CRM (RDV, BV, Inscrit…) et les envois à Meta ne changent pas. Tout autre résultat (RDV, sans réponse…) enlève l'étiquette.
+
 ### Mes messages rapides (bouton ✈ sur la ligne)
 
 Chaque agente crée **ses propres messages** : ceux qu'elle envoie souvent (localisation, horaires, prix, documents à apporter…).

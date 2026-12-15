@@ -197,7 +197,7 @@ const WAITING = {
   reflexion: { action: "thinking", label: "Va réfléchir", short: "Réfléchit", days: 2 },
 };
 const WAITING_OF_ACTION = Object.fromEntries(Object.entries(WAITING).map(([code, item]) => [item.action, code]));
-const ACTIONS = ["rdv", "bv", "no_answer", "busy", "wa_intro", "callback", "interested", "location_wait", "thinking", "not_interested", "other_city", "wrong_number", "not_qualified", "ad_mistake", "visited", "registered", "reopen", "note"];
+const ACTIONS = ["rdv", "bv", "no_answer", "busy", "wa_intro", "callback", "interested", "location_wait", "thinking", "custom", "not_interested", "other_city", "wrong_number", "not_qualified", "ad_mistake", "visited", "registered", "reopen", "note"];
 const ROLES = new Set(["admin", "manager", "sales"]);
 
 // The zone of the centre. On the sheet a prospect is either in a city of the zone
@@ -221,6 +221,7 @@ const DEFAULT_CONFIG = {
   cities: ["Tanger", OTHER_CITY], // the zone, then "Autre ville" (always last)
   levels: [NO_LEVEL, "2ème année collège", "3ème année collège", "Tronc commun", "1ère année bac", "2ème année bac", "Bac", "Bac+2", "Licence / Bac+3", "Master / Bac+5"],
   extraFormations: [], // interests not (yet) a programme in Groupes & paiements
+  customStatuses: [], // the agents' own statuses (CMCG Agent app): { id, label, days }
   channels: ["Appel entrant", "WhatsApp", "Visite au centre", "Recommandation", "Messenger / Instagram", "Fiche papier", "Autre"],
   lostReasons: ["Prix", "Horaires", "Formation", "Distance", "Projet abandonné", "Autre"],
   hours: { open: "11:00", lastSlot: "19:30", slotMinutes: 30, closedDays: [] },
@@ -282,6 +283,19 @@ function normalizeLevels(input) {
   const first = values.length === FIRST_LEVEL_LIST.length && values.every((level, index) => level === FIRST_LEVEL_LIST[index]);
   return values.length && !first ? values : [...DEFAULT_CONFIG.levels];
 }
+// The agents' own statuses: a label on a prospect they talked to (like « Va réfléchir »),
+// with a follow-up after `days` (0 = none). The real status stays « En discussion ».
+function normalizeCustomStatuses(input) {
+  const out = [];
+  (Array.isArray(input) ? input : []).forEach((item) => {
+    if (!item || typeof item !== "object") return;
+    const id = String(item.id || "");
+    const label = String(item.label ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!/^st_[a-z0-9]{6,16}$/.test(id) || !label || out.some((other) => other.id === id || fold(other.label) === fold(label))) return;
+    out.push({ id, label, days: Math.max(0, Math.min(30, Math.round(Number(item.days) || 0))) });
+  });
+  return out.slice(0, 30);
+}
 function normalizeConfig(input = {}) {
   const src = input && typeof input === "object" ? input : {};
   const list = (key) => {
@@ -295,6 +309,7 @@ function normalizeConfig(input = {}) {
     cities: normalizeCities(src.cities),
     levels: normalizeLevels(src.levels),
     extraFormations: uniqueList(src.extraFormations || [], 80, 80),
+    customStatuses: normalizeCustomStatuses(src.customStatuses),
     channels: list("channels"),
     lostReasons: list("lostReasons"),
     hours: normalizeHours(src.hours),
@@ -803,6 +818,21 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
       for (let i = 0; i < 7 && configOf(state).hours.closedDays.includes(weekdayOf(day)); i += 1) day = addDays(day, 1);
       out.task = newTask(state, lead, { type: "follow_up", dueAt: casaToUtc(`${day}T${configOf(state).presets.tomorrow}`), note: item.label }, actor);
       pushEvent(lead, "waiting", { code, label: item.label, taskId: out.task.id }, actor);
+      break;
+    }
+    case "custom": {
+      const item = configOf(state).customStatuses.find((status) => status.id === clean(payload.statusId, 40));
+      if (!item) throw new DeskError(400, "Statut inconnu (supprimé ?).");
+      recordAttempt(lead, "answered", actor, note);
+      if (["new", "no_answer", "callback", "contacted"].includes(lead.status)) Leads.updateLead(state, lead, { status: "contacted", callbackAt: "" }, actor.by);
+      closeTasks(state, lead, ["callback", "follow_up"], "done", actor, `A répondu : ${item.label}`);
+      lead.waiting = { code: "perso", id: item.id, label: item.label, at: nowIso(nowMs), by: actor.by };
+      if (item.days) {
+        let day = addDays(casaDay(nowMs), item.days);
+        for (let i = 0; i < 7 && configOf(state).hours.closedDays.includes(weekdayOf(day)); i += 1) day = addDays(day, 1);
+        out.task = newTask(state, lead, { type: "follow_up", dueAt: casaToUtc(`${day}T${configOf(state).presets.tomorrow}`), note: item.label }, actor);
+      }
+      pushEvent(lead, "waiting", { code: "perso", label: item.label, taskId: out.task?.id || "" }, actor);
       break;
     }
     case "rdv": {
@@ -1777,7 +1807,8 @@ function leadView(state, lead, nowMs, cache) {
     channel: lead.channel || "", notes: lead.notes || "", interests: lead.interests || [],
     adCode: lead.adCode || "", capture: lead.capture || "", firstMessage: lead.firstMessage || "", lastRecontactAt: lead.lastRecontactAt || "",
     status: lead.status, stage: stageOf(lead), outcome: lead.outcome || null, qualification: lead.qualification || null,
-    waiting: lead.waiting?.code && WAITING[lead.waiting.code] ? { code: lead.waiting.code, at: lead.waiting.at, label: WAITING[lead.waiting.code].short } : null,
+    waiting: lead.waiting?.code && WAITING[lead.waiting.code] ? { code: lead.waiting.code, at: lead.waiting.at, label: WAITING[lead.waiting.code].short }
+      : lead.waiting?.code === "perso" && lead.waiting.label ? { code: "perso", at: lead.waiting.at, label: String(lead.waiting.label).slice(0, 40) } : null,
     nextAction: computeNextAction(state, lead, nowMs), doNotContact: Boolean(lead.doNotContact),
     lost: LOST.has(lead.status) || Boolean(lead.doNotContact), // nothing left to work on: hidden by the focus mode
     archived: Boolean(lead.archived), imported: lead.imported || null, importTags: lead.importTags || [],
@@ -1815,7 +1846,7 @@ function deskPayload(state, actor, nowMs = Date.now()) {
     config: {
       enabled: cfg.enabled, agents: actor.role === "admin" ? cfg.agents : [], cities: cfg.cities, levels: cfg.levels, channels: cfg.channels, lostReasons: cfg.lostReasons,
       hours: cfg.hours, slotCapacity: cfg.slotCapacity, presets: cfg.presets, confirm: cfg.confirm, followUp: cfg.followUp, reminders: cfg.reminders,
-      extraFormations: cfg.extraFormations, rules: cfg.rules, goals: isSupervisor(actor) ? cfg.goals : { team: goalsFor(state, actor.agentId), agents: {} },
+      extraFormations: cfg.extraFormations, customStatuses: cfg.customStatuses, rules: cfg.rules, goals: isSupervisor(actor) ? cfg.goals : { team: goalsFor(state, actor.agentId), agents: {} },
       goalLog: actor.role === "admin" ? cfg.goalLog.slice(-60) : [], permissions: actor.role === "admin" ? cfg.permissions : {},
       center: cfg.center, messages: cfg.messages,
     },
@@ -1849,7 +1880,7 @@ function leadDetail(state, lead, actor) {
 const CSV_COLUMNS = [
   ["Agente", (l, s) => agentName(s, l.agentId)], ["Nom", (l) => l.name], ["Téléphone", (l) => phoneDisplay(l.phone)],
   ["Ville", (l) => l.city], ["Formation", (l) => l.formation], ["Niveau", (l) => l.level], ["Canal", (l) => l.channel],
-  ["Code pub", (l) => l.adCode], ["Étape", (l) => STAGES[stageOf(l)] || ""], ["Statut", (l) => l.status], ["Attente", (l) => WAITING[l.waiting?.code]?.label || ""],
+  ["Code pub", (l) => l.adCode], ["Étape", (l) => STAGES[stageOf(l)] || ""], ["Statut", (l) => l.status], ["Attente", (l) => WAITING[l.waiting?.code]?.label || (l.waiting?.code === "perso" ? l.waiting.label || "" : "")],
   ["Dernier résultat", (l) => OUTCOMES[l.outcome?.code] || ""], ["Raison perdu", (l) => l.lostReason],
   ["RDV", (l) => String(l.appointmentAt || "").replace("T", " ")], ["Rappel", (l) => casaLocal(l.callbackAt).replace("T", " ")],
   ["Prochaine action", (l) => (l.nextAction?.dueAt ? `${l.nextAction.type || ""} ${casaLocal(l.nextAction.dueAt).replace("T", " ")}`.trim() : "")],

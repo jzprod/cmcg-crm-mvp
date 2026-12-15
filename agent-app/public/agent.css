@@ -152,6 +152,11 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
 .ag-course .ag-btn { min-width: 38px; min-height: 38px; padding: 0 8px; font-size: 16px; }
 .ag-course .ag-course-del { color: var(--dk-red); }
 .ag-course-add { display: flex; gap: 8px; margin-bottom: 6px; }
+.ag-status-days { flex: none; height: 38px; padding: 0 8px; border: 1px solid var(--dk-line); border-radius: 8px; background: #fff; color: var(--dk-ink); font: inherit; font-size: 14px; }
+/* The page's general input/select rules set width: 100%: undo it in these rows. */
+.ag-course input.ag-course-name, .ag-course-add input { width: auto; flex: 1 1 200px; }
+.ag-course select.ag-status-days, .ag-course-add select.ag-status-days { width: 190px; flex: 0 0 190px; margin: 0; }
+@media (max-width: 640px) { .ag-course, .ag-course-add { flex-wrap: wrap; } .ag-course select.ag-status-days, .ag-course-add select.ag-status-days { flex: 1 1 100%; width: auto; } }
 .ag-backup { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--dk-line); }
 .ag-backup h3 { margin: 0 0 6px; font-size: 1rem; }
 .ag-backup p { margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }

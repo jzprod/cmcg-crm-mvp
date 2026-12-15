@@ -105,7 +105,7 @@ function applyConfig() {
   state.programs = coursePrograms();
   // The Desk settings come from the CRM; on the laptop the Desk is always on, and the
   // course list is this PC's own (no extra CRM courses on top).
-  state.settings.desk = { ...(config.desk || state.settings.desk || {}), enabled: true, agents: [], extraFormations: [] };
+  state.settings.desk = { ...(config.desk || state.settings.desk || {}), enabled: true, agents: [], extraFormations: [], customStatuses: Array.isArray(state.meta.statuses) ? state.meta.statuses : [] };
   Desk.normalizeDesk(state);
 }
 Desk.normalizeDesk(state);
@@ -704,6 +704,25 @@ async function handleAgent(req, res, url, session) {
       const courses = body.reset ? DEFAULT_COURSES.slice() : cleanCourses(body.courses);
       if (!courses.length) return send(res, 400, { error: "Keep at least one course." });
       state.meta.courses = courses;
+      applyConfig();
+      save({ report: false });
+      return send(res, 200, view());
+    }
+    return send(res, 405, { error: "Method not allowed." });
+  }
+  // The agents' own statuses (status window, « Mes statuts »): anyone signed in on this PC.
+  if (pathName === "/api/agent/statuses") {
+    const view = () => ({ statuses: Desk.configOf(state).customStatuses });
+    if (method === "GET") return send(res, 200, view());
+    if (method === "POST") {
+      const list = (Array.isArray(body.statuses) ? body.statuses : []).map((item) => ({
+        id: /^st_[a-z0-9]{6,16}$/.test(String(item?.id || "")) ? item.id : `st_${crypto.randomBytes(5).toString("hex")}`,
+        label: item?.label, days: item?.days,
+      }));
+      if (list.some((item) => !String(item.label ?? "").trim())) return send(res, 400, { error: "Give every status a name." });
+      const statuses = Desk.normalizeConfig({ customStatuses: list }).customStatuses;
+      if (statuses.length < list.length) return send(res, 400, { error: list.length > 30 ? "30 statuses at most." : "Two statuses have the same name." });
+      state.meta.statuses = statuses;
       applyConfig();
       save({ report: false });
       return send(res, 200, view());
