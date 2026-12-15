@@ -634,6 +634,7 @@
     not_interested: ["thumbDown", "rose", "Pas intéressé"], other_city: ["pin", "slate", "Autre ville"], ad_mistake: ["cursor", "plum", "Clic par erreur"], low_level: ["book", "sand", "Pas le niveau"],
     not_qualified: ["minus", "muted", "Non qualifié"], visited: ["visit", "teal", "Venu au centre"], registered: ["school", "good", "Inscrit au centre"],
     qr: ["qr", "info", "Appeler avec mon téléphone"], note: ["note", "info", "Ajouter une note"], wrong_number: ["block", "bad", "Numéro incorrect"], rdv_send: ["send", "good", "RDV fixé"], suggest: ["clock", "warn", "Rappel proposé"],
+    rdv_reason: ["alarm", "bad", "RDV déjà fixé"],
   };
   // Niveau, Formation, Ville, Canal: lists to click, never free text (a text box with
   // suggestions hides the other choices as soon as it holds a value). A value written
@@ -773,36 +774,54 @@
   // being saved waits for it (and for the new version number) instead of being
   // refused as « modifiée par quelqu'un d'autre ».
   const saveQueue = new Map();
+  const savesWaiting = new Map(); // "prospect|field" -> saves asked and not finished yet
   function saveField(input, options) {
     const id = input.dataset.id;
-    const run = (saveQueue.get(id) || Promise.resolve()).then(() => saveFieldNow(input, options));
+    const key = `${id}|${input.dataset.field}`;
+    // What she chose now: by the time this save runs, an earlier one may have put
+    // the cell back to its saved value.
+    const typed = input.value;
+    savesWaiting.set(key, (savesWaiting.get(key) || 0) + 1);
+    const run = (saveQueue.get(id) || Promise.resolve()).then(() => saveFieldNow(input, typed, options))
+      .finally(() => { const left = (savesWaiting.get(key) || 1) - 1; if (left > 0) savesWaiting.set(key, left); else savesWaiting.delete(key); });
     const tail = run.catch(() => {});
     saveQueue.set(id, tail);
     tail.then(() => { if (saveQueue.get(id) === tail) saveQueue.delete(id); });
     return run;
   }
-  async function saveFieldNow(input, { undoing = false } = {}) {
+  // A list driven with the keyboard: Chrome changes its value at every arrow key or
+  // typed letter while it is closed. Nothing is saved on the way (passing on « Sans
+  // niveau » or « Autre ville » would classify the prospect): the choice is saved when
+  // she leaves the cell or presses Entrée. A choice made with the mouse is saved at once.
+  let keyedCell = null;               // the list she is driving with the keyboard
+  const waitingCells = new WeakSet(); // lists whose keyboard choice is not saved yet
+  function commitCell(cell) {
+    if (!waitingCells.has(cell)) return;
+    waitingCells.delete(cell);
+    saveField(cell).catch(() => {});
+  }
+  async function saveFieldNow(input, typed, { undoing = false } = {}) {
     const id = input.dataset.id;
     const field = input.dataset.field;
     const lead = byId().get(id);
     if (!lead) return;
+    const last = () => (savesWaiting.get(`${id}|${field}`) || 0) <= 1; // no newer choice is waiting for this cell
     const before = field === "phone" ? lead.phoneDisplay : String(lead[field] ?? "");
-    const value = input.value.trim();
+    const value = String(typed ?? "").trim();
     if (value === before || (field === "phone" && value.replace(/\D/g, "") === before.replace(/\D/g, ""))) return;
-    if (field === "phone" && !value) { input.value = before; toast("Le téléphone est obligatoire.", "error"); return; }
+    if (field === "phone" && !value) { if (last()) input.value = before; toast("Le téléphone est obligatoire.", "error"); return; }
     setSaving(id, "saving");
     try {
       const res = await deskApi(`/leads/${encodeURIComponent(id)}`, { method: "PATCH", body: { [field]: value, rev: lead.rev } });
       if (!undoing) { D.undo.push({ id, field, from: field === "phone" ? lead.phoneRaw || before : before, to: value }); if (D.undo.length > 30) D.undo.shift(); }
       applyLead(res.lead);
       setSaving(id, "saved");
-      refreshRow(id, field);
+      refreshRow(id, last() ? field : "");
       if (res.info) { toast(`${res.info}${res.lead.lost ? " « ↶ Annuler » le remet dans la liste." : ""}`); await load(); }
       const undoBtn = root()?.querySelector('[data-dk="undo"]');
       if (undoBtn) undoBtn.disabled = !D.undo.length;
     } catch (error) {
-      input.value = before;
-      markEmpty(input);
+      if (last()) { input.value = before; markEmpty(input); }
       if (error.status === 409 && error.data?.conflict) { setSaving(id, "conflict"); toast(error.message, "error"); load({ quiet: true }); return; }
       if (error.status === 409 && error.data?.duplicates) {
         const owner = error.data.duplicates[0];
@@ -1040,6 +1059,20 @@
       body = `<p class="dk-pop-sub">RDV fixé${appt ? ` : <b>${esc(whenLabel(appt.local, { local: true }))}</b>` : ""} ✓</p>
         ${D.pop.info ? `<p class="dk-pop-warn">${esc(D.pop.info)} Envoyez la confirmation vous-même avec le bouton ci-dessous.</p>` : `<p class="dk-pop-sub">Envoyez la confirmation au prospect : date, heure, adresse et itinéraire.</p>`}
         <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Plus tard</button>${message ? msgLink(lead, message, { cls: "dk-btn is-msg" }) : ""}</div>`;
+    } else if (step === "rdv_reason") {
+      const why = D.pop.why || {};
+      const was = why.appointment?.local ? whenLabel(why.appointment.local, { local: true }) : "";
+      const effect = why.effect === "move"
+        ? `Le RDV du <b>${esc(was)}</b> sera reporté${why.to ? ` au <b>${esc(whenLabel(why.to, { local: true }))}</b>` : ""}.`
+        : why.effect === "early" ? `Le RDV est prévu le <b>${esc(was)}</b>. Vous notez que la personne est déjà venue au centre.`
+        : why.effect === "close" ? `Le prospect sera classé${why.label ? ` « ${esc(why.label)} »` : ""} et son RDV du <b>${esc(was)}</b> sera annulé.`
+          : `Le RDV du <b>${esc(was)}</b> sera annulé.`;
+      const admin = D.data.config.adminName;
+      body = `<div class="dk-why-alert"><span class="dk-pick-ico">${ICON.alarm}</span><div><b>Ce RDV est déjà enregistré.</b><p>${admin ? `${esc(admin)} (administrateur)` : "L'administrateur"} voit chaque RDV annulé ou modifié, avec votre explication.</p></div></div>
+        <p class="dk-pop-sub">${effect}</p>
+        <div class="dk-reasons">${(why.effect === "move" ? WHY_MOVE : why.effect === "early" ? WHY_EARLY : why.effect === "close" ? WHY_CLOSE : WHY_CANCEL).map((text) => `<button type="button" data-dk-why="${esc(text)}">${esc(text)}</button>`).join("")}</div>
+        <label class="dk-field"><span>Pourquoi ? (obligatoire)</span><textarea data-dk-why-text rows="2" maxlength="300" placeholder="Écrivez ce qui s'est passé">${esc(D.pop.whyText || "")}</textarea></label>
+        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">← Ne rien changer</button><button type="button" class="dk-btn is-bad is-big" data-dk="why-save" ${whyOk(D.pop.whyText) ? "" : "disabled"}>${why.effect === "early" ? "Oui, elle est déjà venue" : `Oui, ${why.effect === "move" ? "reporter" : "annuler"} le RDV`}</button></div>`;
     } else if (step === "suggest") {
       body = `<p class="dk-pop-sub">${esc(D.pop.info || "Appel noté.")}</p><p>${esc(D.pop.suggestion?.label || "")} <small class="dk-muted">(${esc(whenLabel(D.pop.suggestion?.at || "", { local: true }))})</small></p>
         <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Non merci</button><button type="button" class="dk-btn is-primary" data-dk="suggest-yes">Programmer ce rappel</button></div>`;
@@ -1103,6 +1136,10 @@
       await load();
       return res;
     } catch (error) {
+      if (error.data?.needReason) {
+        askRdvReason(leadId, error, (rdvReason) => runAction(leadId, { ...payload, rdvReason }, { keepOpen }), { label: CLOSE_LABEL[payload.action] || "" });
+        return null;
+      }
       if (D.pop) {
         D.pop.busy = false;
         if (error.status === 409 && error.data?.canForce) { D.pop.conflict = error.message; render(); return null; }
@@ -1114,6 +1151,45 @@
       if (error.status === 409 && error.data?.conflict) load({ quiet: true });
       return null;
     }
+  }
+  // ---------------------------------------------------------------- RDV already fixed: why?
+  // The server never cancels or moves an RDV already fixed without a reason (desk.js
+  // rdvChangeGuard), whatever button was used. The window then says so, warns that
+  // the admin sees it, asks why, and sends the same request again with the reason.
+  const WHY_MOVE = ["La personne a demandé une autre date", "La personne a un empêchement", "Erreur de saisie"];
+  const WHY_CANCEL = ["La personne a annulé", "La personne ne répond plus", "Erreur de saisie"];
+  const WHY_EARLY = ["La personne est venue plus tôt que prévu", "Erreur sur la date du RDV"];
+  const WHY_CLOSE = ["La personne ne veut plus venir", "La personne ne répond plus", "Erreur de saisie"];
+  const CLOSE_LABEL = { not_interested: "Pas intéressé", wrong_number: "Numéro incorrect", not_qualified: "Non qualifié", ad_mistake: "Clic par erreur", other_city: "Autre ville" };
+  const whyOk = (text) => { const letters = String(text || "").toLocaleLowerCase("fr").replace(/[^\p{L}\p{N}]/gu, ""); return letters.length >= 6 && new Set(letters).size >= 3; };
+  function askRdvReason(leadId, error, retry, extra = {}) {
+    const again = D.pop?.step === "rdv_reason";
+    D.pop = {
+      leadId, step: "rdv_reason", rect: null, conflict: null, busy: false, retry,
+      whyText: again ? D.pop.whyText : "", error: again ? "Écrivez une vraie explication, en quelques mots." : "",
+      why: { effect: error.data.effect, appointment: error.data.appointment, ...extra },
+    };
+    render();
+    root()?.querySelector(".dk-pop.dk-win")?.classList.add("is-enter");
+    setTimeout(() => root()?.querySelector("[data-dk-why-text]")?.focus(), 30);
+  }
+  // A request sent outside the status window (RDV buttons, « Ne plus contacter »).
+  async function withRdvReason(leadId, send, done, extra) {
+    const attempt = async (reason) => {
+      const asking = D.pop?.step === "rdv_reason";
+      if (asking) { if (D.pop.busy) return; D.pop.busy = true; }
+      try {
+        const res = await send(reason);
+        if (asking) D.pop = null;
+        await done(res, reason);
+      } catch (error) {
+        if (error.data?.needReason) { askRdvReason(leadId, error, attempt, extra); return; }
+        if (error.status === 409 && error.data?.conflict) load({ quiet: true });
+        if (!asking) throw error;
+        if (D.pop) { D.pop.busy = false; D.pop.error = error.message; render(); } else toast(error.message, "error");
+      }
+    };
+    await attempt("");
   }
   function showSuggestion(leadId, suggestion) {
     D.pop = { leadId, step: "suggest", suggestion, info: "Appel noté.", rect: null };
@@ -1150,9 +1226,9 @@
       case "callback_scheduled": return item.unscheduled ? "Rappel à programmer (date à préciser)" : `Rappel programmé pour ${whenLabel(item.dueAt)}`;
       case "rdv_booked": return `RDV fixé : ${whenLabel(item.startAt)}${item.forced ? " (créneau chargé, confirmé)" : ""}`;
       case "rdv_rescheduled": return `RDV reporté : ${whenLabel(item.from)} → ${whenLabel(item.startAt)}`;
-      case "rdv_cancelled": return `RDV du ${whenLabel(item.startAt)} annulé`;
+      case "rdv_cancelled": return `RDV du ${whenLabel(item.startAt)} annulé${item.via && item.via !== "cancel" ? ` (prospect classé : ${item.via})` : ""}`;
       case "rdv_no_show": return `Non présenté au RDV du ${whenLabel(item.startAt)} : relance créée`;
-      case "rdv_attended": return `Visite effectuée (RDV du ${whenLabel(item.startAt)})`;
+      case "rdv_attended": return `Visite effectuée (RDV du ${whenLabel(item.startAt)})${item.early ? " : notée avant le jour du RDV" : ""}`;
       case "qualification": return `Qualification : ${v.qualifications[item.to] || item.to}${item.reason ? ` (${item.reason})` : ""}`;
       case "edited": return `${FIELD_LABEL[item.field] || item.field} modifié${item.to ? ` : ${item.from ? `${item.from} → ` : ""}${item.to}` : ""}`;
       case "assigned": return `Attribué à ${item.toName || ""}`;
@@ -1259,7 +1335,7 @@
     const inscription = `<section class="dk-sec is-inscription"><h4>Inscription</h4>${reg?.status === "pending" && lead.status !== "registered" ? `<p>Signalée par ${esc(reg.requestedBy)} ${esc(ago(reg.requestedAt))}${reg.note ? ` : « ${esc(reg.note)} »` : ""}. <b>À vérifier</b>.</p>${me.canVerify ? `${d.studentCandidates.length ? `<p class="dk-muted">Fiches étudiant correspondantes (même téléphone ou même nom) :</p>${d.studentCandidates.map((student) => `<div class="dk-task"><div><b>${esc(student.name)}</b> · inscrit le ${esc(student.registeredAt || "—")}</div><button type="button" class="dk-btn is-good" data-dk-verify="${esc(student.id)}" data-id="${lead.id}">Lier et vérifier</button></div>`).join("")}` : `<p class="dk-muted">Aucune fiche étudiant correspondante : créez-la d'abord dans Groupes &amp; paiements (même téléphone), puis revenez ici.</p>`}<button type="button" class="dk-link is-bad" data-dk="reg-reject" data-id="${lead.id}">Refuser (pas d'inscription réelle)</button>` : `<p class="dk-muted">Le responsable vérifie l'inscription et le paiement.</p>`}`
         : lead.status === "registered" ? (d.payment && d.payment.total !== undefined ? `<p>Inscrit ✓ · fiche étudiant liée.</p><dl class="dk-dl"><div><dt>Total formation</dt><dd>${mad(d.payment.total)}</dd></div><div><dt>Encaissé</dt><dd>${mad(d.payment.paid)}</dd></div><div><dt>Reste</dt><dd>${mad(d.payment.remaining)}</dd></div></dl>` : lead.studentId ? "<p>Inscrit ✓ · fiche étudiant liée.</p>" : `<p>Inscrit (statut CRM) · pas encore lié à une fiche étudiant.</p>`)
         : `${reg?.status === "rejected" ? `<p>Inscription refusée${reg.reason ? ` : ${esc(reg.reason)}` : ""}.</p>` : `<p class="dk-muted">Pas encore inscrit. L'inscription se fait au centre, pas au téléphone.</p>`}`}</section>`;
-    const historique = `<section class="dk-sec is-history"><h4>Historique</h4><ol class="dk-timeline">${[...d.history].reverse().map((item) => `<li class="is-${esc(item.type)}"><time>${esc(whenLabel(item.at))}</time><div><b>${esc(eventText(item))}</b>${item.note ? `<p>${esc(item.note)}</p>` : ""}<small>${esc(item.by || "")}${item.source && item.source !== "human" ? ` · ${item.source === "system" ? "automatique" : "intégration"}` : ""}</small></div></li>`).join("")}</ol></section>`;
+    const historique = `<section class="dk-sec is-history"><h4>Historique</h4><ol class="dk-timeline">${[...d.history].reverse().map((item) => `<li class="is-${esc(item.type)}"><time>${esc(whenLabel(item.at))}</time><div><b>${esc(eventText(item))}</b>${item.note ? `<p>${esc(item.note)}</p>` : ""}${item.reason && (item.type === "rdv_cancelled" || item.type === "rdv_rescheduled" || item.type === "rdv_attended") ? `<p class="dk-why">Explication : ${esc(item.reason)}</p>` : ""}<small>${esc(item.by || "")}${item.source && item.source !== "human" ? ` · ${item.source === "system" ? "automatique" : "intégration"}` : ""}</small></div></li>`).join("")}</ol></section>`;
     return `<div class="dk-scrim" data-dk="drawer-close"></div><aside class="dk-modal" role="dialog" aria-modal="true" aria-label="Options du prospect">
       <header class="dk-modal-head">${avatar(lead, "is-big")}<div class="dk-modal-id"><h3>${esc(lead.name || "Sans nom")}</h3><p><b>${esc(lead.phoneDisplay)}</b>${chip(lead)}<span class="dk-muted">${esc(lead.archived ? statusSub(lead) : v.stages[lead.stage] || "")}</span></p>${lead.formation || lead.city || lead.level ? `<p class="dk-modal-meta">${[lead.formation, lead.city, lead.level].filter(Boolean).map(esc).join(" · ")}</p>` : ""}</div><button type="button" class="dk-icon-btn" data-dk="drawer-close" aria-label="Fermer">${ICON.close}</button></header>
       <div class="dk-modal-body" data-lead="${lead.id}">
@@ -1374,7 +1450,7 @@
     if (cal.mode === "week") {
       const start = weekStartOf(day);
       const days = [0, 1, 2, 3, 4, 5, 6].map((n) => addDays(start, n));
-      return `${nav}<div class="dk-week">${days.map((d) => { const items = appts.filter((appt) => appt.local.slice(0, 10) === d).sort((a, b) => a.local.localeCompare(b.local)); return `<div class="dk-week-day ${d === today() ? "is-today" : ""}"><h4 data-dk-calday="${d}">${esc(dayLabel(d))} <b>${items.length}</b></h4>${items.map(pill).join("") || `<p class="dk-muted">—</p>`}</div>`; }).join("")}</div>`;
+      return `${nav}<div class="dk-week">${days.map((d) => { const items = appts.filter((appt) => appt.local.slice(0, 10) === d).sort((a, b) => a.local.localeCompare(b.local)); return `<div class="dk-week-day ${d === today() ? "is-today" : ""}"><h4 data-dk-calday="${d}">${esc(dayLabel(d))} <b>${items.filter((appt) => appt.status !== "annule").length}</b></h4>${items.map(pill).join("") || `<p class="dk-muted">—</p>`}</div>`; }).join("")}</div>`;
     }
     const busy = {};
     D.data.busy.filter((item) => item.local.slice(0, 10) === day).forEach((item) => { const time = item.local.slice(11, 16); busy[time] = (busy[time] || 0) + 1; });
@@ -1395,11 +1471,52 @@
     const items = [["Prospects reçus", n.assigned], ["En attente 1er contact", n.awaitingFirstContact], ["Contactés (personnes)", n.contacted], ["Joints", n.reached], ["Rappels faits", n.callbacksCompleted], ["Rappels en retard", n.callbacksOverdue], ["RDV fixés", n.rdvBooked], ["Visites", n.rdvAttended], ["Inscriptions vérifiées", n.verifiedRegistrations]];
     return `<div class="dk-nums">${items.map(([label, value]) => `<div><b>${value ?? 0}</b><span>${label}</span></div>`).join("")}</div>`;
   }
+  // ---------------------------------------------------------------- Score des pubs
+  // The centre's standard: 1 RDV for 10 prospects, counted on the prospects whose fate
+  // is known (desk.js adsReport). The CRM shows the same numbers (Agent reports).
+  const ADS_LOOK = { early: ["neutral", "hourglass"], good: ["good", "check"], watch: ["warn", "clock"], bad: ["bad", "thumbDown"] };
+  function adsLabel(n) {
+    if (n.verdict === "early") return "Trop tôt";
+    if (n.verdict === "good") return "Bonne pub";
+    if (n.verdict === "watch") return "À surveiller";
+    return n.cause === "ad" ? "Mauvaise pub" : "Suivi à revoir";
+  }
+  const adsChip = (n) => `<span class="dk-chip is-${ADS_LOOK[n.verdict][0]} dk-ads-chip">${ICON[ADS_LOOK[n.verdict][1]]}${adsLabel(n)}</span>`;
+  const adsScore = (value) => (value === null || value === undefined ? "—" : String(value).replace(".", ","));
+  function adsSentence(n, rule) {
+    const junk = pct(n.junkShare);
+    if (n.verdict === "early") return n.judged ? `Encore ${n.missing} prospect${n.missing > 1 ? "s" : ""} à traiter avant un verdict (${n.judged} sur ${rule.minJudged}).` : "Aucun prospect traité pour l'instant : pas encore de verdict.";
+    if (n.verdict === "good") return n.cause === "ad" ? `Au-dessus de la norme, mais ${junk} des prospects sont hors cible : le ciblage peut encore être affiné.` : "Au-dessus de la norme : la pub amène les bonnes personnes.";
+    const sure = n.verdict === "bad" ? "Sous la norme, et ce n'est plus de la malchance." : "Sous la norme pour l'instant : à confirmer avec plus de prospects.";
+    return n.cause === "ad"
+      ? `${sure} ${junk} des prospects sont hors cible (ville, niveau, clic par erreur) : la pub attire les mauvaises personnes.`
+      : `${sure} La plupart des prospects sont dans la cible (${junk} hors cible) : c'est le suivi qu'il faut regarder, pas la pub.`;
+  }
+  function adsSplit(n, rule) {
+    if (!n.judged) return "";
+    const parts = [["rdv", "RDV", n.rdv], ["lost", "Pas intéressés", n.lost], ["stale", `Sans RDV après ${rule.matureDays} jours`, n.stale], ["junk", "Hors cible", n.junk]].filter((part) => part[2]);
+    return `<div class="dk-ads-split" role="img" aria-label="${esc(parts.map(([, label, value]) => `${value} ${label}`).join(", "))}">${parts.map(([key, , value]) => `<i class="is-${key}" style="flex:${value} 1 0"></i>`).join("")}</div>
+      <ul class="dk-ads-legend">${parts.map(([key, label, value]) => `<li><i class="is-${key}"></i><b>${value}</b> ${esc(label)}</li>`).join("")}</ul>`;
+  }
+  function adsPanel(ads) {
+    if (!ads) return "";
+    const t = ads.total;
+    const rule = ads.rule;
+    const rows = ads.byCode.filter((row) => row.leads);
+    const table = rows.length > 1 || rows.some((row) => row.code) ? `<div class="dk-ads-wrap"><table class="dk-ads-table"><thead><tr><th>Pub</th><th>Reçus</th><th>Comptés</th><th>RDV</th><th>Score</th><th>Hors cible</th><th>Verdict</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${row.code ? `<b>${esc(row.code)}</b>` : "Sans code pub"}</td><td>${row.leads}</td><td>${row.judged}</td><td>${row.rdv}</td><td>${adsScore(row.score)}</td><td>${row.judged ? pct(row.junkShare) : "—"}</td><td>${adsChip(row)}</td></tr>`).join("")}</tbody></table></div>` : "";
+    return `<section class="dk-panel dk-ads"><h3>Score des pubs <small>prospects reçus depuis ${rule.windowDays} jours · norme : 1 RDV pour ${rule.per} prospects</small></h3>
+      <div class="dk-ads-top"><div class="dk-ads-score is-${ADS_LOOK[t.verdict][0]}"><b>${adsScore(t.score)}</b><span>RDV pour ${rule.per} prospects</span></div>
+        <div class="dk-ads-say">${adsChip(t)}<p>${esc(adsSentence(t, rule))}</p>${adsSplit(t, rule)}</div></div>
+      <p class="dk-muted">${t.leads} prospect${t.leads > 1 ? "s" : ""} reçu${t.leads > 1 ? "s" : ""} · ${t.judged} compté${t.judged > 1 ? "s" : ""} dans le score${t.fresh ? ` · ${t.fresh} pas encore contacté${t.fresh > 1 ? "s" : ""}` : ""}${t.pending ? ` · ${t.pending} en cours (contacté${t.pending > 1 ? "s" : ""} depuis moins de ${rule.matureDays} jours)` : ""}.</p>
+      ${t.freshLate ? `<p class="dk-ads-late">${ICON.alarm}<span><b>${t.freshLate} prospect${t.freshLate > 1 ? "s attendent" : " attend"} un premier contact depuis plus de ${rule.matureDays} jours.</b> Ils ne sont pas dans le score : contactez-les d'abord.</span></p>` : ""}
+      ${table}
+      <p class="dk-muted">Un prospect compte quand son sort est connu : RDV, hors cible, pas intéressé, ou contacté depuis ${rule.matureDays} jours sans RDV. Les prospects pas encore contactés ne comptent pas : ils ne disent rien sur la pub. Un RDV annulé ne compte plus.</p></section>`;
+  }
   function resultsView() {
     const s = D.data.stats;
     if (!s) return `<p class="dk-muted">Indisponible.</p>`;
     return `<div class="dk-results"><section class="dk-panel"><h3>Mes objectifs</h3>${bar("Personnes contactées aujourd'hui", s.progress.dailyContacts.value, s.progress.dailyContacts.target, "chaque personne compte une fois")}${bar("RDV fixés cette semaine", s.progress.weeklyRdv.value, s.progress.weeklyRdv.target)}${bar("Inscriptions vérifiées ce mois", s.progress.monthlyRegistrations.value, s.progress.monthlyRegistrations.target, "après vérification du responsable")}</section>
-      <section class="dk-panel"><h3>Aujourd'hui</h3>${numbersGrid(s.today)}</section><section class="dk-panel"><h3>Cette semaine</h3>${numbersGrid(s.week)}</section><section class="dk-panel"><h3>Ce mois</h3>${numbersGrid(s.month)}${s.month.attendanceRate !== null ? `<p class="dk-muted">Taux de présence aux RDV : ${pct(s.month.attendanceRate)}</p>` : ""}</section>
+      ${adsPanel(s.ads)}<section class="dk-panel"><h3>Aujourd'hui</h3>${numbersGrid(s.today)}</section><section class="dk-panel"><h3>Cette semaine</h3>${numbersGrid(s.week)}</section><section class="dk-panel"><h3>Ce mois</h3>${numbersGrid(s.month)}${s.month.attendanceRate !== null ? `<p class="dk-muted">Taux de présence aux RDV : ${pct(s.month.attendanceRate)}</p>` : ""}${s.month.rdvCancelled ? `<p class="dk-muted">RDV annulés ce mois : ${s.month.rdvCancelled} (un RDV annulé ne compte pas dans « RDV fixés »).</p>` : ""}</section>
       <p class="dk-muted">Tous les chiffres viennent de vos actions enregistrées. Un appel ouvert sans résultat ne compte pas.</p></div>`;
   }
 
@@ -1542,6 +1659,7 @@
       <p class="dk-muted">Ces textes pré-remplissent WhatsApp quand l'agent clique sur un message : il relit et appuie lui-même sur Envoyer. Une seule exception, dans l'application installée sur le PC de l'agent : le message de la situation « RDV fixé » part tout seul, avec ses fichiers, quand l'agent fixe un RDV en laissant la case cochée.</p>
       <div class="dk-row">
         <label class="dk-field is-inline"><span>Nom du centre</span><input name="centerName" maxlength="60" value="${esc(place.name)}" /></label>
+        <label class="dk-field is-inline"><span>Administrateur (nommé quand un agent modifie un RDV)</span><input name="adminName" maxlength="40" value="${esc(cfg.adminName || "")}" /></label>
         <label class="dk-field is-inline is-wide"><span>Adresse</span><input name="centerAddress" maxlength="200" value="${esc(place.address)}" placeholder="Rue, quartier, Tanger" /></label>
         <label class="dk-field is-inline is-wide"><span>Lien Google Maps</span><input type="url" name="centerMaps" maxlength="500" value="${esc(place.mapsUrl)}" placeholder="https://maps.app.goo.gl/…" /></label>
         <label class="dk-field is-inline is-wide"><span>Lien de la vidéo d'accès (YouTube, Drive…)</span><input type="url" name="centerVideo" maxlength="500" value="${esc(place.videoUrl)}" placeholder="https://…" /></label>
@@ -1585,6 +1703,7 @@
     };
     if (form.querySelector("[data-dk-msg-edit]")) {
       body.center = { name: fd.get("centerName"), address: fd.get("centerAddress"), mapsUrl: fd.get("centerMaps"), videoUrl: fd.get("centerVideo") };
+      body.adminName = fd.get("adminName");
       body.messages = collectMessages(form);
     }
     if (D.data.me.role === "admin") {
@@ -1777,6 +1896,13 @@
         await runAction(D.pop.leadId, payload);
         return;
       }
+      if (t.closest("[data-dk-why]")) { // a ready-made reason: written in the box, she can complete it
+        const box = root().querySelector("[data-dk-why-text]");
+        if (box) { box.value = t.closest("[data-dk-why]").dataset.dkWhy; D.pop.whyText = box.value; box.focus(); }
+        const yes = root().querySelector('[data-dk="why-save"]');
+        if (yes) yes.disabled = !whyOk(D.pop.whyText);
+        return;
+      }
       if (t.closest("[data-dk-reason]")) { D.pop.reason = t.closest("[data-dk-reason]").dataset.dkReason; D.pop.note = popNote(); render(); return; }
       if (t.closest("[data-dk-qual]")) { D.pop.qual = t.closest("[data-dk-qual]").dataset.dkQual; render(); return; }
       if (t.closest("[data-dk-calmode]")) { D.cal.mode = t.closest("[data-dk-calmode]").dataset.dkCalmode; render(); return; }
@@ -1800,13 +1926,17 @@
       }
       if (t.closest("[data-dk-appt]")) {
         const node = t.closest("[data-dk-appt]");
-        const lead = D.drawer?.lead || byId().get(leadIdOf(node));
-        const res = await deskApi(`/appointments/${encodeURIComponent(node.dataset.dkAppt)}`, { method: "POST", body: { action: node.dataset.act, rev: lead?.rev } });
-        applyLead(res.lead);
-        toast(node.dataset.act === "no_show" ? "Non présenté noté. Une relance est créée : programmez la suite." : "Enregistré ✓");
-        await openDrawer(res.lead.id, { quiet: true });
-        await load();
-        if (node.dataset.act === "no_show") openPop(res.lead.id, "callback");
+        const kind = node.dataset.act;
+        const apptId = node.dataset.dkAppt;
+        const leadId = (D.drawer?.lead || byId().get(leadIdOf(node)))?.id || "";
+        const revOf = () => (byId().get(leadId) || D.drawer?.lead)?.rev; // the list is refreshed after every save; the open window is not
+        await withRdvReason(leadId, (rdvReason) => deskApi(`/appointments/${encodeURIComponent(apptId)}`, { method: "POST", body: { action: kind, rev: revOf(), rdvReason } }), async (res, why) => {
+          applyLead(res.lead);
+          toast(kind === "no_show" ? "Non présenté noté. Une relance est créée : programmez la suite." : kind === "cancel" ? `RDV annulé.${why ? " L'explication est enregistrée." : ""}` : "Enregistré ✓");
+          await openDrawer(res.lead.id, { quiet: true });
+          await load();
+          if (kind === "no_show") openPop(res.lead.id, "callback");
+        });
         return;
       }
       if (t.closest("[data-dk-verify]")) {
@@ -1859,14 +1989,18 @@
         const sendBox = root().querySelector("[data-dk-rdv-send]");
         const wantSend = Boolean(sendBox?.checked);
         if (sendBox) { try { localStorage.setItem("cmcg-desk-rdv-send", wantSend ? "1" : "0"); } catch { /* private mode: the box simply starts ticked */ } }
-        if (appt) { // reschedule the existing RDV (history kept)
+        if (appt) { // move the existing RDV (history kept): the server asks why
+          const at = `${day}T${D.pop.time}`;
+          const force = act === "rdv-force";
           try {
-            const res = await deskApi(`/appointments/${encodeURIComponent(appt.id)}`, { method: "POST", body: { action: "reschedule", at: `${day}T${D.pop.time}`, note, agentId, force: act === "rdv-force", rev: lead.rev } });
-            applyLead(res.lead); D.pop = null; toast("RDV reporté ✓");
-            if (D.drawerId) await openDrawer(D.drawerId, { quiet: true });
-            await load();
-            if (wantSend) sendRdvInfo(rdvLead);
+            await withRdvReason(rdvLead, (rdvReason) => deskApi(`/appointments/${encodeURIComponent(appt.id)}`, { method: "POST", body: { action: "reschedule", at, note, agentId, force, rev: byId().get(rdvLead)?.rev ?? lead.rev, rdvReason } }), async (res, why) => {
+              applyLead(res.lead); D.pop = null; toast(`RDV reporté ✓${why ? " L'explication est enregistrée." : ""}`);
+              if (D.drawerId) await openDrawer(D.drawerId, { quiet: true });
+              await load();
+              if (wantSend) sendRdvInfo(rdvLead);
+            }, { to: at });
           } catch (error) {
+            if (!D.pop) { toast(error.message, "error"); return; }
             if (error.status === 409 && error.data?.canForce) { D.pop.conflict = error.message; render(); } else { D.pop.error = error.message; render(); }
           }
           return;
@@ -1876,6 +2010,13 @@
           const seen = celebrate(rdvLead); // WhatsApp comes in front for the send: the party first
           if (wantSend) setTimeout(() => sendRdvInfo(rdvLead), seen);
         }
+        return;
+      }
+      if (act === "why-save") {
+        const text = (root().querySelector("[data-dk-why-text]")?.value || "").trim();
+        D.pop.whyText = text;
+        if (!whyOk(text)) { D.pop.error = "Écrivez une vraie explication, en quelques mots."; render(); return; }
+        await D.pop.retry(text);
         return;
       }
       if (act === "ni-save") { await runAction(D.pop.leadId, { action: "not_interested", reason: D.pop.reason || "", doNotContact: Boolean(root().querySelector("[data-dk-dnc]")?.checked), note: popNote() }); return; }
@@ -1965,6 +2106,12 @@
       }, 150);
       return;
     }
+    if (t.matches("[data-dk-why-text]") && D.pop) {
+      D.pop.whyText = t.value;
+      const yes = root().querySelector('[data-dk="why-save"]');
+      if (yes) yes.disabled = !whyOk(t.value);
+      return;
+    }
     if (t.matches("[data-q]")) {
       D.quick[t.dataset.q] = t.value;
       if (t.dataset.q === "phone") { D.quick.ref = ""; checkDupe(t.value); }
@@ -1975,7 +2122,9 @@
     if (!root()?.contains(t)) return;
     try {
       markEmpty(t);
-      if (t.matches(".dk-cell")) { await saveField(t); return; }
+      // A list driven with the keyboard is saved when she leaves the cell or presses Entrée.
+      if (t.matches("select.dk-cell") && keyedCell === t && document.activeElement === t) { waitingCells.add(t); return; }
+      if (t.matches(".dk-cell")) { waitingCells.delete(t); await saveField(t); return; }
       if (t.matches("[data-q]")) { D.quick[t.dataset.q] = t.value; return; }
       if (t.matches("[data-dk-agent]")) { D.agent = t.value; render(); return; }
       if (t.matches("[data-dk-col]")) { D.columns[t.dataset.dkCol] = t.checked; try { localStorage.setItem("cmcg-desk-cols", JSON.stringify(D.columns)); } catch {} render(); return; }
@@ -1986,9 +2135,11 @@
         applyLead(res.lead); toast("Réattribué ✓"); await openDrawer(res.lead.id, { quiet: true }); await load(); return;
       }
       if (t.matches("[data-dk-dnc-toggle]")) {
-        const lead = byId().get(t.dataset.dkDncToggle);
-        const res = await deskApi(`/leads/${encodeURIComponent(lead.id)}`, { method: "PATCH", body: { doNotContact: t.checked, rev: lead.rev } });
-        applyLead(res.lead); await openDrawer(lead.id, { quiet: true }); await load(); return;
+        const id = t.dataset.dkDncToggle;
+        const on = t.checked;
+        await withRdvReason(id, (rdvReason) => deskApi(`/leads/${encodeURIComponent(id)}`, { method: "PATCH", body: { doNotContact: on, rev: byId().get(id)?.rev, rdvReason } }),
+          async (res) => { applyLead(res.lead); await openDrawer(id, { quiet: true }); await load(); }, { label: "Ne plus contacter" });
+        return;
       }
     } catch (error) {
       toast(error.message, "error");
@@ -2008,20 +2159,21 @@
   document.addEventListener("keydown", (event) => {
     if (!panelActive() || !root()) return;
     const t = event.target;
+    if (t.matches?.("select.dk-cell") && !["Tab", "Shift", "Control", "Alt", "Meta", "Escape", "Enter"].includes(event.key)) keyedCell = t;
     if (event.key === "Escape") {
-      if (t.matches?.(".dk-cell")) { const lead = byId().get(t.dataset.id); if (lead) t.value = t.dataset.field === "phone" ? lead.phoneDisplay : lead[t.dataset.field] || ""; markEmpty(t); t.blur(); return; }
+      if (t.matches?.(".dk-cell")) { const lead = byId().get(t.dataset.id); if (lead) t.value = t.dataset.field === "phone" ? lead.phoneDisplay : lead[t.dataset.field] || ""; markEmpty(t); waitingCells.delete(t); t.blur(); return; }
       if (D.importOpen) { D.importOpen = false; renderImport(); return; }
       if (D.pop) { closePop(); return; }
       if (D.notifOpen) { D.notifOpen = false; render(); return; }
       if (D.drawer) { closeDrawer(); return; }
     }
     if (t.matches?.("[data-q]") && event.key === "Enter") { event.preventDefault(); D.quick[t.dataset.q] = t.value; quickSave(); return; }
-    if (t.matches?.("input.dk-cell") && event.key === "Enter") {
-      event.preventDefault();
+    if ((t.matches?.("input.dk-cell") || t.matches?.("select.dk-cell")) && event.key === "Enter") {
+      if (t.tagName === "INPUT") event.preventDefault();
       const field = t.dataset.field;
       const rows = [...root().querySelectorAll("tbody tr[data-row]")];
       const at = rows.findIndex((row) => row.dataset.row === t.dataset.id);
-      t.blur(); // triggers change -> autosave
+      t.blur(); // an input saves on change, a list when she leaves the cell
       const next = rows[at + (event.shiftKey ? -1 : 1)];
       setTimeout(() => root().querySelector(`tr[data-row="${CSS.escape(next?.dataset.row || "")}"] [data-field="${field}"]`)?.focus(), 0);
       return;
@@ -2032,7 +2184,13 @@
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !["INPUT", "TEXTAREA"].includes(t.tagName) && D.undo.length) { event.preventDefault(); undoLast(); }
   });
-  document.addEventListener("focusout", () => { setTimeout(() => { if (D.pendingRender && !editing()) render(); }, 200); });
+  document.addEventListener("focusout", (event) => {
+    const cell = event.target;
+    if (cell?.matches?.("select.dk-cell")) { if (keyedCell === cell) keyedCell = null; commitCell(cell); }
+    setTimeout(() => { if (D.pendingRender && !editing()) render(); }, 200);
+  });
+  // The mouse opens the list and picks in it: that choice is saved at once.
+  document.addEventListener("pointerdown", (event) => { if (event.target.closest?.("select.dk-cell")) keyedCell = null; }, true);
 
   // Deep links (#view=desk&lead=…) from reminder notifications.
   function deepLink() {

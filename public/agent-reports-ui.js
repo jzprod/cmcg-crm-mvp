@@ -153,6 +153,8 @@
       AR.error ? `<p class="ar-error" role="alert">${esc(AR.error)}</p>` : "",
       connected ? "" : onboarding(),
       kpis(agg),
+      adsCard(),
+      rdvCard(),
       trendCard(agg),
       codeCard(agg),
       agentCard(agg),
@@ -163,7 +165,7 @@
 
   function header(connected) {
     // The reporting period itself is shown (and changed) in the CRM's period card above.
-    return `<div class="ar-head"><div><p class="ar-privacy"><span aria-hidden="true">🔒</span> Counts only. The laptops never send names, phone numbers or messages to the CRM.</p></div><div class="ar-head-actions"><span class="ar-muted">${connected} laptop${connected === 1 ? "" : "s"} connected</span><button class="button secondary" type="button" data-ar-refresh>Refresh</button></div></div>`;
+    return `<div class="ar-head"><div><p class="ar-privacy"><span aria-hidden="true">🔒</span> What the agents' laptops send: counts every 5 minutes, and a read-only copy of their prospects every 10 minutes. Nothing here is sent to Meta.</p></div><div class="ar-head-actions"><span class="ar-muted">${connected} laptop${connected === 1 ? "" : "s"} connected</span><button class="button secondary" type="button" data-ar-refresh>Refresh</button></div></div>`;
   }
 
   function onboarding() {
@@ -184,6 +186,75 @@
       ["red", "Ad spend", money(t.spend), `${per(t.spend, t.leads)} per new lead`],
     ];
     return `<div class="kpis ar-kpis">${tiles.map(([tone, label, value, sub]) => `<div class="kpi ${tone}"><span>${esc(label)}</span><strong>${esc(value)}</strong><small>${esc(sub)}</small></div>`).join("")}</div>`;
+  }
+
+  // ---------- Ads score: 1 RDV for 10 prospects ----------
+  // Computed by the CRM from the copies of the laptops' prospects (desk.js adsReport):
+  // the same numbers the agent sees in « Mes résultats ».
+  const localWhen = (local) => (local ? `${local.slice(8, 10)}/${local.slice(5, 7)} ${local.slice(11, 16)}` : "—");
+  const isoWhen = (iso) => (iso ? new Date(iso).toLocaleString("fr-MA", { timeZone: "Africa/Casablanca", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
+  const share = (value) => (value === null || value === undefined ? "—" : `${Math.round(value * 100)}%`);
+  const scoreText = (value) => (value === null || value === undefined ? "—" : String(value));
+  function verdictOf(n) {
+    if (n.verdict === "early") return { key: "early", icon: "…", label: "Too early" };
+    if (n.verdict === "good") return { key: "ok", icon: "✓", label: "Good ad" };
+    if (n.verdict === "watch") return { key: "warn", icon: "!", label: "Watch" };
+    return n.cause === "ad" ? { key: "bad", icon: "⚠", label: "Bad ad" } : { key: "bad", icon: "⚠", label: "Follow-up problem" };
+  }
+  function verdictText(n, rule) {
+    if (n.verdict === "early") return n.judged ? `${n.missing} more prospect${n.missing === 1 ? "" : "s"} to work before a verdict (${n.judged} of ${rule.minJudged}).` : "No prospect worked yet: no verdict.";
+    if (n.verdict === "good") return n.cause === "ad" ? `Above the standard, but ${share(n.junkShare)} of the prospects are off-target: the targeting can still be tightened.` : "Above the standard: the ad brings the right people.";
+    const sure = n.verdict === "bad" ? "Below the standard, and it is no longer bad luck (an ad exactly at the standard does this badly less than 1 time in 10)." : "Below the standard so far: not enough prospects yet to rule out bad luck.";
+    return n.cause === "ad"
+      ? `${sure} ${share(n.junkShare)} of the prospects are off-target (other city, level, clicked by mistake): the ad attracts the wrong people.`
+      : `${sure} Most prospects are on target (${share(n.junkShare)} off-target): look at the follow-up, not at the ad.`;
+  }
+  const verdictBadge = (n, rule) => { const v = verdictOf(n); return `<span class="ar-status is-${v.key}" title="${esc(verdictText(n, rule))}"><span aria-hidden="true">${v.icon}</span> ${esc(v.label)}</span>`; };
+  const SPLIT = [["rdv", "RDV"], ["lost", "Not interested"], ["stale", "No RDV after 3 days"], ["junk", "Off-target"]];
+  const splitBar = (n) => (n.judged ? `<div class="ar-split" role="img" aria-label="${esc(SPLIT.filter(([key]) => n[key]).map(([key, label]) => `${n[key]} ${label}`).join(", "))}">${SPLIT.filter(([key]) => n[key]).map(([key]) => `<i class="is-${key}" style="flex:${n[key]} 1 0"></i>`).join("")}</div>` : "");
+  const lateNote = (n, rule) => (n.freshLate ? `<small class="ar-late"><span aria-hidden="true">⚠</span> ${number(n.freshLate)} waiting for a first contact for ${rule.matureDays}+ days</small>` : "");
+  function adsRow(name, n, rule) {
+    return `<tr><td class="ar-name">${name}</td><td>${number(n.leads)}<small>${number(n.fresh)} not contacted · ${number(n.pending)} in progress</small>${lateNote(n, rule)}</td><td>${number(n.judged)}</td><td>${number(n.rdv)}</td><td><span class="ar-score">${scoreText(n.score)}</span>${splitBar(n)}</td><td>${n.judged ? share(n.junkShare) : "—"}<small>${number(n.junk)} of ${number(n.judged)}${n.junkFlag ? ` · the others: ${share(n.junkOthers)}` : ""}</small></td><td>${scoreText(n.scoreInTarget)}</td><td>${verdictBadge(n, rule)}</td></tr>`;
+  }
+  function adsCard() {
+    const ads = AR.data.ads;
+    if (!ads) return "";
+    const rule = ads.rule;
+    const t = ads.total;
+    const codes = new Map((AR.data.codes || []).map((item) => [item.code, item.label]));
+    const creativeByCode = new Map((state.creatives || []).filter((creative) => creative.code).map((creative) => [String(creative.code).toUpperCase(), creative]));
+    const head = `<thead><tr><th>%NAME%</th><th>Prospects</th><th>Counted</th><th>RDV</th><th>RDV per ${rule.per}</th><th>Off-target</th><th>On-target score</th><th>Verdict</th></tr></thead>`;
+    const codeRows = ads.byCode.filter((row) => row.leads).map((row) => adsRow(row.code
+      ? `<span class="code">${esc(row.code)}</span> ${esc(creativeByCode.get(row.code)?.name || "Unknown ad")}${codes.get(row.code) ? `<small>${esc(codes.get(row.code))}</small>` : ""}`
+      : `<strong>No ad code</strong><small>No code in the first message</small>`, row, rule)).join("");
+    const agentRows = (ads.byAgent || []).filter((row) => row.leads).map((row) => adsRow(`<strong>${esc(row.name)}</strong>${row.junkFlag ? `<span class="ar-flag"><span aria-hidden="true">⚠</span> Closes far more prospects as off-target than the others</span>` : ""}`, row, rule)).join("");
+    const empty = `<tr><td colspan="8" class="ar-muted">No prospect received in this period.</td></tr>`;
+    return `<article class="card ar-card"><div class="ar-card-head"><div><h3>Ads score: 1 RDV per ${rule.per} prospects is the standard</h3><p class="ar-muted">Prospects received in the period. A prospect counts once its outcome is known: RDV (still planned or held, a visit, a registration), off-target (other city, wrong profile or level, clicked by mistake, wrong number), not interested, or contacted ${rule.matureDays}+ days ago with no RDV. Not contacted yet, or contacted less than ${rule.matureDays} days ago and still open: left out, they say nothing about the ad. A cancelled RDV does not count.</p></div></div>
+      <div class="ar-verdict"><div><strong>${scoreText(t.score)}</strong> RDV per ${rule.per} counted prospects ${verdictBadge(t, rule)}</div><p>${esc(verdictText(t, rule))}</p>${t.freshLate ? `<p class="ar-late"><span aria-hidden="true">⚠</span> ${number(t.freshLate)} prospect${t.freshLate === 1 ? " has" : "s have"} been waiting for a first contact for ${rule.matureDays} days or more. They are not in the score: this is late follow-up, not the ad.</p>` : ""}${splitBar(t)}<div class="ar-split-key" aria-hidden="true">${SPLIT.map(([key, label]) => `<span><i class="is-${key}"></i>${number(t[key])} ${label}</span>`).join("")}</div></div>
+      <div class="table-wrap"><table class="ar-table">${head.replace("%NAME%", "Ad")}<tbody>${codeRows || empty}</tbody></table></div>
+      <div class="table-wrap"><table class="ar-table">${head.replace("%NAME%", "Agent")}<tbody>${agentRows || empty}</tbody></table></div>
+      <p class="ar-caveat">"Watch" = below the standard, but still possible by bad luck. "Bad ad" = below the standard for sure, with ${Math.round(rule.junkHigh * 100)}% or more off-target. "Follow-up problem" = below the standard for sure although the prospects were on target. On-target score = RDV per ${rule.per} once the off-target prospects are left out. Two agents on the same ads with very different off-target shares: check how the prospects were closed.</p></article>`;
+  }
+
+  // ---------- RDV changed after booking ----------
+  // An agent who cancels or moves an RDV already booked, or closes the prospect on top
+  // of it, must write why (desk.js rdvChangeGuard). The reasons are listed here.
+  const FLAG = { cancelled: "Many RDV cancelled after booking", no_show: "Few people come to her RDV", no_result: "RDV left without a result" };
+  function rdvCard() {
+    const data = AR.data.rdvChanges;
+    if (!data) return "";
+    const agents = data.agents.filter((row) => row.booked || row.changes);
+    const agentRows = agents.map((row) => `<tr><td class="ar-name"><strong>${esc(row.name)}</strong>${row.flags.map((flag) => `<span class="ar-flag"><span aria-hidden="true">⚠</span> ${esc(FLAG[flag] || flag)}</span>`).join("")}</td><td>${number(row.booked)}</td><td>${number(row.standing)}</td><td>${number(row.unresolved)}</td><td>${number(row.attended)}</td><td>${number(row.noShow)}<small>${row.showRate === null ? "" : `${share(row.showRate)} show rate`}</small></td><td>${number(row.cancelled)}</td><td>${number(row.moved)}</td><td>${number(row.changes)}</td></tr>`).join("");
+    const rows = data.rows.map((row) => {
+      const reason = row.reason ? esc(row.reason) : row.asked === null ? "No reason (before the rule existed)" : row.asked ? "No reason" : "Not asked (admin or manager)";
+      const change = row.effect === "move" ? `Moved to ${esc(localWhen(row.now))}` : row.effect === "early" ? "Marked as came<small>before the day of the RDV</small>" : row.effect === "close" ? `Cancelled<small>prospect closed: ${esc(row.via)}</small>` : "Cancelled";
+      return `<tr><td>${esc(isoWhen(row.at))}</td><td>${esc(row.by || row.agentName || "—")}${row.by && row.agentName && row.by !== row.agentName ? `<small>prospect of ${esc(row.agentName)}</small>` : ""}</td><td class="ar-name">${esc(row.name || "No name")}<small>${esc(row.phone)}</small></td><td>${esc(localWhen(row.was))}${row.bookedAt ? `<small>booked ${esc(isoWhen(row.bookedAt))}</small>` : ""}</td><td class="ar-change">${change}</td><td class="ar-reason${row.reason ? "" : " is-none"}">${reason}${row.note && row.note !== row.reason ? `<small>Note: ${esc(row.note)}</small>` : ""}</td></tr>`;
+    }).join("");
+    return `<article class="card ar-card"><div class="ar-card-head"><div><h3>RDV changed after booking</h3><p class="ar-muted">An agent who cancels or moves an RDV already booked, closes the prospect on top of it, or marks the person as "came" before the day of the RDV, is warned that you will see it and must write why. A cancelled RDV no longer counts in "RDV booked" or in the ads score.</p></div><span class="ar-muted">${number(data.total)} change${data.total === 1 ? "" : "s"} in the period</span></div>
+      <div class="table-wrap"><table class="ar-table"><thead><tr><th>Agent</th><th>RDV made (incl. cancelled)</th><th>Still planned</th><th>Day passed, no result</th><th>Came</th><th>No-show</th><th>Cancelled</th><th>Moved</th><th>Changes</th></tr></thead><tbody>${agentRows || `<tr><td colspan="9" class="ar-muted">No RDV booked in this period.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="ar-table"><thead><tr><th>When</th><th>By</th><th>Prospect</th><th>RDV was</th><th>Change</th><th>Reason written by the agent</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="ar-muted">No RDV was cancelled or moved in this period.</td></tr>`}</tbody></table></div>
+      ${data.total > data.rows.length ? `<p class="ar-caveat">Showing the latest ${number(data.rows.length)} of ${number(data.total)}: shorten the period to see the others.</p>` : ""}
+      <p class="ar-caveat">RDV booked = one per booking, however many times it was moved. "Day passed, no result" = the RDV day is over and the agent never said whether the person came: it still counts as an RDV until she does. Came / no-show are what the agent recorded: the app cannot check who really came, so compare with the centre's own register. The flags are a reason to look, not a proof.</p></article>`;
   }
 
   function dayList(agg) {

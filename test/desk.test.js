@@ -184,7 +184,7 @@ test("5. RDV: appointment record, calendar, lead stage synchronised; hours and c
   assert.equal(other.status, "new", "nothing changed on a refused booking");
   assert.equal(other.callAttempts, 0, "no attempt recorded for a refused booking");
   // Reschedule keeps the history of the first RDV.
-  const moved = Desk.updateAppointment(state, appointment, { action: "reschedule", at: `${tomorrow()}T16:00`, rev: lead.rev }, wiam);
+  const moved = Desk.updateAppointment(state, appointment, { action: "reschedule", at: `${tomorrow()}T16:00`, rev: lead.rev, rdvReason: "La personne a demandé une autre heure" }, wiam);
   assert.equal(appointment.status, "reporte");
   assert.equal(moved.appointment.rescheduledFrom, appointment.id);
   assert.equal(lead.appointmentAt, `${tomorrow()}T16:00`);
@@ -506,7 +506,8 @@ test("Au centre: the visit and the registration are the last steps, set apart fr
   // With an RDV: the RDV itself becomes "visite effectuée".
   const withRdv = Desk.createProspect(state, { phone: "0612000057", city: "Tanger" }, wiam).lead;
   Desk.applyAction(state, withRdv, { action: "rdv", at: `${tomorrow()}T15:00` }, wiam);
-  const came = Desk.applyAction(state, withRdv, { action: "visited", note: "veut réfléchir" }, wiam);
+  // (On the day of the RDV. Before that day the agent says why: test/rdv-ads.test.js.)
+  const came = Desk.applyAction(state, withRdv, { action: "visited", note: "veut réfléchir" }, wiam, Date.parse(Desk.casaToUtc(`${tomorrow()}T15:00`)));
   assert.equal(withRdv.status, "visited");
   assert.match(came.info, /pas encore inscrit/);
   assert.equal(state.deskAppointments.find((appt) => appt.leadId === withRdv.id).status, "visite");
@@ -544,7 +545,7 @@ test("Rouvrir: a prospect closed by mistake returns to work; only closed prospec
   expectDeskError(() => Desk.applyAction(state, lead, { action: "reopen" }, wiam), 400);
   Desk.applyAction(state, lead, { action: "interested" }, wiam);
   Desk.applyAction(state, lead, { action: "rdv", at: `${tomorrow()}T16:00` }, wiam);
-  Desk.applyAction(state, lead, { action: "wrong_number" }, wiam);
+  Desk.applyAction(state, lead, { action: "wrong_number", rdvReason: "Ce n'est pas son numéro" }, wiam);
   assert.equal(lead.status, "wrong_number");
   const attempts = lead.callAttempts;
   const result = Desk.applyAction(state, lead, { action: "reopen" }, wiam);

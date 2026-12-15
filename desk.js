@@ -237,6 +237,7 @@ const DEFAULT_CONFIG = {
   // Pre-filled WhatsApp messages and the centre's details (address, Maps, video).
   center: { name: "CMCG", address: "", mapsUrl: "", videoUrl: "" },
   messages: DeskMessages.DEFAULT_MESSAGES,
+  adminName: "Jawad", // named in the warning an agent reads before she changes an RDV already fixed
 };
 const GOAL_FIELDS = ["dailyContacts", "weeklyRdv", "monthlyRegistrations"];
 
@@ -331,6 +332,7 @@ function normalizeConfig(input = {}) {
     },
     center: DeskMessages.normalizeCenter(src.center),
     messages: DeskMessages.normalizeMessages(src.messages),
+    adminName: src.adminName === undefined ? DEFAULT_CONFIG.adminName : clean(src.adminName, 40),
   };
 }
 
@@ -472,6 +474,17 @@ function appointmentsOf(state, leadId) {
 function activeAppointment(state, leadId) {
   return appointmentsOf(state, leadId).filter((appt) => APPT_ACTIVE.has(appt.status)).pop() || null;
 }
+// One RDV per booking, however many times it was moved: the first RDV of the chain
+// says when it was booked, the last one what became of it.
+function rdvChains(appts) {
+  const byId = new Map(appts.map((appt) => [appt.id, appt]));
+  return appts.filter((appt) => !appt.rescheduledFrom || !byId.has(appt.rescheduledFrom)).map((first) => {
+    let last = first;
+    let moves = 0;
+    for (let guard = 0; guard < 60 && last.rescheduledTo && byId.has(last.rescheduledTo); guard += 1) { last = byId.get(last.rescheduledTo); moves += 1; }
+    return { first, last, moves, cancelled: last.status === "annule" };
+  });
+}
 function computeNextAction(state, lead, nowMs = Date.now()) {
   if (lead.registration?.status === "pending" && lead.status !== "registered") return { type: "verifier_inscription", dueAt: "" };
   const appt = activeAppointment(state, lead.id);
@@ -583,6 +596,32 @@ function conflictsFor(state, local, agentId, excludeIds = []) {
   if (same.length >= cfg.slotCapacity) out.push({ type: "capacity", message: `Le créneau de ${local.slice(11, 16)} est complet (${same.length}/${cfg.slotCapacity} RDV).` });
   return out;
 }
+// An RDV already fixed is never undone quietly. Cancelling it, moving it, or closing
+// the prospect on top of it asks the agent why: the reason is written in the RDV and
+// in the history, where the admin reads it (CRM › Agent reports › RDV changed). The
+// admin and the managers of the CRM are not asked. Without a reason nothing changes.
+const RDV_REASON_MIN = 6; // letters and digits
+const mustJustify = (actor) => !isSupervisor(actor);
+function rdvChangeGuard(state, lead, payload, actor, effect, appointment = null) {
+  const appt = appointment || activeAppointment(state, lead.id);
+  if (!appt) return null;
+  const reason = cleanNote(typeof payload?.rdvReason === "string" ? payload.rdvReason : "", 300).replace(/\s+/g, " ");
+  const asked = mustJustify(actor);
+  const letters = reason.toLocaleLowerCase("fr").replace(/[^\p{L}\p{N}]/gu, "");
+  if (asked && (letters.length < RDV_REASON_MIN || new Set(letters).size < 3)) {
+    throw new DeskError(400, "Ce RDV est déjà fixé : écrivez pourquoi vous le modifiez. L'administrateur voit chaque changement de RDV.", {
+      needReason: true, effect, appointment: { id: appt.id, local: appt.local, status: appt.status, createdAt: appt.createdAt || "" },
+    });
+  }
+  return { appt, reason, asked };
+}
+// The day the RDV was first booked, however many times it was moved since.
+function firstBookedAt(state, appt) {
+  const byId = new Map((state.deskAppointments || []).filter((item) => item.leadId === appt.leadId).map((item) => [item.id, item]));
+  let first = appt;
+  for (let guard = 0; guard < 60 && first.rescheduledFrom && byId.has(first.rescheduledFrom); guard += 1) first = byId.get(first.rescheduledFrom);
+  return first.createdAt || "";
+}
 function bookAppointment(state, lead, payload, actor) {
   const local = clean(payload.at, 20);
   const error = slotError(state, local);
@@ -595,6 +634,8 @@ function bookAppointment(state, lead, payload, actor) {
   const previous = activeAppointment(state, lead.id);
   const conflicts = conflictsFor(state, local, agentId, previous ? [previous.id] : []);
   if (conflicts.length && payload.force !== true) throw new DeskError(409, conflicts.map((item) => item.message).join(" "), { conflicts, canForce: true });
+  if (previous && previous.local === local && (previous.agentId || "") === agentId) throw new DeskError(400, "Le RDV est déjà fixé à cette date et à cette heure.");
+  const why = previous ? rdvChangeGuard(state, lead, payload, actor, "move", previous) : null;
   const note = cleanNote(payload.note, 500);
   const appt = {
     id: newId("rdv"), leadId: lead.id, agentId, startAt: casaToUtc(local), local, status: "fixe", note,
@@ -602,7 +643,7 @@ function bookAppointment(state, lead, payload, actor) {
     history: [{ at: nowIso(), by: actor.by, to: "fixe", note }],
   };
   if (previous) {
-    previous.history.push({ at: nowIso(), by: actor.by, from: previous.status, to: "reporte", note: `Reporté au ${frLocal(local)}` });
+    previous.history.push({ at: nowIso(), by: actor.by, from: previous.status, to: "reporte", note: `Reporté au ${frLocal(local)}`, reason: why.reason });
     previous.status = "reporte";
     previous.rescheduledTo = appt.id;
     closeTasks(state, lead, ["confirm_rdv"], "cancelled", actor, "RDV reporté");
@@ -625,7 +666,10 @@ function bookAppointment(state, lead, payload, actor) {
   if (cfg.confirm.enabled && local.slice(0, 10) > today && Date.parse(confirmAt) > Date.now()) {
     newTask(state, lead, { type: "confirm_rdv", dueAt: confirmAt, appointmentId: appt.id, note: `RDV du ${frLocal(local)}` }, actor);
   }
-  pushEvent(lead, previous ? "rdv_rescheduled" : "rdv_booked", { appointmentId: appt.id, startAt: appt.startAt, from: previous?.startAt || "", agentId, note, forced: appt.forced }, actor);
+  pushEvent(lead, previous ? "rdv_rescheduled" : "rdv_booked", {
+    appointmentId: appt.id, startAt: appt.startAt, from: previous?.startAt || "", agentId, note, forced: appt.forced,
+    ...(previous ? { reason: why.reason, asked: why.asked, bookedAt: firstBookedAt(state, previous) } : {}),
+  }, actor);
   return appt;
 }
 function updateAppointment(state, appt, payload, actor, nowMs = Date.now()) {
@@ -636,8 +680,8 @@ function updateAppointment(state, appt, payload, actor, nowMs = Date.now()) {
   const startMs = Date.parse(appt.startAt);
   const terminalFix = appt.status === "non_presente" && action === "visited"; // arrived late: allowed correction
   if (!APPT_ACTIVE.has(appt.status) && !terminalFix) throw new DeskError(400, `Ce RDV est déjà « ${APPT_STATUSES[appt.status]} ».`);
-  const setStatus = (to) => {
-    appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to, note });
+  const setStatus = (to, extra = {}) => {
+    appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to, note, ...extra });
     appt.status = to;
   };
   let result = appt;
@@ -650,14 +694,15 @@ function updateAppointment(state, appt, payload, actor, nowMs = Date.now()) {
     setStatus("a_confirmer");
     pushEvent(lead, "rdv_to_confirm", { appointmentId: appt.id, note }, actor);
   } else if (action === "reschedule") {
-    result = bookAppointment(state, lead, { at: payload.at, note, agentId: payload.agentId || appt.agentId, force: payload.force }, actor);
+    result = bookAppointment(state, lead, { at: payload.at, note, agentId: payload.agentId || appt.agentId, force: payload.force, rdvReason: payload.rdvReason }, actor);
   } else if (action === "cancel") {
-    setStatus("annule");
+    const why = rdvChangeGuard(state, lead, payload, actor, "cancel", appt);
+    setStatus("annule", { reason: why.reason });
     closeTasks(state, lead, ["confirm_rdv"], "cancelled", actor, "RDV annulé");
     const change = { appointmentAt: "" };
     if (lead.status === "booked") change.status = "contacted";
     Leads.updateLead(state, lead, change, actor.by);
-    pushEvent(lead, "rdv_cancelled", { appointmentId: appt.id, startAt: appt.startAt, note }, actor);
+    pushEvent(lead, "rdv_cancelled", { appointmentId: appt.id, startAt: appt.startAt, note, via: "cancel", reason: why.reason, asked: why.asked, bookedAt: firstBookedAt(state, appt) }, actor);
   } else if (action === "no_show") {
     if (startMs > nowMs) throw new DeskError(400, "Le RDV n'a pas encore eu lieu.");
     setStatus("non_presente");
@@ -707,10 +752,10 @@ function fitFor(state, lead) {
   if (!rule) reasons.push(`Aucune règle propre à cette formation : zone du centre (${zoneCities(cfg).join(", ")}), tous les niveaux sauf « ${NO_LEVEL} ».`);
   return { result, geo, level, reasons, rule };
 }
-function closeOutOfZone(state, lead, actor) {
+function closeOutOfZone(state, lead, actor, why = null) {
   Leads.updateLead(state, lead, { status: "other_city", lostReason: `Hors zone (${lead.city})` }, actor.by);
   setQualification(lead, "hors_zone", lead.city, actor);
-  cancelOpenWork(state, lead, actor, "Hors zone");
+  cancelOpenWork(state, lead, actor, "Hors zone", why);
 }
 // The city has just been written on the sheet. "Autre ville" classifies a prospect
 // still being worked at once (never one with an RDV, a visit or a registration);
@@ -781,14 +826,17 @@ function recordAttempt(lead, outcome, actor, note) {
   setOutcome(lead, outcome, actor);
   pushEvent(lead, "attempt", { outcome, note }, actor);
 }
-function cancelOpenWork(state, lead, actor, reason) {
+// why: what rdvChangeGuard returned when the prospect had an RDV ({ reason, asked }).
+function cancelOpenWork(state, lead, actor, reason, why = null) {
   closeTasks(state, lead, null, "cancelled", actor, reason);
-  const appt = activeAppointment(state, lead.id);
-  if (appt) {
-    appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to: "annule", note: reason });
+  // Every RDV still active, not only the latest: a restored backup can leave two.
+  const active = (state.deskAppointments || []).filter((item) => item.leadId === lead.id && APPT_ACTIVE.has(item.status));
+  active.forEach((appt) => {
+    appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to: "annule", note: reason, reason: why?.reason || "" });
     appt.status = "annule";
-  }
-  if (lead.appointmentAt && appt) lead.appointmentAt = "";
+    pushEvent(lead, "rdv_cancelled", { appointmentId: appt.id, startAt: appt.startAt, via: reason, reason: why?.reason || "", asked: why?.asked === true, bookedAt: firstBookedAt(state, appt) }, actor);
+  });
+  if (lead.appointmentAt && active.length) lead.appointmentAt = "";
   lead.callbackAt = "";
 }
 
@@ -798,9 +846,30 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
   const action = clean(payload.action, 30);
   if (!ACTIONS.includes(action)) throw new DeskError(400, "Statut inconnu.");
   checkRev(lead, payload.rev);
+  // A refused action (status removed, slot closed, hour already past, reason missing)
+  // leaves the prospect exactly as it was: no call counted, no label lost.
+  const before = JSON.stringify(lead);
+  try {
+    return runAction(state, lead, action, payload, actor, nowMs);
+  } catch (error) {
+    const saved = JSON.parse(before);
+    Object.keys(lead).forEach((key) => { delete lead[key]; });
+    Object.assign(lead, saved);
+    throw error;
+  }
+}
+// These statuses close the prospect: the RDV she has is cancelled with them.
+const RDV_CLOSERS = new Set(["not_interested", "wrong_number", "not_qualified", "ad_mistake"]);
+// "Autre ville": the exact city is optional (a city already written on the sheet and
+// outside the zone is kept).
+const otherCityOf = (state, lead, payload) => clean(payload.city, 60)
+  || (lead.city && !zoneCities(configOf(state)).some((item) => sameCity(item, lead.city)) ? lead.city : OTHER_CITY);
+function runAction(state, lead, action, payload, actor, nowMs) {
   const note = cleanNote(payload.note, 1000);
   const out = { lead };
   const prevStatus = lead.status;
+  const closes = RDV_CLOSERS.has(action) || (action === "other_city" && fitFor(state, { ...lead, city: otherCityOf(state, lead, payload) }).geo === "hors_zone");
+  const why = closes ? rdvChangeGuard(state, lead, payload, actor, "close") : null;
   if (lead.archived && action !== "note") wakeUp(lead, actor, "action");
   // Any other result ends the wait (RDV fixed, not interested, no answer...).
   if (action !== "note" && lead.waiting && !WAITING_OF_ACTION[action]) delete lead.waiting;
@@ -889,19 +958,16 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
         lead.doNotContactAt = nowIso();
         pushEvent(lead, "do_not_contact", { on: true }, actor);
       }
-      cancelOpenWork(state, lead, actor, "Pas intéressé");
+      cancelOpenWork(state, lead, actor, "Pas intéressé", why);
       break;
     }
     case "other_city": {
-      // One click on "Autre ville": the exact city is optional (a city already written
-      // on the sheet and outside the zone is kept).
-      const zone = zoneCities(configOf(state));
-      const city = clean(payload.city, 60) || (lead.city && !zone.some((item) => sameCity(item, lead.city)) ? lead.city : OTHER_CITY);
+      const city = otherCityOf(state, lead, payload);
       if (city !== lead.city) { pushEvent(lead, "edited", { field: "city", from: lead.city || "", to: city }, actor); lead.city = city; }
       const fit = fitFor(state, lead);
       out.fit = fit;
       if (fit.geo === "hors_zone") {
-        closeOutOfZone(state, lead, actor);
+        closeOutOfZone(state, lead, actor, why);
       } else {
         out.info = `${city} est acceptée pour ${lead.formation || "cette formation"} : le prospect reste actif.`;
       }
@@ -911,14 +977,14 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
       recordAttempt(lead, "wrong_number", actor, note);
       Leads.updateLead(state, lead, { status: "wrong_number" }, actor.by);
       setQualification(lead, "numero_invalide", "", actor);
-      cancelOpenWork(state, lead, actor, "Numéro incorrect");
+      cancelOpenWork(state, lead, actor, "Numéro incorrect", why);
       break;
     }
     case "not_qualified": {
       const code = ["mauvais_profil", "mauvaise_formation", "niveau", "autre"].includes(payload.qualification) ? payload.qualification : "autre";
       Leads.updateLead(state, lead, { status: "not_qualified", lostReason: QUALIFICATIONS[code] }, actor.by);
       setQualification(lead, code, payload.reason, actor);
-      cancelOpenWork(state, lead, actor, "Non qualifié");
+      cancelOpenWork(state, lead, actor, "Non qualifié", why);
       break;
     }
     case "ad_mistake": {
@@ -926,7 +992,7 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
       // from the other "not qualified" reasons, it says something about the ad.
       Leads.updateLead(state, lead, { status: "not_qualified", lostReason: QUALIFICATIONS.clic_erreur }, actor.by);
       setQualification(lead, "clic_erreur", "", actor);
-      cancelOpenWork(state, lead, actor, "Clic par erreur");
+      cancelOpenWork(state, lead, actor, "Clic par erreur", why);
       break;
     }
     case "visited": {
@@ -935,14 +1001,17 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
       if (lead.status === "registered") { out.info = "Ce prospect est déjà inscrit."; break; }
       if (lead.status === "visited") { out.info = "La visite est déjà notée."; break; }
       const appt = activeAppointment(state, lead.id) || appointmentsOf(state, lead.id).filter((item) => item.status === "non_presente").pop() || null;
+      // Noted before the day of the RDV: the date she was given is set aside, so the
+      // agent says why (same rule as an RDV moved or cancelled).
+      const early = appt && APPT_ACTIVE.has(appt.status) && Date.parse(appt.startAt) > nowMs + 2 * HOUR ? rdvChangeGuard(state, lead, payload, actor, "early", appt) : null;
       if (LOST.has(lead.status)) { lead.qualification = null; lead.lostReasonCode = ""; }
       if (appt) {
-        appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to: "visite", note });
+        appt.history.push({ at: nowIso(), by: actor.by, from: appt.status, to: "visite", note, ...(early ? { reason: early.reason, early: true } : {}) });
         appt.status = "visite";
       }
       closeTasks(state, lead, ["confirm_rdv", "follow_up"], "done", actor, "Visite effectuée");
       Leads.updateLead(state, lead, { status: "visited", lostReason: "" }, actor.by);
-      if (appt) pushEvent(lead, "rdv_attended", { appointmentId: appt.id, startAt: appt.startAt, note }, actor);
+      if (appt) pushEvent(lead, "rdv_attended", { appointmentId: appt.id, startAt: appt.startAt, note, ...(early ? { early: true, reason: early.reason, asked: early.asked, bookedAt: appt.createdAt || "" } : {}) }, actor);
       else pushEvent(lead, "visit", { note }, actor); // came without an RDV
       out.info = "Visite notée : venu au centre, pas encore inscrit.";
       break;
@@ -1037,7 +1106,14 @@ function createProspect(state, body, actor) {
   const note = cleanNote(body.note, 1000);
   let result = { lead };
   if (body.action) {
-    result = applyAction(state, lead, { ...(body.actionPayload || {}), action: body.action, note }, actor);
+    // A refused first status adds nobody: she corrects and adds again.
+    try {
+      result = applyAction(state, lead, { ...(body.actionPayload || {}), action: body.action, note }, actor);
+    } catch (error) {
+      const at = state.crmLeads.indexOf(lead);
+      if (at >= 0) state.crmLeads.splice(at, 1);
+      throw error;
+    }
   } else {
     if (note) pushEvent(lead, "note", { note }, actor);
     // Added with "Autre ville": classified at once (a paper sheet keeps its own status).
@@ -1098,6 +1174,8 @@ function setAdCode(state, lead, code, actor, { capture = "" } = {}) {
 const EDITABLE = ["phone", "name", "level", "formation", "city", "channel", "notes"];
 function editProspect(state, lead, body, actor) {
   checkRev(lead, body.rev);
+  // « Ne plus contacter » cancels the RDV she has: the agent says why first.
+  const why = body.doNotContact === true && !lead.doNotContact ? rdvChangeGuard(state, lead, body, actor, "close") : null;
   const changes = [];
   const set = (field, value) => {
     const from = lead[field] ?? "";
@@ -1134,7 +1212,12 @@ function editProspect(state, lead, body, actor) {
       lead.doNotContact = on;
       lead.doNotContactAt = on ? nowIso() : "";
       pushEvent(lead, "do_not_contact", { on }, actor);
-      if (on) cancelOpenWork(state, lead, actor, "Ne plus contacter");
+      if (on) {
+        const hadRdv = Boolean(activeAppointment(state, lead.id));
+        cancelOpenWork(state, lead, actor, "Ne plus contacter", why);
+        // Her RDV has just been cancelled: she is no longer shown (nor counted) as « RDV ».
+        if (hadRdv && lead.status === "booked") Leads.updateLead(state, lead, { status: "contacted" }, actor.by);
+      }
     }
   }
   changes.forEach((change) => pushEvent(lead, "edited", change, actor));
@@ -1529,7 +1612,9 @@ function agentNumbers(state, leads, from, to, nowMs = Date.now()) {
   const appts = (state.deskAppointments || []).filter((appt) => ids.has(appt.leadId));
   const contacted = leads.filter((lead) => (lead.history || []).some((item) => item.type === "attempt" && inRange(item.at, from, to))).length;
   const reached = leads.filter((lead) => (lead.history || []).some((item) => item.type === "attempt" && !UNREACHED.has(item.outcome) && item.outcome !== "wrong_number" && inRange(item.at, from, to))).length;
-  const booked = appts.filter((appt) => !appt.rescheduledFrom && inRange(appt.createdAt, from, to));
+  // One RDV per booking (a moved RDV is the same one); a cancelled RDV does not count.
+  const chains = rdvChains(appts).filter((chain) => inRange(chain.first.createdAt, from, to));
+  const booked = chains.filter((chain) => !chain.cancelled);
   const pastInRange = appts.filter((appt) => inRange(appt.startAt, from, to) && Date.parse(appt.startAt) <= nowMs);
   const attended = pastInRange.filter((appt) => appt.status === "visite").length;
   const noShow = pastInRange.filter((appt) => appt.status === "non_presente").length;
@@ -1548,6 +1633,7 @@ function agentNumbers(state, leads, from, to, nowMs = Date.now()) {
     callbacksOverdue: tasks.filter((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) < nowMs).length,
     callbacksUnscheduled: tasks.filter((task) => task.status === "open" && !task.dueAt).length,
     rdvBooked: booked.length,
+    rdvCancelled: chains.length - booked.length,
     rdvAttended: attended,
     rdvNoShow: noShow,
     attendanceRate: attended + noShow ? attended / (attended + noShow) : null,
@@ -1572,6 +1658,7 @@ function agentDashboard(state, actor, nowMs = Date.now()) {
   const month = agentNumbers(state, leads, monthFrom, today, nowMs);
   return {
     today: day, week, month,
+    ads: adsReport(state, { leads, from: addDays(today, -(ADS_RULE.windowDays - 1)), to: today }, nowMs),
     goals,
     progress: {
       dailyContacts: { value: day.contacted, target: goals.dailyContacts },
@@ -1726,12 +1813,189 @@ function marketingReport(state, { from, to } = {}, nowMs = Date.now()) {
   };
 }
 
+// ---------------------------------------------------------------- ads score
+// The centre's standard: 1 RDV for 10 prospects. An ad is judged on the prospects it
+// brought, and only on those whose fate is known:
+//   rdv    an RDV still standing or held, a visit or a registration;
+//   junk   outside the target: other city, wrong profile or level, click by mistake,
+//          wrong number;
+//   lost   in the target, not interested;
+//   stale  contacted 3 days ago or more, and still no RDV.
+// Left out: nobody contacted her yet (fresh), or she was contacted less than 3 days
+// ago and nothing is decided (pending). 20 new prospects without an RDV say nothing
+// about the ad. Below the standard, the share of « junk » tells who is responsible:
+// a lot of it and the ad brings the wrong people; little and the prospects were
+// right (the follow-up is to look at). « bad » is said only when an ad exactly at the
+// standard would have done this badly less than 1 time in 10: not bad luck.
+const ADS_RULE = { per: 10, minJudged: 10, matureDays: 3, junkHigh: 0.4, sure: 0.1, windowDays: 30 };
+const ADS_WON_APPT = new Set(["fixe", "a_confirmer", "confirme", "visite", "non_presente"]);
+// A contact is declared by the agent (a result, an intro): a tap on a link is not one.
+function firstContactAt(lead) {
+  const first = (lead.history || []).find((item) => item.type === "attempt");
+  return first?.at || (lead.status !== "new" ? lead.statusAt || lead.updatedAt || "" : "");
+}
+function adsClass(lead, appts, nowMs) {
+  // « RDV » without any RDV record: noted outside the Desk (old screen), it counts.
+  // With records, they decide: an RDV cancelled or only moved away is not one.
+  if (["visited", "registered"].includes(lead.status) || lead.visitedAt || ["pending", "verified"].includes(lead.registration?.status)
+    || appts.some((appt) => ADS_WON_APPT.has(appt.status)) || (lead.status === "booked" && !appts.length)) return "rdv";
+  if (lead.status === "not_interested") return "lost";
+  if (LOST.has(lead.status)) return "junk";
+  if (lead.doNotContact) return "lost"; // nobody will contact her: her fate is known
+  const first = Date.parse(firstContactAt(lead));
+  if (!Number.isFinite(first)) return "fresh";
+  return nowMs - first >= ADS_RULE.matureDays * DAY ? "stale" : "pending";
+}
+// P(X <= k) for X ~ Binomial(n, p): how often an ad exactly at the standard brings
+// this few RDV. (Logs: no overflow on large numbers.)
+function binomialTail(k, n, p) {
+  let logTerm = n * Math.log(1 - p);
+  let sum = Math.exp(logTerm);
+  for (let i = 0; i < k; i += 1) {
+    logTerm += Math.log((n - i) / (i + 1)) + Math.log(p / (1 - p));
+    sum += Math.exp(logTerm);
+  }
+  return Math.min(1, sum);
+}
+function adsVerdict(n) {
+  if (n.judged < ADS_RULE.minJudged) return { verdict: "early", cause: "", missing: ADS_RULE.minJudged - n.judged, luck: null };
+  const junky = n.junk / n.judged >= ADS_RULE.junkHigh;
+  if (n.rdv * ADS_RULE.per >= n.judged) return { verdict: "good", cause: junky ? "ad" : "", missing: 0, luck: null };
+  const luck = binomialTail(n.rdv, n.judged, 1 / ADS_RULE.per);
+  return { verdict: luck < ADS_RULE.sure ? "bad" : "watch", cause: junky ? "ad" : "follow", missing: 0, luck: Math.round(luck * 100) / 100 };
+}
+function adsNumbers(list, apptsBy, nowMs) {
+  const n = { leads: list.length, fresh: 0, freshLate: 0, pending: 0, rdv: 0, junk: 0, lost: 0, stale: 0, junkBy: { city: 0, profile: 0, mistake: 0, number: 0 } };
+  list.forEach((lead) => {
+    const kind = adsClass(lead, apptsBy.get(lead.id) || [], nowMs);
+    n[kind] += 1;
+    // Still waiting for a first contact 3 days after she arrived: outside the score
+    // (it says nothing about the ad), but it is the follow-up that is late.
+    if (kind === "fresh" && nowMs - Date.parse(lead.assignedAt || lead.createdAt) >= ADS_RULE.matureDays * DAY) n.freshLate += 1;
+    if (kind === "junk") n.junkBy[lead.status === "other_city" ? "city" : lead.status === "wrong_number" ? "number" : lead.qualification?.code === "clic_erreur" ? "mistake" : "profile"] += 1;
+  });
+  const round = (value) => Math.round(value * 10) / 10;
+  n.contacted = n.leads - n.fresh;
+  n.judged = n.rdv + n.junk + n.lost + n.stale;
+  n.score = n.judged ? round((n.rdv / n.judged) * ADS_RULE.per) : null; // RDV for 10 judged prospects
+  n.junkShare = n.judged ? n.junk / n.judged : null;
+  n.scoreInTarget = n.judged - n.junk > 0 ? round((n.rdv / (n.judged - n.junk)) * ADS_RULE.per) : null; // the same, « junk » left out
+  return { ...n, ...adsVerdict(n) };
+}
+// leads: the prospects to judge (default: every Desk prospect). The period is the
+// day the prospect arrived, so an RDV is counted for the ad that brought the person.
+// Old WhatsApp lists (imports) are not ad leads.
+function adsReport(state, { from = "", to = "", leads = null, agents = false } = {}, nowMs = Date.now()) {
+  const end = DAY_RE.test(to || "") ? to : casaDay(nowMs);
+  const start = DAY_RE.test(from || "") ? from : "";
+  const list = (leads || deskLeads(state)).filter((lead) => !lead.imported && (start ? inRange(lead.createdAt, start, end) : casaDay(lead.createdAt) <= end));
+  const ids = new Set(list.map((lead) => lead.id));
+  const apptsBy = indexBy((state.deskAppointments || []).filter((appt) => ids.has(appt.leadId)), "leadId");
+  const group = (keyOf) => {
+    const map = new Map();
+    list.forEach((lead) => { const key = keyOf(lead); if (!map.has(key)) map.set(key, []); map.get(key).push(lead); });
+    return [...map.entries()];
+  };
+  const out = {
+    from: start, to: end, rule: ADS_RULE,
+    total: adsNumbers(list, apptsBy, nowMs),
+    byCode: group((lead) => cleanCode(lead.adCode)).map(([code, rows]) => ({ code, ...adsNumbers(rows, apptsBy, nowMs) }))
+      .sort((a, b) => (a.code === "") - (b.code === "") || b.leads - a.leads || a.code.localeCompare(b.code)),
+  };
+  if (agents) {
+    out.byAgent = group((lead) => lead.agentId || "").map(([agentId, rows]) => ({ agentId, name: agentName(state, agentId) || "Non attribué", ...adsNumbers(rows, apptsBy, nowMs) }))
+      .sort((a, b) => b.leads - a.leads || a.name.localeCompare(b.name));
+    // « Hors cible » is the agent's word. One who says it far more often than the
+    // others (15 points or more, and more than chance explains: one-sided test of two
+    // proportions at 5 %) is worth a look: the ad may be blamed for her follow-up.
+    out.byAgent.forEach((row) => {
+      const others = { judged: out.total.judged - row.judged, junk: out.total.junk - row.junk };
+      row.junkOthers = others.judged ? others.junk / others.judged : null;
+      row.junkFlag = false;
+      if (!row.agentId || row.judged < ADS_RULE.minJudged || others.judged < ADS_RULE.minJudged) return;
+      const pooled = out.total.junk / out.total.judged;
+      const error = Math.sqrt(pooled * (1 - pooled) * (1 / row.judged + 1 / others.judged));
+      const gap = row.junkShare - row.junkOthers;
+      row.junkFlag = error > 0 && gap >= 0.15 && gap / error >= 1.645;
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- RDV changes, for the admin
+// Every RDV cancelled, moved, or closed with its prospect after it was fixed, with
+// the reason the agent wrote (rdvChangeGuard); and, per agent, what became of the RDV
+// she booked in the period. Read from the histories, which are append-only.
+function rdvChanges(state, { from = "", to = "" } = {}, nowMs = Date.now()) {
+  const end = DAY_RE.test(to || "") ? to : casaDay(nowMs);
+  const start = DAY_RE.test(from || "") ? from : "";
+  const within = (iso) => (start ? inRange(iso, start, end) : Boolean(casaDay(iso)) && casaDay(iso) <= end);
+  const leads = deskLeads(state);
+  const leadById = new Map(leads.map((lead) => [lead.id, lead]));
+  const rows = [];
+  leads.forEach((lead) => {
+    (lead.history || []).forEach((item) => {
+      const early = item.type === "rdv_attended" && item.early === true; // « venu » noted before the day of the RDV
+      if ((item.type !== "rdv_cancelled" && item.type !== "rdv_rescheduled" && !early) || !within(item.at)) return;
+      const moved = item.type === "rdv_rescheduled";
+      const closed = !moved && !early && Boolean(item.via) && item.via !== "cancel";
+      rows.push({
+        at: item.at, leadId: lead.id, name: lead.name || "", phone: phoneDisplay(lead.phone), agentId: lead.agentId || "", agentName: agentName(state, lead.agentId), by: item.by || "",
+        effect: early ? "early" : moved ? "move" : closed ? "close" : "cancel", via: closed ? String(item.via).slice(0, 60) : "",
+        was: casaLocal(moved ? item.from : item.startAt), now: moved ? casaLocal(item.startAt) : "", bookedAt: item.bookedAt || "",
+        reason: String(item.reason || "").slice(0, 300), note: String(item.note || "").slice(0, 300),
+        // asked: the agent had to write why. false: an admin or a manager (not asked). null: before this rule existed.
+        asked: item.asked === undefined ? null : item.asked === true,
+      });
+    });
+  });
+  // RDV cancelled before this rule existed left no line in the prospect's history:
+  // read them from the RDV itself, so every cancellation counted below has its row.
+  const told = new Set();
+  leads.forEach((lead) => (lead.history || []).forEach((item) => { if (item.type === "rdv_cancelled" && item.appointmentId) told.add(item.appointmentId); }));
+  (state.deskAppointments || []).forEach((appt) => {
+    const lead = leadById.get(appt.leadId);
+    if (!lead || appt.status !== "annule" || told.has(appt.id)) return;
+    const step = [...(appt.history || [])].reverse().find((item) => item.to === "annule");
+    if (!step || !within(step.at)) return;
+    rows.push({ at: step.at, leadId: lead.id, name: lead.name || "", phone: phoneDisplay(lead.phone), agentId: lead.agentId || "", agentName: agentName(state, lead.agentId), by: step.by || "", effect: "cancel", via: "", was: casaLocal(appt.startAt), now: "", bookedAt: firstBookedAt(state, appt), reason: String(step.reason || "").slice(0, 300), note: String(step.note || "").slice(0, 300), asked: null });
+  });
+  rows.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const agents = new Map();
+  const row = (agentId) => {
+    if (!agents.has(agentId)) agents.set(agentId, { agentId, name: agentName(state, agentId) || "Non attribué", booked: 0, standing: 0, unresolved: 0, attended: 0, noShow: 0, cancelled: 0, moved: 0, changes: 0 });
+    return agents.get(agentId);
+  };
+  rdvChains((state.deskAppointments || []).filter((appt) => leadById.has(appt.leadId))).filter((chain) => within(chain.first.createdAt)).forEach((chain) => {
+    const target = row(chain.first.agentId || leadById.get(chain.first.leadId).agentId || "");
+    target.booked += 1;
+    if (chain.cancelled) target.cancelled += 1;
+    else if (chain.last.status === "visite") target.attended += 1;
+    else if (chain.last.status === "non_presente") target.noShow += 1;
+    // Its day is over and nobody said whether she came: it still counts as an RDV.
+    else if (APPT_ACTIVE.has(chain.last.status) && Date.parse(chain.last.startAt) < nowMs - DAY) target.unresolved += 1;
+    else target.standing += 1;
+    if (chain.moves) target.moved += 1;
+  });
+  rows.forEach((item) => { row(item.agentId).changes += 1; });
+  const list = [...agents.values()].map((item) => {
+    const held = item.attended + item.noShow;
+    const flags = [];
+    // Worth a look, not a proof: many RDV undone after booking, or few people who come.
+    if (item.booked >= 5 && item.cancelled / item.booked >= 0.3) flags.push("cancelled");
+    if (held >= 5 && item.attended / held < 0.4) flags.push("no_show");
+    if (item.unresolved >= 3) flags.push("no_result");
+    return { ...item, showRate: held ? item.attended / held : null, flags };
+  }).sort((a, b) => b.changes - a.changes || b.booked - a.booked || a.name.localeCompare(b.name));
+  return { from: start, to: end, total: rows.length, rows: rows.slice(0, 300), agents: list };
+}
+
 // ---------------------------------------------------------------- config & goals
 function updateConfig(state, body, actor) {
   if (!(actor.role === "admin" || permission(state, actor, "managerEditsConfig"))) throw new DeskError(403, "Réservé à l'administrateur.");
   const current = configOf(state);
   const next = { ...current };
-  ["enabled", "agents", "cities", "levels", "extraFormations", "channels", "lostReasons", "hours", "slotCapacity", "presets", "confirm", "followUp", "reminders", "rules", "center", "messages"].forEach((key) => {
+  ["enabled", "agents", "cities", "levels", "extraFormations", "channels", "lostReasons", "hours", "slotCapacity", "presets", "confirm", "followUp", "reminders", "rules", "center", "messages", "adminName"].forEach((key) => {
     if (body[key] !== undefined) next[key] = body[key];
   });
   if (body.permissions !== undefined && actor.role === "admin") next.permissions = { ...current.permissions, ...body.permissions };
@@ -1848,7 +2112,7 @@ function deskPayload(state, actor, nowMs = Date.now()) {
       hours: cfg.hours, slotCapacity: cfg.slotCapacity, presets: cfg.presets, confirm: cfg.confirm, followUp: cfg.followUp, reminders: cfg.reminders,
       extraFormations: cfg.extraFormations, customStatuses: cfg.customStatuses, rules: cfg.rules, goals: isSupervisor(actor) ? cfg.goals : { team: goalsFor(state, actor.agentId), agents: {} },
       goalLog: actor.role === "admin" ? cfg.goalLog.slice(-60) : [], permissions: actor.role === "admin" ? cfg.permissions : {},
-      center: cfg.center, messages: cfg.messages,
+      center: cfg.center, messages: cfg.messages, adminName: cfg.adminName,
     },
     vocab: { stages: STAGES, outcomes: OUTCOMES, qualifications: QUALIFICATIONS, nextActions: NEXT_ACTIONS, appointmentStatuses: APPT_STATUSES, taskTypes: TASK_TYPES, filters: FILTERS },
     formations: formationsOf(state).map(({ id, name, active, rule }) => ({ id, name, active, rule })),
@@ -1909,5 +2173,6 @@ module.exports = {
   createProspect, recordRecontact, setAdCode, editProspect, addInterest, logTap, applyAction, scheduleCallback, bookAppointment, updateAppointment, updateTask, conflictsFor, slotError, resolveDue,
   assignLead, verifyRegistration, paymentsFor, addNotice, noticesFor, collectReminders,
   flagsFor, buildQueue, agentDashboard, teamDashboard, marketingReport, spendInRange, updateConfig, parsePaperRows, importPaperRows,
+  ADS_RULE, adsReport, adsNumbers, rdvChanges, rdvChains, rdvChangeGuard,
   deskPayload, leadDetail,
 };

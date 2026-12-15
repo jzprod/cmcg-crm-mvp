@@ -6,7 +6,7 @@
 const Desk = require("../../desk");
 const Leads = require("../../leads");
 
-const APP_VERSION = "1.0.0";
+const APP_VERSION = require("../package.json").version; // one place: package.json (the updater compares it)
 const WINDOW_DAYS = 120;
 const UNREACHED = new Set(["no_answer", "voicemail", "busy", "wrong_number", "wa_intro"]);
 const ACTIVITY_FIELDS = [
@@ -109,9 +109,17 @@ function buildReport(state, { codes = [], nowMs = Date.now(), health = {}, windo
       if (minutes <= 15) add(lead.createdAt, lead.id, "firstResponseWithin15");
     }
   });
-  // RDV booked: one per new booking (a reschedule is not a second RDV).
+  // RDV booked: one per booking (a moved RDV is the same one), on the day it was
+  // booked. An RDV cancelled afterwards no longer counts: the whole window is sent
+  // again each time, so that day's number goes down in the CRM too.
   const leadIds = new Set(leads.map((lead) => lead.id));
-  (state.deskAppointments || []).filter((appt) => leadIds.has(appt.leadId) && !appt.rescheduledFrom).forEach((appt) => add(appt.createdAt, appt.leadId, "booked"));
+  const chains = Desk.rdvChains((state.deskAppointments || []).filter((appt) => leadIds.has(appt.leadId)));
+  chains.filter((chain) => !chain.cancelled).forEach((chain) => add(chain.first.createdAt, chain.first.leadId, "booked"));
+  const withRdvRecords = new Set(chains.map((chain) => chain.first.leadId));
+  const keptRdv = new Set(chains.filter((chain) => !chain.cancelled).map((chain) => chain.first.leadId));
+  // With RDV records they decide (one RDV kept = one « booked » result); without any
+  // (an RDV noted before the Desk), the lead's own dates do.
+  const hadRdv = (lead) => (withRdvRecords.has(lead.id) ? keptRdv.has(lead.id) && Boolean(lead.bookedAt) : Leads.leadHadRdv(lead));
 
   // Outcomes, with the CRM's own rules (leads.js syncLeadOutcomes): an RDV counts
   // once; a visit without registration is "showed"; a registration replaces it.
@@ -124,7 +132,7 @@ function buildReport(state, { codes = [], nowMs = Date.now(), health = {}, windo
     outcomes.set(key, (outcomes.get(key) || 0) + 1);
   };
   leads.forEach((lead) => {
-    if (Leads.leadHadRdv(lead)) addOutcome("booked", lead.bookedAt, lead);
+    if (hadRdv(lead)) addOutcome("booked", lead.bookedAt, lead);
     const declared = lead.registration && lead.registration.status !== "rejected" ? lead.registration.requestedAt : "";
     if (lead.status === "registered" || declared) addOutcome("registered", declared || lead.registeredAt || lead.statusAt, lead);
     else if (lead.status === "visited") addOutcome("showed", lead.visitedAt || lead.statusAt, lead);

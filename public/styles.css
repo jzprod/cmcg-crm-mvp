@@ -2089,3 +2089,26 @@ tr.la-ad-wait .la-ad-decision, tr.la-ad-import .la-ad-decision { color: #64748b;
   .ar-card { padding: 14px; }
   .ar-bars li { grid-template-columns: 1fr; gap: 2px; }
 }
+/* Agent reports: ads score (1 RDV for 10 prospects) and RDV changed after booking. */
+.ar-score { display: inline-block; min-width: 34px; font-weight: 700; color: var(--navy-900); }
+.ar-status.is-early { background: var(--slate-100); color: var(--slate-700); }
+.ar-split { display: flex; gap: 2px; height: 10px; min-width: 120px; }
+.ar-split i { display: block; min-width: 3px; border-radius: 3px; }
+.ar-split i.is-rdv, .ar-split-key i.is-rdv { background: #15803d; }
+.ar-split i.is-lost, .ar-split-key i.is-lost { background: #3b6fd4; }
+.ar-split i.is-stale, .ar-split-key i.is-stale { background: #d97706; }
+.ar-split i.is-junk, .ar-split-key i.is-junk { background: #c0262d; }
+.ar-split-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .78rem; color: var(--slate-700); }
+.ar-split-key span { display: inline-flex; align-items: center; gap: 5px; }
+.ar-split-key i { width: 9px; height: 9px; border-radius: 3px; }
+.ar-verdict { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--slate-200); border-radius: 12px; background: var(--slate-50, #f8fafc); }
+.ar-verdict p { margin: 0; font-size: .88rem; color: var(--slate-700); }
+.ar-verdict strong { font-size: 1.5rem; font-variant-numeric: tabular-nums; color: var(--navy-900); }
+.ar-reason { max-width: 420px; white-space: normal; overflow-wrap: anywhere; }
+.ar-reason.is-none { color: var(--slate-500); font-style: italic; }
+.ar-flag { display: inline-flex; align-items: center; gap: 4px; margin: 2px 4px 0 0; padding: 1px 7px; border-radius: 999px; background: var(--amber-50); color: var(--amber-800); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.ar-change { white-space: nowrap; font-weight: 600; }
+.ar-change small { font-weight: 400; }
+/* Agent reports: prospects left without a first contact. */
+.ar-late { color: var(--amber-800); font-weight: 600; }
+p.ar-late { margin: 0; font-size: .85rem; }

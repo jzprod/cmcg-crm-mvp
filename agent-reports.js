@@ -169,7 +169,9 @@ function plainData(value, depth = 0) {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value === "string") return value.slice(0, 4000);
   if (depth >= 6 || typeof value !== "object") return undefined;
-  if (Array.isArray(value)) return value.slice(0, 400).map((item) => plainData(item, depth + 1)).filter((item) => item !== undefined);
+  // A very long list keeps its beginning and its end: the newest lines of a history
+  // (an RDV cancelled yesterday) are never the ones dropped.
+  if (Array.isArray(value)) return (value.length > 400 ? [...value.slice(0, 100), ...value.slice(-300)] : value).map((item) => plainData(item, depth + 1)).filter((item) => item !== undefined);
   const out = {};
   Object.keys(value).slice(0, 120).forEach((key) => {
     if (!FIELD_RE.test(key) || FORBIDDEN_KEYS.has(key)) return;

@@ -545,7 +545,9 @@ test("the website's thank-you page reads the slot agent without a login, and onl
   const other = ownerBefore === "souad" ? "wiam" : "souad";
   const pause = await fetch(`${base}/api/settings/lead-distribution`, { method: "POST", headers: admin, body: JSON.stringify({ mode: "slots", agents: { [ownerBefore]: { active: false, weight: 1 }, [other]: { active: true, weight: 1 } } }) });
   assert.equal(pause.status, 200);
-  assert.equal((await ask(`?at=${Date.now()}`)).data.agent.name, card(other).name);
+  // Two seconds ahead: this process's clock and the server's can differ by a few milliseconds
+  // (Windows), so "now" read here may fall just before the pause as the server recorded it.
+  assert.equal((await ask(`?at=${Date.now() + 2000}`)).data.agent.name, card(other).name);
   assert.equal((await ask(`?at=${before}`)).data.agent.name, card(ownerBefore).name);
 
   // A changed number and a new agent need no website change: the agent cards are the source.

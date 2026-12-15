@@ -4,6 +4,7 @@
 #   %LOCALAPPDATA%\CMCG-Agent\data and is never touched by a reinstall).
 # - Starts it silently with Windows, so WhatsApp messages are captured even when
 #   the window is closed, and adds a "CMCG Agent" shortcut on the desktop.
+param([switch]$Update) # -Update: started by the app itself (Check for updates): no question, no new window
 $ErrorActionPreference = "Stop"
 $source = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not (Test-Path (Join-Path $source "desk.js"))) { $source = Split-Path -Parent $source } # run from inside agent-app
@@ -20,6 +21,7 @@ try {
 } catch {}
 if (-not $nodeOk) {
   Write-Host "Node.js (version 22.13 ou plus) est necessaire." -ForegroundColor Yellow
+  if ($Update) { exit 1 } # the running app already has a good Node.js: never reached
   $answer = Read-Host "L'installer maintenant avec winget ? (O/N)"
   if ($answer -match "^[oOyY]") {
     winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
@@ -75,6 +77,6 @@ if (Test-Path $keyFile) {
 }
 
 # 4. Start now and open the window.
-Start-Process "$env:WINDIR\System32\wscript.exe" -ArgumentList "`"$app\open.vbs`""
+Start-Process "$env:WINDIR\System32\wscript.exe" -ArgumentList $(if ($Update) { "`"$app\start-hidden.vbs`"" } else { "`"$app\open.vbs`"" })
 Write-Host "Installe. L'application s'ouvre : collez l'adresse du CRM et la cle de l'agent." -ForegroundColor Green
 Write-Host "Donnees de l'agent : $env:LOCALAPPDATA\CMCG-Agent\data (sauvegardes dans ...\CMCG-Agent\backups)"

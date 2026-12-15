@@ -906,3 +906,46 @@ button.dk-cstep:hover, button.dk-cstep:focus-visible { border-color: var(--t); b
 /* A long list of messages starts at the top (centring would cut its beginning). */
 .dk-pop.dk-win.is-step-quick:not(.is-step-pick) .dk-win-body { justify-content: flex-start; }
 .dk-quick-form textarea.dk-in { min-height: 140px; }
+/* RDV already fixed: the window that asks why before it is cancelled or moved. */
+.dk-why-alert { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 12px; padding: 12px 14px; border-radius: 14px; background: var(--dk-red-bg); border: 1px solid #f3b9bb; color: #7a1418; }
+.dk-why-alert .dk-pick-ico { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; background: #fff; color: var(--dk-red); }
+.dk-why-alert b { display: block; font-size: 15px; }
+.dk-why-alert p { margin: 2px 0 0; font-size: 13.5px; line-height: 1.45; }
+.dk-pop.is-step-rdv_reason .dk-reasons button { background: #fff; }
+.dk-pop.is-step-rdv_reason .dk-reasons button:hover { border-color: var(--dk-red); color: var(--dk-red); }
+.dk-pop.is-step-rdv_reason textarea { resize: vertical; }
+.dk-btn.is-bad:disabled { opacity: .45; cursor: not-allowed; }
+.dk-timeline p.dk-why { margin-top: 3px; padding: 4px 8px; border-left: 3px solid var(--dk-red); border-radius: 0 6px 6px 0; background: var(--dk-red-bg); color: #7a1418; }
+/* Score des pubs (Mes résultats): the standard is 1 RDV for 10 prospects. */
+.dk-ads h3 small { display: block; margin-top: 2px; color: var(--dk-mute); font-size: 12px; font-weight: 500; }
+.dk-ads-top { display: flex; flex-wrap: wrap; gap: 14px 18px; align-items: stretch; margin-bottom: 10px; }
+.dk-ads-score { flex: 0 0 150px; display: grid; align-content: center; justify-items: center; gap: 2px; padding: 14px 10px; border-radius: 16px; background: var(--dk-line-2); border: 1px solid var(--dk-line); text-align: center; }
+.dk-ads-score b { font-size: 34px; line-height: 1; font-variant-numeric: tabular-nums; color: var(--dk-ink); }
+.dk-ads-score span { color: var(--dk-mute); font-size: 12px; }
+.dk-ads-score.is-good { background: var(--dk-green-bg); border-color: #b9dfc6; }
+.dk-ads-score.is-warn { background: var(--dk-amber-bg); border-color: #f1d3a4; }
+.dk-ads-score.is-bad { background: var(--dk-red-bg); border-color: #f3b9bb; }
+.dk-ads-say { flex: 1 1 300px; min-width: 0; display: grid; gap: 8px; align-content: center; }
+.dk-ads-say p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--dk-ink); }
+.dk-ads-chip { gap: 5px; justify-self: start; padding: 3px 10px 3px 8px; font-size: 12.5px; }
+.desk-root .dk-ads-chip svg { width: 13px; height: 13px; }
+.dk-ads-split { display: flex; gap: 2px; height: 12px; }
+.dk-ads-split i { display: block; min-width: 4px; border-radius: 4px; }
+.dk-ads-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--dk-ink-2); }
+.dk-ads-legend li { display: inline-flex; align-items: center; gap: 5px; }
+.dk-ads-legend li i { width: 9px; height: 9px; border-radius: 3px; }
+.dk-ads-legend b { color: var(--dk-ink); font-variant-numeric: tabular-nums; }
+.dk-ads-split i.is-rdv, .dk-ads-legend i.is-rdv { background: #15803d; }
+.dk-ads-split i.is-lost, .dk-ads-legend i.is-lost { background: #3b6fd4; }
+.dk-ads-split i.is-stale, .dk-ads-legend i.is-stale { background: #d97706; }
+.dk-ads-split i.is-junk, .dk-ads-legend i.is-junk { background: #c0262d; }
+.dk-ads-wrap { overflow-x: auto; margin: 10px 0 6px; }
+/* The column may be narrower than the table: the table scrolls, the page does not widen. */
+.dk-results { grid-template-columns: minmax(0, 1fr); }
+.dk-ads-table { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 13px; }
+.dk-ads-table th { padding: 6px 8px; text-align: left; color: var(--dk-mute); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; border-bottom: 1px solid var(--dk-line); }
+.dk-ads-table td { padding: 7px 8px; border-bottom: 1px solid var(--dk-line-2); font-variant-numeric: tabular-nums; }
+.dk-ads-table tr:last-child td { border-bottom: 0; }
+/* Prospects nobody contacted for days: not in the score, said plainly. */
+.dk-ads-late { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; padding: 9px 12px; border-radius: 12px; background: var(--dk-amber-bg); border: 1px solid #f1d3a4; color: var(--dk-ink); font-size: 13.5px; line-height: 1.45; }
+.desk-root .dk-ads-late svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--dk-amber); }

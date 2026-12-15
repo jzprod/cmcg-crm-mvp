@@ -126,7 +126,7 @@ The Google-Sheet feedback is not affected: Desk prospects are never sheet-eligib
 
 ## 7. Tests and verification
 
-`npm test` runs **175 tests, all passing**: the 99 existing tests, the 32 Desk tests, the 8 WhatsApp-message tests (section 10), the 32 agent-app tests (section 9) and the 3 theme tests. The Desk tests include an HTTP end-to-end run against a real server process, with:
+`npm test` runs **195 tests, all passing**: the 99 existing tests, the 33 Desk tests, the 8 WhatsApp-message tests (section 10), the 32 agent-app tests (section 9), the 3 theme tests the 16 tests of the ads score and of the RDV changes (section 11) and the 4 update tests (section 12). The Desk tests include an HTTP end-to-end run against a real server process, with:
 - the admin, Wiam (basic auth), the manager and Souad (agent link) logins;
 - a restart in the middle, to check that a callback persists.
 
@@ -336,3 +336,72 @@ The tile **Infos du RDV** in the prospect window sends the same thing again on r
 - **CRM downloads**: `GET /api/agent-reports/data?agentId=…&format=csv|json` (admin) behind Prospects (Excel) / Backup (.json) on Agent reports.
 - **Quick messages**: `state.quickMessages` on the laptop, per agent (`/api/agent/quick`, 50 per agent, 5 files each). Sent through the existing `/api/agent/wasend`; the history logs `template: "perso"` with the message name. Not synced to the CRM (in the laptop backups).
 - **Waiting statuses**: actions `location_wait` and `thinking` keep `status: "contacted"`, set `qualification.code = "qualifie"`, `lead.waiting = {code}` and one open follow-up two (open) days later. Any other action except a note clears `waiting`. No new status value, so the Meta CAPI, sheet feedback and sync status lists are unchanged.
+
+## 11. Ads score and RDV changes (December 2026)
+
+### The ads score
+
+The centre's standard is **1 RDV for 10 prospects**. `Desk.adsReport(state, { agentId, from, to, agents })` computes the score from the prospects themselves, not from the counts report. It feeds two screens:
+- **« Mes résultats »** in the Desk and in the laptop app (card « Score des pubs »): the agent's own prospects received in the last 30 days, in total and per ad code;
+- **Agent reports** in the CRM (card "Ads score"): every Desk prospect received in the reporting period, that is the laptops' copies and the prospects entered in the CRM's own Desk, in total, per ad code and per agent.
+
+Each prospect falls in one class (`adsClass`). Imported old lists are left out.
+
+| Class | When | In the score |
+|---|---|---|
+| `rdv` | an RDV was booked and is not cancelled, or the person came, or a registration is pending or verified | yes |
+| `lost` | not interested | yes |
+| `junk` | off-target: other city, not qualified, wrong number | yes |
+| `stale` | first contact 3 days ago or more, still no RDV | yes |
+| `pending` | first contact less than 3 days ago, nothing decided | no |
+| `fresh` | never contacted (opening a phone or WhatsApp link is not a contact) | no |
+
+- `judged = rdv + lost + junk + stale` and `score = rdv / judged × 10`, so 1.0 is the standard.
+- **Verdict.** `early` under 10 judged prospects. `good` when `rdv × 10 ≥ judged`. Below the standard it is `bad` only when bad luck is an unlikely explanation: the binomial probability of so few RDV, if the true rate were 1 in 10, is under 10 %. Otherwise it is `watch`. In practice 0 RDV is `watch` up to 21 judged prospects and `bad` from 22; 1 RDV is `bad` from 38.
+- **Cause**, below the standard: `ad` when 40 % or more of the judged prospects are off-target (« Mauvaise pub », "Bad ad"), else `follow` (« Suivi à revoir », "Follow-up to review").
+- Twenty new prospects nobody has contacted therefore give « Trop tôt », never a bad ad. They are counted apart. `freshLate` (still uncontacted 3 days after they arrived) is shown as a warning on both screens: without it, leaving prospects uncontacted would keep a score from ever turning bad.
+- Per agent, CRM only: her off-target share against the other agents' (`junkOthers`). `junkFlag` is raised when she closes clearly more prospects as off-target than the others: 15 points more or above, 10 judged prospects or more on both sides, and a one-sided two-proportion z of 1.645 or more.
+
+The thresholds are in `ADS_RULE` (`desk.js`): `per: 10, minJudged: 10, matureDays: 3, junkHigh: 0.4, sure: 0.1, windowDays: 30`.
+
+### A booked RDV is never changed silently
+
+`rdvChangeGuard` (`desk.js`, on the server) asks a non-supervisor for a written reason before any of the actions below. The reason is `rdvReason`: at least 6 letters or digits, with at least 3 different characters.
+
+| What the agent does | `effect` |
+|---|---|
+| Cancels the RDV | `cancel` |
+| Moves it, from the RDV card or by booking another RDV on a prospect who has one | `move` |
+| Closes the prospect while the RDV is active: not interested, wrong number, not qualified, clicked by mistake, other city out of zone, or « Ne plus contacter » | `close` |
+| Notes « Venu au centre » more than 2 hours before the RDV time | `early` |
+
+Without a valid reason the route answers `400 { needReason: true, effect, appointment }` and writes nothing: `applyAction` snapshots the prospect and restores it when an action is refused. The Desk then opens a window that names the administrator (`config.adminName`, "Jawad" by default; set in the CRM's Desk settings and sent to the laptops with the rest of the config) and sends the request again with the reason. Moving an RDV to the slot it already has is refused.
+
+The reason is stored on the event (`rdv_cancelled`, `rdv_rescheduled`, or `rdv_attended` with `early: true`) together with `asked`, `bookedAt` and `via`, and in the appointment's own history. Admins and managers of the CRM are not asked. On a laptop everybody is asked, the admin session included, so the admin's list shows every change.
+
+### What the admin sees (Agent reports)
+
+`GET /api/agent-reports` also returns `ads` and `rdvChanges` (`Desk.rdvChanges`). Both are computed from the Desk prospects the CRM holds: the laptops' copies (detailed sync, section 9) and the prospects of the CRM's own Desk.
+- **Ads score**: the overall verdict, a table per ad code, and a table per agent with the off-target flag.
+- **RDV changed after booking**: per agent, the RDV booked, still planned, day passed with no result, came, no-show, cancelled, moved and the show rate; then every change with its date, the agent, the prospect, the RDV as it was, what changed and the reason the agent wrote. A change made before this release has no reason and is shown that way.
+- **Flags**, each one a reason to look and not a proof: `cancelled` (5 RDV booked or more and 30 % or more cancelled), `no_show` (5 RDV with a result or more and under 40 % came), `no_result` (3 RDV or more whose day passed over 24 hours ago with no result).
+
+**RDV are counted per booking** (`rdvChains`). An RDV that is moved stays one booking; cancelling and booking again makes a second one; a cancelled booking is no longer counted in « RDV fixés » (Desk numbers and counts report). The format of the counts report is unchanged.
+
+Also changed: « Ne plus contacter » on a prospect with an RDV now takes the prospect out of the « RDV » status when it cancels the RDV; the synced copy of a very long history keeps its first 100 and last 300 lines (it used to keep the first 400, losing the newest).
+
+### Limits
+
+- **"Came to the centre" and "no-show" stay the agent's word.** Compare the list with the centre's own register. A fake RDV later marked "no-show" only shows through a low show rate.
+- **The reason is checked for length and variety, not for truth.** Someone has to read the list.
+- **The laptop is not tamper-proof.** Its data is a plain JSON file and its times come from the PC clock. Someone technical with access to the PC could edit it, and each sync replaces the CRM's copy of that prospect. The CRM keeps no append-only log of RDV events.
+- **A WhatsApp intro with no answer counts as a contact.** After 3 days without an RDV the prospect counts against the score.
+- **The thresholds are choices, not measurements.** Review `ADS_RULE` and the three flags after a few weeks of real numbers.
+- **What the CRM cards cover.** Sales Desk prospects only. A laptop that is off shows its last copy. Meta form leads worked in the old Leads screen are not Desk prospects: they are not in this score and keep the existing quality score (Performance).
+
+## 12. Updates of the laptop app from GitHub (December 2026)
+
+- **In the app**: ⚙ → **Check for updates** (`GET /api/agent/update`, `POST /api/agent/update/install`, `agent-app/lib/update.js`). It reads `cmcg-agent-latest.json` from the latest GitHub release of `jzprod/cmcg-crm-mvp`. Same version: nothing is offered. Newer: the zip of release `agent-vX.Y.Z` is downloaded, checked, unpacked in `%LOCALAPPDATA%\\CMCG-Agent\\updates`, and its own `install.ps1 -Update` replaces the program files and restarts the server. The data folder is untouched. Any logged-in account may start it. Nothing goes through the CRM server.
+- **Trust**: the note is signed with Ed25519. The private key stays in `dist\\keys\\update-signing-key.pem` (ignored by Git); the public half is `agent-app/update-key.pub.pem`. The zip must have the signed size and SHA-256. A note signed by another key, changed after signing, or a different zip is refused (4 tests in `test/update.test.js`).
+- **Publishing**: raise `version` in `agent-app/package.json`, commit, then `node agent-app/release.js --publish`. It refuses uncommitted changes, an already released version, and any file in the package that is not in Git. It pushes the tag only, never `main`, so the CRM is not redeployed by a release.
+- **Limits**: the repository is public, so the package is too (it holds no key and no data). Losing the signing key means one manual reinstall per PC. A PC still on 1.0.0 has no update button: it needs the zip one last time. The real install step (the installer replacing a running app) was run on the development PC only.

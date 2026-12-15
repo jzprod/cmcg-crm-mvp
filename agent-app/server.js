@@ -15,7 +15,8 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const Desk = require("../desk");
-const { createStore } = require("./lib/store");
+const { createStore, homeDir } = require("./lib/store");
+const Update = require("./lib/update");
 const Capture = require("./lib/capture");
 const Contacts = require("./lib/contacts");
 const Report = require("./lib/report");
@@ -92,11 +93,22 @@ function cleanCourses(input) {
   });
   return out.slice(0, 40);
 }
+// A course the CRM also knows (a programme of Groupes & paiements, or an extra course
+// of its Desk settings) keeps the CRM's id: its eligibility rules (cities, levels)
+// apply on the laptop too. The others get an id of their own, never shared: a name
+// without Latin letters (Arabic) or two names that look alike get a short print.
 function coursePrograms() {
-  const crm = Array.isArray(config.programs) ? config.programs : [];
+  const crm = Desk.formationsOf({ programs: Array.isArray(config.programs) ? config.programs : [], settings: { desk: Desk.normalizeConfig(config.desk || {}) } });
+  const used = new Set();
   return coursesOf().map((name) => {
-    const match = crm.find((program) => courseKey(program.name) === courseKey(name));
-    return { id: match?.id || `c-${courseKey(name).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "formation"}`, name, active: true };
+    const match = crm.find((item) => courseKey(item.name) === courseKey(name) && !used.has(item.id));
+    const slug = courseKey(name).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50);
+    let id = match?.id || `c-${slug || "f"}`;
+    if (!match && (!slug || used.has(id))) id = `c-${slug || "f"}-${crypto.createHash("sha1").update(courseKey(name)).digest("hex").slice(0, 6)}`;
+    const base = id;
+    for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`;
+    used.add(id);
+    return { id, name, active: true };
   });
 }
 function applyConfig() {
@@ -667,6 +679,16 @@ async function handleAgent(req, res, url, session) {
     return send(res, 200, currentReport(who.agentId));
   }
   if (method === "GET" && pathName === "/api/capture/imports") return send(res, 200, { imports: Desk.importsFor(state, who) });
+  // Updates come from the project's GitHub releases, never from the CRM server (lib/update.js).
+  if (method === "GET" && pathName === "/api/agent/update") {
+    const { note, ...found } = await Update.check();
+    return send(res, 200, found);
+  }
+  if (method === "POST" && pathName === "/api/agent/update/install") {
+    save({ report: false }); // everything on disk before the installer stops this server
+    const result = await Update.install(homeDir());
+    return send(res, result.ok ? 200 : 409, result);
+  }
   if (method === "GET" && pathName === "/api/agent/backup") {
     // Every account of this PC is in it: admin only, and without the password hashes.
     if (session?.role !== "admin") return send(res, 403, { error: "La sauvegarde complète est réservée à l'administrateur." });

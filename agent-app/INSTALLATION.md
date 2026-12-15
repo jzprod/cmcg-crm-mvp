@@ -212,6 +212,10 @@ Au-dessus du tableau : les cartes de couleur (vos listes), le bouton **Mode focu
 
 Le reste est le **Sales Desk** habituel : Aujourd'hui, Agenda, RDV, fenêtre du prospect (bouton rose **Options** : appels, messages, RDV, rappel, note, statut, historique). Le guide du Sales Desk (`SALES_DESK_GUIDE_AGENTS.md`) s'applique tel quel.
 
+**Score des pubs** (onglet **Mes résultats**) : la norme du centre est 1 RDV pour 10 prospects. Un prospect compte quand son sort est connu : RDV, hors cible, pas intéressé, ou contacté depuis 3 jours sans RDV. Les prospects pas encore contactés ne comptent pas ; s'ils attendent depuis plus de 3 jours, le score le signale. Par code pub, le verdict est **Trop tôt**, **Bonne pub**, **À surveiller**, **Mauvaise pub** (beaucoup de hors cible) ou **Suivi à revoir**.
+
+**RDV déjà fixé** : pour l'annuler, le reporter, classer le prospect, cocher « Ne plus contacter » ou noter « Venu au centre » avant le jour du RDV, l'application demande **pourquoi**. L'explication est obligatoire pour tout le monde sur ce PC, la session de l'administrateur comprise. Elle part au CRM avec la copie du prospect.
+
 ## 6. La journée de l'agente (11:00 → 20:00)
 
 **11:00 : en arrivant**
@@ -273,6 +277,17 @@ Ensuite :
 Jamais : les mots de passe, les captures d'écran, les fichiers du centre, le texte des messages envoyés par l'application. Les anciennes listes WhatsApp importées ne comptent pas comme nouveaux contacts.
 
 Dans le CRM, l'administrateur voit ces chiffres dans **Agent reports**. Les RDV, visites et inscriptions s'ajoutent aussi aux **Outcomes** (sans nom ni téléphone), au score qualité de chaque pub et au score de closing de l'agente. Une inscription déclarée par l'agente **n'est pas un paiement** : le paiement reste enregistré dans Groupes & paiements.
+
+**Score des pubs et RDV modifiés.** Dans **Agent reports**, deux cartes se calculent à partir de la copie des prospects. **Ads score** : le verdict global, par code pub et par agente, avec une alerte quand une agente classe nettement plus de prospects « hors cible » que les autres. **RDV changed after booking** : par agente, les RDV fixés, encore prévus, dont le jour est passé sans résultat, venus, absents, annulés et reportés ; puis chaque RDV annulé ou modifié, avec la raison écrite par l'agente. Le nom cité dans la fenêtre « pourquoi » (Jawad au départ) se change dans le CRM : Sales Desk → Réglages → Administrateur. « Venu au centre » et « Non présenté » restent la parole de l'agente : comparez avec le registre du centre.
+
+### Mises à jour (⚙ → *Check for updates*)
+
+Plus besoin de porter un fichier d'un PC à l'autre. Dans ⚙, **Check for updates** regarde la dernière version publiée sur la page GitHub du projet (jamais sur le serveur du CRM).
+- Même version : « This PC is up to date ». Rien à télécharger.
+- Version plus récente : **Download and install**. L'application télécharge, vérifie la signature, s'installe et redémarre seule en quelques secondes. Chacun se reconnecte. Les prospects, les réglages et la clé ne changent pas.
+- N'importe quel compte du PC peut lancer la mise à jour. Internet est nécessaire.
+
+**Publier une version (administrateur, sur le PC de développement)** : monter le numéro `version` dans `agent-app/package.json`, enregistrer (commit), puis `node agent-app/release.js --publish`. La commande construit le zip, le signe et crée la release GitHub `agent-vX.Y.Z`. Sans `--publish`, rien ne quitte le PC. La clé de signature `dist\keys\update-signing-key.pem` reste sur ce PC, hors de Git : gardez-en une copie en lieu sûr. Sans elle, il faudra réinstaller à la main sur chaque PC.
 
 ## 8. Problèmes fréquents
 

@@ -527,6 +527,26 @@ function showPanel(name) {
         <div class="ag-foot"><span class="ag-muted">Sans Internet, rien n'est perdu : l'envoi reprend tout seul.</span><button type="button" class="ag-btn is-primary" data-ag="sync">Synchroniser maintenant</button></div></div>`;
     } catch (error) { toast(error.message, "error"); }
   }
+  // Check for updates: the same version offers nothing to download; a newer one is
+  // downloaded, checked and installed, then the app restarts by itself.
+  async function updateStep(install, button) {
+    const box = document.querySelector("[data-ag-update]");
+    if (!box || button.disabled) return;
+    button.disabled = true;
+    box.innerHTML = `<p class="ag-muted">${install ? "Downloading and installing… keep this window open." : "Checking…"}</p>`;
+    try {
+      if (!install) {
+        const found = await call("/api/agent/update");
+        if (found.error) box.innerHTML = `<p class="ag-bad">${esc(found.error)}</p>`;
+        else if (!found.newer) box.innerHTML = `<p><b>This PC is up to date</b> (version ${esc(found.current)}). Nothing to download.</p>`;
+        else box.innerHTML = `<p><b>Version ${esc(found.latest)} is available</b> (this PC has ${esc(found.current)}).${found.notes ? ` ${esc(found.notes)}` : ""}</p><p class="ag-muted">The app restarts after the update and everyone logs in again. Prospects, settings and the key stay as they are.</p><div class="ag-foot" style="justify-content:flex-start"><button type="button" class="ag-btn is-primary" data-ag="update-install">Download and install version ${esc(found.latest)}</button></div>`;
+      } else {
+        const done = await call("/api/agent/update/install", { method: "POST", body: {} });
+        box.innerHTML = `<p><b>Version ${esc(done.version)} is being installed.</b> The app restarts in a few seconds and this window reloads by itself.</p>`;
+      }
+    } catch (error) { box.innerHTML = `<p class="ag-bad">${esc(error.message)}</p>`; }
+    button.disabled = false;
+  }
   function openSettings() {
     const s = A.status;
     const u = s.user || {};
@@ -538,6 +558,10 @@ function showPanel(name) {
       <section class="ag-backup"><h3>Courses, levels and statuses</h3>
         <p class="ag-muted">The lists in the "Formation" and "Niveau / Étude" fields, and your own statuses in the status window. Edit them here, no new install needed.</p>
         <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="courses-open">Edit course list</button><button type="button" class="ag-btn is-primary" data-ag="levels-open">Edit level list</button><button type="button" class="ag-btn is-primary" data-ag="statuses-open">Edit my statuses</button></div></section>
+      <section class="ag-backup"><h3>Updates</h3>
+        <p>This PC has version <b>${esc(s.version)}</b>. New versions are downloaded from the project's GitHub page: no file to carry from PC to PC.</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="update-check">Check for updates</button></div>
+        <div data-ag-update aria-live="polite"></div></section>
       ${filesHtml(s)}
       <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap">
         ${admin ? `<a class="ag-btn" href="/api/agent/backup">Download a backup</a>` : ""}
@@ -624,6 +648,9 @@ function showPanel(name) {
   function renderStatuses() {
     const list = A.statuses;
     if (!list) return;
+    // Redrawing the list (a row removed) must not wipe the status being typed, nor its follow-up.
+    const typed = document.querySelector("[data-ag-status-new]")?.value || "";
+    const typedDays = document.querySelector("[data-ag-status-new-days]")?.value;
     const rows = list.map((item, i) => `<li class="ag-course">
         <span class="ag-course-no">${i + 1}</span>
         <input class="ag-course-name" data-ag-status="${i}" value="${esc(item.label)}" maxlength="40" aria-label="Status ${i + 1}" />
@@ -633,7 +660,7 @@ function showPanel(name) {
       <div class="ag-modal-head"><h2>My statuses</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Close</button></div>
       <p class="ag-muted">Your own results after talking to a prospect (e.g. "Will come with a friend"). They show in the status window under « Mes statuts ». The prospect stays in your list as « En discussion »; with a follow-up, a reminder is created.</p>
       <ol class="ag-courses">${rows || '<li class="ag-muted">No status yet.</li>'}</ol>
-      <div class="ag-course-add"><input data-ag-status-new maxlength="40" placeholder="New status" aria-label="New status" />${daySelect(2, 'data-ag-status-new-days aria-label="Follow-up for the new status"')}<button type="button" class="ag-btn" data-ag="status-add">Add</button></div>
+      <div class="ag-course-add"><input data-ag-status-new maxlength="40" placeholder="New status" aria-label="New status" value="${esc(typed)}" />${daySelect(typedDays === undefined ? 2 : Number(typedDays), 'data-ag-status-new-days aria-label="Follow-up for the new status"')}<button type="button" class="ag-btn" data-ag="status-add">Add</button></div>
       <div class="ag-foot"><span class="ag-muted">The CRM's own statuses (RDV, BV…) don't change.</span><button type="button" class="ag-btn is-primary" data-ag="statuses-save">Save</button></div></div>`;
   }
   function addStatus() {
@@ -641,7 +668,11 @@ function showPanel(name) {
     const label = (input?.value || "").replace(/\s+/g, " ").trim();
     if (!label || !A.statuses) return;
     if (A.statuses.some((item) => item.label.toLowerCase() === label.toLowerCase())) { toast("Already in the list.", "error"); return; }
-    A.statuses.push({ label: label.slice(0, 40), days: Number(document.querySelector("[data-ag-status-new-days]")?.value || 0) });
+    const days = document.querySelector("[data-ag-status-new-days]");
+    A.statuses.push({ label: label.slice(0, 40), days: Number(days?.value || 0) });
+    // Added: the entry line starts empty again.
+    if (input) input.value = "";
+    if (days) days.value = "2";
     renderStatuses();
     document.querySelector("[data-ag-status-new]")?.focus();
   }
@@ -898,6 +929,7 @@ function showPanel(name) {
     if (act === "open-lead") { A.listenOpen = false; $("#agModal").innerHTML = ""; window.location.hash = `#view=desk&lead=${target.dataset.id}`; return; }
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
+    if (act === "update-check" || act === "update-install") { updateStep(act === "update-install", button); return; }
     if (act === "courses-open") { openCourses(); return; }
     if (act === "levels-open") { openList("levels"); return; }
     if (act === "statuses-open") { openStatuses(); return; }

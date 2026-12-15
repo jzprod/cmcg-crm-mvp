@@ -28,7 +28,7 @@ const pageMeta = {
   export: ["Export & AI", "Extract detailed daily, weekly, or custom reports for Excel or an AI analyst."],
   data: ["Import & data", "Synchronize Meta Ads and protect your CRM data."],
   integrations: ["Integrations", "Meta Conversions API, automatic ad spend sync and the WhatsApp Cloud API webhook."],
-  agentReports: ["Agent reports", "What each agent's laptop app reports, by ad and by agent: chats, calls, RDV, visits and scores. Counts only."],
+  agentReports: ["Agent reports", "What each agent's laptop app reports, by ad and by agent: chats, calls, RDV, visits, the ads score and every RDV an agent changed."],
 };
 const outcomeMeta = {
   booked: { label: "Booked appointment", short: "Booked", className: "booked" },

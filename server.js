@@ -1718,7 +1718,10 @@ async function handleApi(req, res) {
     if (url.pathname === "/api/agent-reports" || url.pathname === "/api/agent-reports/data" || url.pathname.startsWith("/api/agent-app-keys")) {
       if (context.role !== "admin") return json(res, 403, { error: "Admin only" });
       if (method === "GET" && url.pathname === "/api/agent-reports") {
-        return json(res, 200, AgentReports.reportsView(state, { from: validDateInput(url.searchParams.get("from")), to: validDateInput(url.searchParams.get("to")) }));
+        // The counts the laptops report, then two views computed from the copies of
+        // their prospects (detailed sync): the ads score and the RDV changed after booking.
+        const range = { from: validDateInput(url.searchParams.get("from")), to: validDateInput(url.searchParams.get("to")) };
+        return json(res, 200, { ...AgentReports.reportsView(state, range), ads: Desk.adsReport(state, { ...range, agents: true }), rdvChanges: Desk.rdvChanges(state, range) });
       }
       // An agent's prospects as her laptops sent them: .csv for Excel, .json for
       // « Importer une sauvegarde » in CMCG Agent (a new PC, a lost account).
@@ -2594,6 +2597,12 @@ async function handleApi(req, res) {
         Object.assign(lead, { creativeId: ad?.id || "", adSetId: adSet?.id || "", campaignId: campaign?.id || "" });
       }
       if (editableSource) Leads.applyManualSource(state, lead);
+      // A Sales Desk prospect with an RDV: its status and date change in the Desk only,
+      // where the agent is asked why (Desk.rdvChangeGuard). This older route would skip it.
+      if (lead.desk && !["admin", "manager"].includes(context.role) && (body.status !== undefined || body.appointmentAt !== undefined)
+        && (state.deskAppointments || []).some((appt) => appt.leadId === lead.id && ["fixe", "a_confirmer", "confirme"].includes(appt.status))) {
+        return json(res, 409, { error: "Ce prospect a un RDV fixé : modifiez-le dans le Sales Desk." });
+      }
       try {
         Leads.updateLead(state, lead, body, context.label || context.username);
       } catch (error) {
