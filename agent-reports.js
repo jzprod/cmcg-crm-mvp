@@ -267,6 +267,31 @@ function applySync(state, keyAgent, body) {
   return { ok: true, at, ...out };
 }
 
+// ---------- Putting a laptop back (new PC, lost data) ----------
+// What this key's laptops sent: the copies of its own agent, and those that came
+// from a laptop connected with this key (agents who made an access on it). Never
+// another agent's PC. With the reminders and RDV of those prospects.
+function laptopCopiesFor(state, agentIds = [], laptopIds = []) {
+  const agents = new Set(agentIds);
+  const laptops = new Set(laptopIds);
+  const strip = ({ origin, laptopId, syncedAt, ...row }) => row;
+  const leads = (state.crmLeads || []).filter((lead) => lead.origin === "laptop" && (agents.has(lead.agentId) || laptops.has(lead.laptopId)));
+  const ids = new Set(leads.map((lead) => lead.id));
+  const mine = (row) => row.origin === "laptop" && ids.has(row.leadId);
+  return {
+    leads: leads.map(strip),
+    tasks: (state.deskTasks || []).filter(mine).map(strip),
+    appointments: (state.deskAppointments || []).filter(mine).map(strip),
+  };
+}
+function restoreFor(state, keyAgent) {
+  const laptops = Object.values(state.agentSync && typeof state.agentSync === "object" ? state.agentSync : {})
+    .filter((item) => item && item.keyAgentId === keyAgent.id).map((item) => item.laptopId);
+  const data = laptopCopiesFor(state, [keyAgent.id], laptops);
+  const ids = new Set(data.leads.map((lead) => lead.agentId));
+  return { ...data, agents: (state.agents || []).filter((agent) => ids.has(agent.id)).map((agent) => ({ id: agent.id, name: agent.name, username: agent.username || "" })), at: nowIso() };
+}
+
 // ---------- Validation: only numbers, dates, known codes and known reasons ----------
 function count(value) {
   const number = Number(value);
@@ -435,5 +460,5 @@ module.exports = {
   ReportError, ACTIVITY_FIELDS, SNAPSHOT_FIELDS, KEY_PREFIX,
   normalizeAgentReports, createAppKey, revokeAppKey, agentForKey, bearerKey, sha256,
   knownCodes, configFor, validateReport, applyReport, reportsView,
-  registerAgent, laptopAgents, agentForApp, applySync, plainData,
+  registerAgent, laptopAgents, agentForApp, applySync, plainData, laptopCopiesFor, restoreFor,
 };

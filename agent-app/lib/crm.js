@@ -36,5 +36,7 @@ const fetchConfig = (crmUrl, key) => call(crmUrl, key, "/api/agent-app/config");
 const sendReport = (crmUrl, key, report) => call(crmUrl, key, "/api/agent-app/report", { method: "POST", body: report });
 const registerAgent = (crmUrl, key, body) => call(crmUrl, key, "/api/agent-app/agents", { method: "POST", body });
 const sendSync = (crmUrl, key, body) => call(crmUrl, key, "/api/agent-app/sync", { method: "POST", body });
+// What this key's laptops sent before (a new PC, lost data).
+const fetchRestore = (crmUrl, key) => call(crmUrl, key, "/api/agent-app/restore");
 
-module.exports = { baseUrl, fetchConfig, sendReport, registerAgent, sendSync };
+module.exports = { baseUrl, fetchConfig, sendReport, registerAgent, sendSync, fetchRestore };

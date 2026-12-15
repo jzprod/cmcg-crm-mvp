@@ -1814,7 +1814,33 @@ function leadDetail(state, lead, actor) {
   };
 }
 
+// ---------- Prospects as a spreadsheet (daily backup on the laptop, CRM download) ----------
+// Excel in French: « ; » between cells, UTF-8 with BOM so accents show. A cell that
+// would start a formula (= + - @) is written as text.
+const CSV_COLUMNS = [
+  ["Agente", (l, s) => agentName(s, l.agentId)], ["Nom", (l) => l.name], ["Téléphone", (l) => phoneDisplay(l.phone)],
+  ["Ville", (l) => l.city], ["Formation", (l) => l.formation], ["Niveau", (l) => l.level], ["Canal", (l) => l.channel],
+  ["Code pub", (l) => l.adCode], ["Étape", (l) => STAGES[stageOf(l)] || ""], ["Statut", (l) => l.status],
+  ["Dernier résultat", (l) => OUTCOMES[l.outcome?.code] || ""], ["Raison perdu", (l) => l.lostReason],
+  ["RDV", (l) => String(l.appointmentAt || "").replace("T", " ")], ["Rappel", (l) => casaLocal(l.callbackAt).replace("T", " ")],
+  ["Prochaine action", (l) => (l.nextAction?.dueAt ? `${l.nextAction.type || ""} ${casaLocal(l.nextAction.dueAt).replace("T", " ")}`.trim() : "")],
+  ["Appels", (l) => l.callAttempts || 0], ["Inscription", (l) => l.registration?.status || ""], ["Ne plus contacter", (l) => (l.doNotContact ? "oui" : "")],
+  ["Créé le", (l) => casaLocal(l.createdAt).replace("T", " ")], ["Mis à jour", (l) => casaLocal(l.updatedAt).replace("T", " ")],
+  ["Notes", (l) => l.notes], ["Premier message", (l) => l.firstMessage], ["Id", (l) => l.id],
+];
+function csvCell(value) {
+  let text = String(value ?? "").replace(/\r?\n|\r/g, " ");
+  if (/^[=+\-@\t]/.test(text)) text = `'${text}`;
+  return /[;"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+function prospectsCsv(state, leads) {
+  const rows = [CSV_COLUMNS.map(([title]) => title).join(";")];
+  (leads || []).forEach((lead) => rows.push(CSV_COLUMNS.map(([, get]) => csvCell(get(lead, state))).join(";")));
+  return `﻿${rows.join("\r\n")}\r\n`;
+}
+
 module.exports = {
+  prospectsCsv,
   DeskError, DEFAULT_CONFIG, NO_LEVEL, STAGES, OUTCOMES, QUALIFICATIONS, NEXT_ACTIONS, APPT_STATUSES, TASK_TYPES, FILTERS, ACTIONS,
   casaLocal, casaDay, casaTime, casaToUtc, addDays, weekStart,
   normalizeConfig, normalizeDesk, configOf, formationsOf, deskEnabledFor, actorOf, canSeeLead, visibleLeads, leadForActor, deskLeads,

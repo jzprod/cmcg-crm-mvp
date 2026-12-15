@@ -527,8 +527,24 @@ function showPanel(name) {
         <button type="button" class="ag-btn" data-ag="listen-toggle">${s.listener?.paused ? "Reprendre" : "Mettre en pause"} l'écoute WhatsApp</button>
         ${admin ? `<button type="button" class="ag-btn" data-ag="reconnect">Changer de clé</button>` : ""}
       </div>
-      <div class="ag-note">Sauvegardes automatiques : une par heure (48 h) et une par jour (30 jours), dans le dossier ci-dessus.${admin ? " Pensez à copier une sauvegarde sur une clé USB chaque semaine." : ""}</div></div>`;
+      ${backupHtml(s, admin)}</div>`;
   }
+  // Three copies of the prospects: this PC, the day's files outside the app, the CRM.
+  function backupHtml(s, admin) {
+    const b = s.backup || {};
+    return `<section class="ag-backup"><h3>Sauvegardes</h3>
+      <p>Chaque heure, la copie du jour (<b>.json</b> pour restaurer, <b>.csv</b> pour Excel) est écrite dans <b>${esc(b.dir || "")}</b>, gardée 60 jours. Dernière : <b>${esc(ago(b.lastAt))}</b>.${b.lastError ? ` <span class="ag-bad">Problème : ${esc(b.lastError)}</span>` : ""}</p>
+      <p class="ag-muted">Le CRM garde aussi une copie (toutes les 10 minutes). Un PC neuf connecté avec la clé de l'agente récupère tout seul ses prospects.</p>
+      ${admin ? `<div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap">
+        <button type="button" class="ag-btn" data-ag="backups-open">Ouvrir le dossier</button>
+        <button type="button" class="ag-btn" data-ag="backups-now">Sauvegarder maintenant</button>
+        <button type="button" class="ag-btn" data-ag="restore-crm">Récupérer depuis le CRM</button>
+        <label class="ag-btn">Importer une sauvegarde<input type="file" accept=".json,application/json" data-ag-restore-file hidden /></label>
+      </div>
+      <p class="ag-muted">Récupérer ou importer n'efface rien : les prospects manquants sont ajoutés, ceux déjà là gardent leur version la plus récente.</p>` : ""}
+    </section>`;
+  }
+  const restoredText = (r) => `${r.leads.added} prospect(s) ajouté(s), ${r.leads.updated} mis à jour, ${r.leads.kept} déjà à jour.`;
   // The admin's list of this PC's accounts: open one, give a new password.
   async function openAccounts() {
     try {
@@ -782,6 +798,17 @@ function showPanel(name) {
     if (act === "settings") { openSettings(); return; }
     if (act === "report-preview") { openReportPreview(); return; }
     if (act === "notify") { A.notifyAsked = false; askNotifications(); toast("Autorisez les notifications quand la fenêtre le demande."); return; }
+    if (act === "backups-open") { try { await call("/api/agent/backups/open", { method: "POST" }); } catch (error) { toast(error.message, "error"); } return; }
+    if (act === "backups-now") {
+      try { await call("/api/agent/backups/now", { method: "POST" }); await refresh(); openSettings(); toast("Sauvegarde du jour écrite ✓", "good"); } catch (error) { toast(`Pas sauvegardé : ${error.message}`, "error"); }
+      return;
+    }
+    if (act === "restore-crm") {
+      target.disabled = true;
+      try { const r = await call("/api/agent/restore/crm", { method: "POST" }); toast(`Depuis le CRM : ${restoredText(r)}`, "good"); setTimeout(() => window.location.reload(), 1500); }
+      catch (error) { toast(`Pas récupéré : ${error.message}`, "error"); target.disabled = false; }
+      return;
+    }
     if (act === "reconnect") { $("#agModal").innerHTML = ""; renderSetup(); return; }
     if (act === "sync") {
       target.disabled = true;
@@ -810,6 +837,16 @@ function showPanel(name) {
   document.addEventListener("change", async (event) => {
     const pick = event.target.closest("[data-ag-pick]");
     if (pick && A.capture) { A.capture.items[Number(pick.dataset.agPick)].pick = pick.checked; if (A.capture.mode === "import") A.capture.preview = null; renderCapture(); }
+    const backup = event.target.closest("[data-ag-restore-file]");
+    if (backup?.files?.[0]) {
+      try {
+        const data = JSON.parse(await backup.files[0].text());
+        const r = await call("/api/agent/restore/file", { method: "POST", body: { data } });
+        toast(`Sauvegarde importée : ${restoredText(r)}`, "good");
+        setTimeout(() => window.location.reload(), 1500);
+      } catch (error) { toast(`Pas importé : ${error instanceof SyntaxError ? "ce fichier n'est pas une sauvegarde .json" : error.message}`, "error"); }
+      backup.value = "";
+    }
     const file = event.target.closest("[data-ag-contacts]");
     if (file?.files?.[0]) { await readContacts(file.files[0]); file.value = ""; }
   });

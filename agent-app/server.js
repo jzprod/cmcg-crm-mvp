@@ -13,6 +13,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const { spawn } = require("child_process");
 const Desk = require("../desk");
 const { createStore } = require("./lib/store");
 const Capture = require("./lib/capture");
@@ -26,6 +27,7 @@ const Media = require("./lib/media");
 const WaCall = require("./lib/wacall");
 const Auth = require("./lib/auth");
 const Sync = require("./lib/sync");
+const Backup = require("./lib/backup");
 
 const PORT = Number(process.env.CMCG_AGENT_PORT || 4820);
 const HOST = "127.0.0.1";
@@ -227,6 +229,42 @@ async function runSync({ full = false } = {}) {
 function scheduleSync(delayMs = Math.max(1, Number(config.syncEveryMinutes || 10)) * 60 * 1000) {
   setTimeout(() => { runSync().catch(() => {}).finally(() => scheduleSync()); }, delayMs).unref();
 }
+// ---------- Backups outside the app (Documents\CMCG Agent - Sauvegardes) ----------
+const backupStatus = { dir: Backup.exportDir(), lastAt: state.meta.exportAt || "", lastError: "" };
+function writeDailyBackup({ force = false } = {}) {
+  if (!deskLeads().length && !force) return backupStatus;
+  // Today's files are rewritten when something changed since the last time.
+  if (!force && backupStatus.lastAt && String(state.meta.updatedAt || "") <= backupStatus.lastAt && state.meta.exportDay === Desk.casaDay(Date.now())) return backupStatus;
+  try {
+    const at = new Date().toISOString();
+    Backup.writeDaily(state, { dir: backupStatus.dir, day: Desk.casaDay(Date.now()), csv: Desk.prospectsCsv(state, deskLeads()) });
+    state.meta.exportAt = at;
+    state.meta.exportDay = Desk.casaDay(Date.now());
+    Object.assign(backupStatus, { lastAt: at, lastError: "" });
+    store.writeData(state);
+  } catch (error) {
+    backupStatus.lastError = error.message;
+    log(`sauvegarde du jour : ${error.message}`);
+  }
+  return backupStatus;
+}
+// Puts prospects back (file or CRM): adds what is missing, never deletes. The next
+// sync then sends everything again, so the CRM has it all too.
+function restoreFrom(data, from) {
+  const result = Backup.merge(state, data);
+  Desk.normalizeDesk(state);
+  delete state.meta.fullSyncAt;
+  save({ report: false });
+  writeDailyBackup({ force: true });
+  log(`restauration (${from}) : ${result.leads.added} ajoutés, ${result.leads.updated} mis à jour, ${result.leads.kept} déjà là`);
+  scheduleSync(2000);
+  return result;
+}
+async function restoreFromCrm() {
+  if (!configured()) { const error = new Error("Application non connectée au CRM."); error.status = 409; throw error; }
+  return restoreFrom(await Crm.fetchRestore(config.crmUrl, config.key), "CRM");
+}
+
 // Connects this PC with a key the CRM accepted (setup screen or key file).
 async function connectTo(crmUrl, key, fresh, adminLogin) {
   const sameCrm = config.crmUrl === crmUrl && config.agent?.id === fresh.agent.id;
@@ -241,6 +279,12 @@ async function connectTo(crmUrl, key, fresh, adminLogin) {
   applyConfig();
   save({ report: false });
   if (!listenerPaused) listener.start();
+  // A PC without prospects (new or reinstalled) takes back what this key's laptops
+  // sent to the CRM: a lost PC or account costs nothing.
+  if (!deskLeads().length) {
+    try { const result = await restoreFromCrm(); if (result.leads.added) log(`${result.leads.added} prospect(s) récupéré(s) depuis le CRM`); }
+    catch (error) { log(`récupération depuis le CRM : ${error.message}`); }
+  }
   await sendReport();
   runSync().catch(() => {});
 }
@@ -580,6 +624,7 @@ async function handleAgent(req, res, url, session) {
       version: Report.APP_VERSION,
       build: pageBuild(),
       dataDir: store.dir,
+      backup: { dir: backupStatus.dir, lastAt: backupStatus.lastAt, lastError: backupStatus.lastError },
       media: Media.list(mediaDir()),
       mediaDir: mediaDir(),
       heard: heard.slice(-30).reverse(),
@@ -609,6 +654,24 @@ async function handleAgent(req, res, url, session) {
     return send(res, 200, { item, media: Media.list(mediaDir()) });
   }
   const body = await readBody(req);
+  if (method === "POST" && ["/api/agent/restore/crm", "/api/agent/restore/file", "/api/agent/backups/now", "/api/agent/backups/open"].includes(pathName)) {
+    if (session?.role !== "admin") return send(res, 403, { error: "Réservé à l'administrateur." });
+    if (pathName === "/api/agent/backups/now") {
+      const status = writeDailyBackup({ force: true });
+      return status.lastError ? send(res, 500, { error: status.lastError }) : send(res, 200, status);
+    }
+    if (pathName === "/api/agent/backups/open") {
+      fs.mkdirSync(backupStatus.dir, { recursive: true });
+      if (!process.env.CMCG_AGENT_HEADLESS && process.platform === "win32") spawn("explorer.exe", [backupStatus.dir], { detached: true, stdio: "ignore" }).unref();
+      return send(res, 200, { dir: backupStatus.dir });
+    }
+    try {
+      const result = pathName.endsWith("/crm") ? await restoreFromCrm() : restoreFrom(body.data, "fichier");
+      return send(res, 200, result);
+    } catch (error) {
+      return send(res, error.status === 401 ? 401 : error.status || 502, { error: error.status === 401 ? "Clé refusée par le CRM." : error.message });
+    }
+  }
   const mediaMatch = pathName.match(/^\/api\/agent\/media\/(m_[a-f0-9]{10})$/);
   if (mediaMatch && method === "DELETE") {
     Media.remove(mediaDir(), mediaMatch[1]);
@@ -858,6 +921,9 @@ server.listen(PORT, HOST, () => {
   // to give prospects to, and its first run picks up the last 12 hours anyway.
   if (!listenerPaused && configured()) listener.start();
   if (configured()) refreshConfig().then(() => sendReport()).catch(() => {});
+  // The day's backup files: now, then every hour (rewritten only after a change).
+  writeDailyBackup();
+  setInterval(() => writeDailyBackup(), 60 * 60 * 1000).unref();
   // A key file from the installer: connect now, and retry every minute (no internet yet).
   autoConnect().catch(() => {});
   const retry = setInterval(() => { if (configured()) clearInterval(retry); else autoConnect().catch(() => {}); }, 60 * 1000);

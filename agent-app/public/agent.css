@@ -141,3 +141,10 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
 .ag-inline label { display: grid; gap: 4px; font-size: 13.5px; }
 .ag-inline input { min-height: 36px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 9px; font: inherit; }
 .ag-adminpass form { max-width: 360px; }
+
+/* Sauvegardes (⚙) */
+.ag-backup { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--dk-line); }
+.ag-backup h3 { margin: 0 0 6px; font-size: 1rem; }
+.ag-backup p { margin: 4px 0; overflow-wrap: anywhere; }
+.ag-backup label.ag-btn { cursor: pointer; }
+.ag-bad { color: var(--dk-red); font-weight: 600; }

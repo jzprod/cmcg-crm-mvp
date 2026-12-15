@@ -23,6 +23,7 @@ const Media = require("../agent-app/lib/media");
 const Contacts = require("../agent-app/lib/contacts");
 const Auth = require("../agent-app/lib/auth");
 const Sync = require("../agent-app/lib/sync");
+const Backup = require("../agent-app/lib/backup");
 const Leads = require("../leads");
 
 let sqlite = null;
@@ -380,7 +381,9 @@ test("Built-in capture: frame validated, OCR positions of the x2 image brought b
 });
 
 function startProcess(script, env, readyText) {
-  const child = spawn(process.execPath, ["--no-warnings", script], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  // The app never writes its daily files into the real Documents folder during tests.
+  const sandbox = env.CMCG_AGENT_HOME ? { CMCG_AGENT_EXPORT_DIR: path.join(env.CMCG_AGENT_HOME, "exports"), CMCG_AGENT_HEADLESS: "1" } : {};
+  const child = spawn(process.execPath, ["--no-warnings", script], { env: { ...process.env, ...sandbox, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`${path.basename(script)} start timed out`)), 10000);
     child.stdout.on("data", (chunk) => { if (String(chunk).includes(readyText)) { clearTimeout(timeout); resolve(child); } });
@@ -1004,4 +1007,152 @@ test("Key file from the agent's zip: the PC connects by itself, the key file is 
   await new Promise((resolve) => setTimeout(resolve, 1200));
   assert.equal((await json(`${bad.app}/api/agent/status`)).data.configured, false, "a refused key does not connect");
   assert.ok(fs.existsSync(path.join(bad.home, "cmcg-agent-cle.txt")), "and the file stays for a retry");
+});
+
+test("Backups: merge never deletes, the newer version wins, unknown rows are skipped; the spreadsheet is safe for Excel", () => {
+  const state = {
+    crmLeads: [{ id: "lea_a", phone: "212600000001", desk: true, name: "Ancienne", updatedAt: "2026-12-10T10:00:00.000Z", rev: 3 },
+      { id: "lea_b", phone: "212600000002", desk: true, name: "Récente ici", updatedAt: "2026-12-14T10:00:00.000Z", rev: 1 }],
+    deskTasks: [], deskAppointments: [], deskRemoved: [{ id: "lea_gone", at: "2026-12-12T00:00:00.000Z" }],
+  };
+  const r = Backup.merge(state, {
+    leads: [
+      { id: "lea_a", phone: "212600000001", name: "Mise à jour", updatedAt: "2026-12-12T10:00:00.000Z", rev: 1, origin: "laptop", laptopId: "x", syncedAt: "y" },
+      { id: "lea_b", phone: "212600000002", name: "Plus vieille", updatedAt: "2026-12-01T10:00:00.000Z" },
+      { id: "lea_c", phone: "212600000003", name: "Nouvelle", updatedAt: "2026-12-13T10:00:00.000Z", agentId: "ag_s" },
+      { id: "lea_gone", phone: "212600000004", name: "Retirée par une annulation d'import" },
+      { id: "bad id!", phone: "1" },
+    ],
+    tasks: [{ id: "tsk_1", leadId: "lea_c", type: "callback", createdAt: "2026-12-13T10:00:00.000Z" }, { id: "tsk_2", leadId: "lea_unknown" }],
+    appointments: [{ id: "apt_1", leadId: "lea_a", startAt: "2026-12-20T10:00:00.000Z", createdAt: "2026-12-13T10:00:00.000Z" }],
+  });
+  assert.deepEqual(r.leads, { added: 1, updated: 1, kept: 1 });
+  assert.deepEqual([r.tasks.added, r.appointments.added, r.skipped], [1, 1, 3]);
+  assert.equal(state.crmLeads.length, 3, "nothing deleted, the removed one not brought back");
+  const a = state.crmLeads.find((lead) => lead.id === "lea_a");
+  assert.deepEqual([a.name, a.rev, a.origin, a.laptopId, a.desk], ["Mise à jour", 4, undefined, undefined, true], "newer copy wins, without the CRM's marks, with a higher revision");
+  assert.equal(state.crmLeads.find((lead) => lead.id === "lea_b").name, "Récente ici", "an older copy never overwrites");
+  assert.throws(() => Backup.merge(state, { hello: 1 }), /pas une sauvegarde/);
+  // A laptop backup file has the same shape as the state.
+  assert.deepEqual(Backup.merge({ crmLeads: [] }, { crmLeads: state.crmLeads, deskTasks: state.deskTasks, deskAppointments: state.deskAppointments }).leads.added, 3);
+
+  const csv = Desk.prospectsCsv({ agents: [{ id: "ag_s", name: "Souad" }] }, [{ id: "lea_c", agentId: "ag_s", name: "=HYPERLINK(\"x\")", phone: "212612345678", status: "booked", notes: "ligne 1\nligne 2; suite", createdAt: "2026-12-13T10:00:00.000Z" }]);
+  assert.ok(csv.startsWith("﻿Agente;Nom;Téléphone"), "BOM + French Excel separator");
+  const row = csv.split("\r\n")[1];
+  assert.ok(row.startsWith("Souad;\"'=HYPERLINK(\"\"x\"\")\";06 12 34 56 78;"), row);
+  assert.ok(row.includes("\"ligne 1 ligne 2; suite\""), "one line per prospect, separators quoted");
+  assert.ok(row.includes("RDV fixé"));
+
+  // The daily files: .json + .csv, 60 days kept.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-daily-"));
+  try {
+    for (let i = 0; i < 62; i += 1) fs.writeFileSync(path.join(dir, `cmcg-agent-2026-09-${String(1 + (i % 30)).padStart(2, "0")}${i >= 30 ? "x" : ""}.json`), "{}");
+    for (let d = 1; d <= 61; d += 1) { const day = new Date(Date.UTC(2026, 9, d)).toISOString().slice(0, 10); fs.writeFileSync(path.join(dir, `cmcg-agent-${day}.json`), "{}"); fs.writeFileSync(path.join(dir, `cmcg-agent-prospects-${day}.csv`), ""); }
+    const files = Backup.writeDaily({ crmLeads: [], accounts: [{ username: "souad", salt: "s", hash: "h" }] }, { dir, day: "2026-12-15", csv: "x" });
+    const saved = JSON.parse(fs.readFileSync(files.json, "utf8"));
+    assert.deepEqual(saved.accounts, [{ username: "souad" }], "never the password hashes");
+    const days = new Set(fs.readdirSync(dir).map((name) => (name.match(/^cmcg-agent-(?:prospects-)?(\d{4}-\d{2}-\d{2})\.(json|csv)$/) || [])[1]).filter(Boolean));
+    assert.equal(days.size, 60, "60 days kept");
+    assert.ok(days.has("2026-12-15") && !days.has("2026-10-01") && !days.has("2026-10-02"));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Lost PC: the daily files are written outside the app, a new key on a new PC brings every prospect back, the old PC continues with a new key too", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-lost-"));
+  const crmFile = path.join(dir, "crm.json");
+  fs.writeFileSync(crmFile, JSON.stringify(crmState()));
+  const children = [];
+  t.after(() => { children.forEach((child) => child.kill()); fs.rmSync(dir, { recursive: true, force: true }); });
+  const crmPort = await freePort();
+  children.push(await startProcess(path.join(__dirname, "..", "server.js"), {
+    PORT: String(crmPort), CRM_DATA_FILE: crmFile, CRM_USER: "admin", CRM_PASSWORD: "admin-secret",
+    CRM_SALES_USER: "wiam-login", CRM_SALES_PASSWORD: "wiam-secret", CRM_SALES_AGENT: "Wiam",
+    DB_HOST: "", DB_USER: "", DB_PASSWORD: "", DB_NAME: "", SALES_DESK_DISABLED: "",
+  }, "CMCG CRM running"));
+  const crm = `http://127.0.0.1:${crmPort}`;
+  const keyFor = async (agentId) => { const made = await json(`${crm}/api/agent-app-keys`, { method: "POST", headers: { ...ADMIN, "X-CMCG-Desk": "1" }, body: { agentId } }); assert.equal(made.status, 201, made.data.error); return made.data.key; };
+  const HDR = { "X-CMCG-Desk": "1" };
+  const startApp = async (name, keyText = "") => {
+    const home = path.join(dir, name);
+    fs.mkdirSync(home, { recursive: true });
+    if (keyText) fs.writeFileSync(path.join(home, "cmcg-agent-cle.txt"), keyText);
+    const port = await freePort();
+    children.push(await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+      CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: path.join(dir, "none.db"), CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, `media-${name}`),
+    }, "CMCG Agent"));
+    return { home, app: `http://127.0.0.1:${port}`, exports: path.join(home, "exports") };
+  };
+
+  // PC 1: Souad works, the CRM gets its copy.
+  const pc1 = await startApp("pc1");
+  const key1 = await keyFor("ag_s");
+  const setup = await json(`${pc1.app}/api/agent/setup`, { method: "POST", headers: HDR, body: { crmUrl: crm, key: key1, adminPassword: "admin-pass-1" } });
+  assert.equal(setup.status, 200, setup.data.error);
+  const reg = await json(`${pc1.app}/api/auth/register`, { method: "POST", headers: HDR, body: { name: "Souad", username: "souad", password: "souad-pass", claim: true } });
+  assert.equal(reg.status, 201, reg.data.error);
+  const SOUAD = { ...HDR, Cookie: reg.cookie };
+  for (const [phone, name] of [["0612345671", "Salma"], ["0612345672", "Karim"]]) {
+    const made = await json(`${pc1.app}/api/desk/leads`, { method: "POST", headers: SOUAD, body: { phone, name } });
+    assert.equal(made.status, 201, made.data.error);
+  }
+  const admin1 = (await json(`${pc1.app}/api/auth/login`, { method: "POST", headers: HDR, body: { username: "admin", password: "admin-pass-1" } })).cookie;
+  const ADMIN1 = { ...HDR, Cookie: admin1 };
+  assert.equal((await json(`${pc1.app}/api/agent/sync`, { method: "POST", headers: ADMIN1 })).status, 200);
+  assert.equal((await json(`${pc1.app}/api/agent/backups/now`, { method: "POST", headers: SOUAD })).status, 403, "admin only");
+  assert.equal((await json(`${pc1.app}/api/agent/backups/now`, { method: "POST", headers: ADMIN1 })).status, 200);
+  const files = fs.readdirSync(pc1.exports);
+  const jsonFile = files.find((name) => /^cmcg-agent-\d{4}-\d{2}-\d{2}\.json$/.test(name));
+  const csvFile = files.find((name) => /^cmcg-agent-prospects-\d{4}-\d{2}-\d{2}\.csv$/.test(name));
+  assert.ok(jsonFile && csvFile, `daily files written outside the app: ${files}`);
+  assert.ok(fs.readFileSync(path.join(pc1.exports, csvFile), "utf8").includes("Salma"));
+  const status = (await json(`${pc1.app}/api/agent/status`, { headers: ADMIN1 })).data;
+  assert.equal(status.backup.dir, pc1.exports);
+  assert.ok(status.backup.lastAt);
+
+  // The CRM: her prospects for Excel or as a backup, admin only.
+  const WIAM = { Authorization: `Basic ${Buffer.from("wiam-login:wiam-secret").toString("base64")}` };
+  assert.equal((await json(`${crm}/api/agent-reports/data?agentId=ag_s&format=csv`, { headers: WIAM })).status, 403);
+  const csv = await fetch(`${crm}/api/agent-reports/data?agentId=ag_s&format=csv`, { headers: ADMIN });
+  assert.match(csv.headers.get("content-disposition"), /cmcg-agent-souad-\d{4}-\d{2}-\d{2}\.csv/);
+  const csvText = await csv.text();
+  assert.ok(csvText.includes("Salma") && csvText.includes("Karim"));
+  const crmBackup = (await json(`${crm}/api/agent-reports/data?agentId=ag_s&format=json`, { headers: ADMIN })).data;
+  assert.equal(crmBackup.leads.length, 2);
+  assert.ok(crmBackup.leads.every((lead) => lead.origin === undefined && lead.laptopId === undefined));
+
+  // The PC is lost: the admin replaces the key. The old PC is refused...
+  const key2 = await keyFor("ag_s");
+  assert.equal((await json(`${crm}/api/agent-app/restore`, { headers: { Authorization: `Bearer ${key1}` } })).status, 401, "the old key no longer reads anything");
+  // ...a new PC with Souad's zip connects and takes everything back by itself.
+  const pc2 = await startApp("pc2", `CRM=${crm}\nCLE=${key2}\n`);
+  const back = await waitFor(async () => { const s = (await json(`${pc2.app}/api/agent/status`)).data; return s.configured ? s : null; });
+  assert.ok(back, "connected");
+  const init = await json(`${pc2.app}/api/auth/admin-init`, { method: "POST", headers: HDR, body: { password: "admin-pass-2" } });
+  assert.equal(init.status, 200, init.data.error);
+  const ADMIN2 = { ...HDR, Cookie: init.cookie };
+  const names = async (app, headers) => (await json(`${app}/api/desk/data`, { headers })).data.leads?.map((lead) => lead.name).sort() || [];
+  assert.ok(await waitFor(async () => (await names(pc2.app, ADMIN2)).length === 2), "her 2 prospects are back on the new PC");
+  // Souad makes her access again with the same username: her prospects are hers.
+  const reg2 = await json(`${pc2.app}/api/auth/register`, { method: "POST", headers: HDR, body: { name: "Souad", username: "souad", password: "souad-pass-2" } });
+  assert.equal(reg2.status, 201, reg2.data.error);
+  assert.equal(reg2.data.user.agentId, "ag_s");
+  assert.deepEqual(await names(pc2.app, { ...HDR, Cookie: reg2.cookie }), ["Karim", "Salma"]);
+  // The day's file from the old PC imports without duplicates.
+  const imported = await json(`${pc2.app}/api/agent/restore/file`, { method: "POST", headers: ADMIN2, body: { data: JSON.parse(fs.readFileSync(path.join(pc1.exports, jsonFile), "utf8")) } });
+  assert.equal(imported.status, 200, imported.data.error);
+  assert.deepEqual([imported.data.leads.added, imported.data.leads.kept], [0, 2]);
+  assert.equal((await json(`${pc2.app}/api/agent/restore/file`, { method: "POST", headers: ADMIN2, body: { data: { nope: 1 } } })).status, 400);
+  assert.equal((await json(`${pc2.app}/api/agent/restore/crm`, { method: "POST", headers: { ...HDR, Cookie: reg2.cookie } })).status, 403, "admin only");
+
+  // Found again: the old PC continues with a new key, its prospects untouched.
+  const sync1 = await json(`${pc1.app}/api/agent/sync`, { method: "POST", headers: ADMIN1 });
+  assert.equal(sync1.data.report.revoked, true, "refused with the old key: the app shows « Clé refusée »");
+  const key3 = await keyFor("ag_s");
+  const again = await json(`${pc1.app}/api/agent/setup`, { method: "POST", headers: ADMIN1, body: { crmUrl: crm, key: key3 } });
+  assert.equal(again.status, 200, again.data.error);
+  assert.deepEqual(await names(pc1.app, SOUAD), ["Karim", "Salma"]);
+  const sync3 = await json(`${pc1.app}/api/agent/sync`, { method: "POST", headers: ADMIN1 });
+  assert.equal(sync3.data.sync.lastError, "", "syncing again");
+  const crmState2 = JSON.parse(fs.readFileSync(crmFile, "utf8"));
+  assert.equal(crmState2.crmLeads.filter((lead) => lead.origin === "laptop").length, 2, "still one copy of each prospect in the CRM");
 });

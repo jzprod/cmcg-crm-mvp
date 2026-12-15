@@ -1586,6 +1586,13 @@ async function handleAgentAppApi(req, res, url) {
       if (!agent) return json(res, 401, { error: "Clé de l'application invalide ou révoquée." });
       return json(res, 200, AgentReports.configFor(state, agent, Desk.configOf(state)));
     }
+    // A new PC (or lost data) takes back what this key's laptops sent.
+    if (method === "GET" && url.pathname === "/api/agent-app/restore") {
+      const state = await storage.read();
+      const agent = AgentReports.agentForKey(state, key);
+      if (!agent) return json(res, 401, { error: "Clé de l'application invalide ou révoquée." });
+      return json(res, 200, AgentReports.restoreFor(state, agent));
+    }
     if (method === "POST" && url.pathname === "/api/agent-app/report") {
       const body = await parseBody(req);
       const release = await acquireMutationLock();
@@ -1708,10 +1715,25 @@ async function handleApi(req, res) {
     if (context.role === "sales" && context.agentId) agentLastSeen.set(context.agentId, now());
     if (url.pathname.startsWith("/api/desk/")) return await handleDeskApi(req, res, url, state, context);
     // Agent app reports and laptop keys: admin only (sales and manager are refused earlier).
-    if (url.pathname === "/api/agent-reports" || url.pathname.startsWith("/api/agent-app-keys")) {
+    if (url.pathname === "/api/agent-reports" || url.pathname === "/api/agent-reports/data" || url.pathname.startsWith("/api/agent-app-keys")) {
       if (context.role !== "admin") return json(res, 403, { error: "Admin only" });
       if (method === "GET" && url.pathname === "/api/agent-reports") {
         return json(res, 200, AgentReports.reportsView(state, { from: validDateInput(url.searchParams.get("from")), to: validDateInput(url.searchParams.get("to")) }));
+      }
+      // An agent's prospects as her laptops sent them: .csv for Excel, .json for
+      // « Importer une sauvegarde » in CMCG Agent (a new PC, a lost account).
+      if (method === "GET" && url.pathname === "/api/agent-reports/data") {
+        const agent = (state.agents || []).find((item) => item.id === cleanText(url.searchParams.get("agentId")));
+        if (!agent) return json(res, 404, { error: "Agent not found" });
+        const data = AgentReports.laptopCopiesFor(state, [agent.id]);
+        const csv = url.searchParams.get("format") === "csv";
+        const slug = String(agent.name || agent.id).toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "agent";
+        const day = Desk.casaDay(Date.now());
+        res.writeHead(200, securityHeaders({
+          "Content-Type": csv ? "text/csv; charset=utf-8" : "application/json; charset=utf-8", "Cache-Control": "no-store",
+          "Content-Disposition": `attachment; filename="cmcg-agent-${slug}-${day}.${csv ? "csv" : "json"}"`,
+        }));
+        return res.end(csv ? Desk.prospectsCsv(state, data.leads) : JSON.stringify({ ...data, agent: { id: agent.id, name: agent.name }, exportedAt: new Date().toISOString() }, null, 1));
       }
       try {
         if (method === "POST" && url.pathname === "/api/agent-app-keys") {
