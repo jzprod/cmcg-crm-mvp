@@ -4,7 +4,7 @@
 #   %LOCALAPPDATA%\CMCG-Agent\data and is never touched by a reinstall).
 # - Starts it silently with Windows, so WhatsApp messages are captured even when
 #   the window is closed, and adds a "CMCG Agent" shortcut on the desktop.
-param([switch]$Update) # -Update: started by the app itself (Check for updates): no question, no new window
+param([switch]$Update, [switch]$Auto) # -Auto: started by the .exe installer: no question asked # -Update: started by the app itself (Check for updates): no question, no new window
 $ErrorActionPreference = "Stop"
 $source = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not (Test-Path (Join-Path $source "desk.js"))) { $source = Split-Path -Parent $source } # run from inside agent-app
@@ -22,7 +22,7 @@ try {
 if (-not $nodeOk) {
   Write-Host "Node.js (version 22.13 ou plus) est necessaire." -ForegroundColor Yellow
   if ($Update) { exit 1 } # the running app already has a good Node.js: never reached
-  $answer = Read-Host "L'installer maintenant avec winget ? (O/N)"
+  $answer = if ($Auto) { Write-Host "Installation de Node.js (une minute)..."; "O" } else { Read-Host "L'installer maintenant avec winget ? (O/N)" }
   if ($answer -match "^[oOyY]") {
     winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
@@ -74,6 +74,22 @@ if (Test-Path $keyFile) {
   New-Item -ItemType Directory -Force -Path $appHome | Out-Null
   Copy-Item $keyFile (Join-Path $appHome "cmcg-agent-cle.txt") -Force
   Write-Host "Cle de l'agente trouvee : connexion automatique au CRM." -ForegroundColor Green
+}
+
+# 3c. A note on the desktop: where the app is and what to do next.
+$crm = ""
+if (Test-Path $keyFile) { $crm = (Get-Content $keyFile | Where-Object { $_ -match "^\s*CRM\s*=" } | Select-Object -First 1) -replace "^\s*CRM\s*=\s*", "" }
+if (-not $Update) {
+  $note = @(
+    "CMCG Agent", "",
+    "Ouvrir l'application : icone CMCG Agent sur le bureau",
+    "Adresse de l'application (sur ce PC) : http://127.0.0.1:4820",
+    $(if ($crm) { "Adresse du CRM : $crm" } else { "Adresse du CRM : donnee par l'administrateur" }), "",
+    "1. La premiere fois : cliquez sur Creer mon acces (nom d'utilisateur + mot de passe).",
+    "2. L'application demarre seule avec Windows.",
+    "3. Mises a jour : roue des reglages > Check for updates."
+  )
+  Set-Content -Path (Join-Path ([Environment]::GetFolderPath("Desktop")) "CMCG Agent - Infos.txt") -Value $note -Encoding UTF8
 }
 
 # 4. Start now and open the window.

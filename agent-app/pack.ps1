@@ -16,6 +16,8 @@ foreach ($item in @("desk-messages.js", "desk-ui.js", "desk.css", "styles.css", 
 Copy-Item (Join-Path $root "agent-app") $stage -Recurse
 Remove-Item (Join-Path $stage "agent-app\pack.ps1") -Force
 Remove-Item (Join-Path $stage "agent-app\release.js") -Force
+Remove-Item (Join-Path $stage "agent-app\pack-exe.ps1") -Force
+Remove-Item (Join-Path $stage "agent-app\setup.cs") -Force
 Copy-Item (Join-Path $root "agent-app\install.ps1") $stage
 Copy-Item (Join-Path $root "agent-app\INSTALLATION.md") $stage
 if ($KeyFile) { Copy-Item (Resolve-Path $KeyFile) (Join-Path $stage "cmcg-agent-cle.txt") }
