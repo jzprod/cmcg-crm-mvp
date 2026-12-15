@@ -535,9 +535,9 @@ function showPanel(name) {
       <div class="ag-modal-head"><h2>Settings for this PC</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Close</button></div>
       <dl class="ag-dl"><dt>Open account</dt><dd>${esc(u.agentName || "")} ${admin ? "(opened by the admin)" : `(${esc(u.username || "")})`}</dd><dt>App key</dt><dd>${esc(s.agent?.name || "")}</dd><dt>CRM</dt><dd>${esc(s.crmHost)}</dd><dt>Known ad codes</dt><dd>${s.codes}</dd>
         <dt>Data on this PC</dt><dd>${esc(s.dataDir)}</dd><dt>Version</dt><dd>${esc(s.version)}</dd></dl>
-      <section class="ag-backup"><h3>Training courses and statuses</h3>
-        <p class="ag-muted">The list in the "Formation" field, and your own statuses in the status window. Edit them here, no new install needed.</p>
-        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="courses-open">Edit course list</button><button type="button" class="ag-btn is-primary" data-ag="statuses-open">Edit my statuses</button></div></section>
+      <section class="ag-backup"><h3>Courses, levels and statuses</h3>
+        <p class="ag-muted">The lists in the "Formation" and "Niveau / Étude" fields, and your own statuses in the status window. Edit them here, no new install needed.</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="courses-open">Edit course list</button><button type="button" class="ag-btn is-primary" data-ag="levels-open">Edit level list</button><button type="button" class="ag-btn is-primary" data-ag="statuses-open">Edit my statuses</button></div></section>
       ${filesHtml(s)}
       <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap">
         ${admin ? `<a class="ag-btn" href="/api/agent/backup">Download a backup</a>` : ""}
@@ -562,29 +562,40 @@ function showPanel(name) {
       <p class="ag-muted">Restoring or importing never deletes anything: missing prospects are added, existing ones keep their most recent version.</p>` : ""}
     </section>`;
   }
-  // The course list of the Formation field (this PC). Any account can edit it.
-  async function openCourses() {
+  // Lists kept on this PC and edited by the agents: the courses of « Formation » and
+  // the levels of « Niveau / Étude ». Any account can edit them.
+  const LISTS = {
+    courses: { api: "/api/agent/courses", title: "Training courses", hint: 'The list in the "Formation" field, in this order. Prospects already entered keep their course.', one: "course", saved: "Course list saved ✓" },
+    levels: { api: "/api/agent/levels", title: "Education levels", hint: 'The list in the "Niveau / Étude" field, in this order. Prospects already entered keep their level. "Sans niveau" always stays: choosing it marks the prospect as not qualified.', one: "level", saved: "Level list saved ✓" },
+  };
+  async function openList(kind) {
     try {
-      const data = await call("/api/agent/courses");
-      A.courses = { list: data.courses.slice(), defaults: data.defaults, crm: data.crm || [] };
+      const data = await call(LISTS[kind].api);
+      A.courses = { kind, list: data[kind].slice(), defaults: data.defaults, fixed: data.fixed || "" };
       renderCourses();
       setTimeout(() => document.querySelector("[data-ag-course-new]")?.focus(), 50);
     } catch (error) { toast(error.message, "error"); }
   }
+  const openCourses = () => openList("courses");
   function renderCourses() {
     const c = A.courses;
     if (!c) return;
-    const rows = c.list.map((name, i) => `<li class="ag-course">
+    const L = LISTS[c.kind];
+    const typed = document.querySelector("[data-ag-course-new]")?.value || "";
+    const rows = c.list.map((name, i) => {
+      const fixed = c.fixed && name === c.fixed;
+      return `<li class="ag-course">
         <span class="ag-course-no">${i + 1}</span>
-        <input class="ag-course-name" data-ag-course="${i}" value="${esc(name)}" maxlength="60" aria-label="Course ${i + 1}" />
+        <input class="ag-course-name" data-ag-course="${i}" value="${esc(name)}" maxlength="60" aria-label="${L.one} ${i + 1}" ${fixed ? "readonly" : ""} />
         <button type="button" class="ag-btn is-ghost" data-ag="course-up" data-i="${i}" ${i ? "" : "disabled"} aria-label="Move up" title="Move up">↑</button>
         <button type="button" class="ag-btn is-ghost" data-ag="course-down" data-i="${i}" ${i < c.list.length - 1 ? "" : "disabled"} aria-label="Move down" title="Move down">↓</button>
-        <button type="button" class="ag-btn is-ghost ag-course-del" data-ag="course-del" data-i="${i}" aria-label="Remove ${esc(name)}" title="Remove">✕</button></li>`).join("");
-    $("#agModal").innerHTML = `<div class="ag-scrim" data-ag="modal-close"></div><div class="ag-modal is-mid" role="dialog" aria-label="Training courses" lang="en">
-      <div class="ag-modal-head"><h2>Training courses</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Close</button></div>
-      <p class="ag-muted">The list in the "Formation" field, in this order. Prospects already entered keep their course.</p>
-      <ol class="ag-courses">${rows || '<li class="ag-muted">No course yet.</li>'}</ol>
-      <div class="ag-course-add"><input data-ag-course-new maxlength="60" placeholder="New course" aria-label="New course" /><button type="button" class="ag-btn" data-ag="course-add">Add</button></div>
+        <button type="button" class="ag-btn is-ghost ag-course-del" data-ag="course-del" data-i="${i}" ${fixed ? 'disabled title="Always in the list"' : 'title="Remove"'} aria-label="Remove ${esc(name)}">✕</button></li>`;
+    }).join("");
+    $("#agModal").innerHTML = `<div class="ag-scrim" data-ag="modal-close"></div><div class="ag-modal is-mid" role="dialog" aria-label="${L.title}" lang="en">
+      <div class="ag-modal-head"><h2>${L.title}</h2><button type="button" class="ag-btn is-ghost" data-ag="modal-close">Close</button></div>
+      <p class="ag-muted">${L.hint}</p>
+      <ol class="ag-courses">${rows || `<li class="ag-muted">No ${L.one} yet.</li>`}</ol>
+      <div class="ag-course-add"><input data-ag-course-new maxlength="60" placeholder="New ${L.one}" aria-label="New ${L.one}" value="${esc(typed)}" /><button type="button" class="ag-btn" data-ag="course-add">Add</button></div>
       <div class="ag-foot"><button type="button" class="ag-btn is-ghost" data-ag="courses-reset">Default list</button><button type="button" class="ag-btn is-primary" data-ag="courses-save">Save</button></div></div>`;
   }
   function addCourse() {
@@ -593,9 +604,11 @@ function showPanel(name) {
     if (!name || !A.courses) return;
     if (A.courses.list.some((item) => item.toLowerCase() === name.toLowerCase())) { toast("Already in the list.", "error"); return; }
     A.courses.list.push(name.slice(0, 60));
+    if (input) input.value = "";
     renderCourses();
     document.querySelector("[data-ag-course-new]")?.focus();
   }
+  window.deskLevels = { open: () => openList("levels") };
   window.deskCourses = { open: openCourses };
   // The agents' own statuses, shown in the status window under « Mes statuts ».
   async function openStatuses() {
@@ -886,6 +899,7 @@ function showPanel(name) {
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
     if (act === "courses-open") { openCourses(); return; }
+    if (act === "levels-open") { openList("levels"); return; }
     if (act === "statuses-open") { openStatuses(); return; }
     if (act === "status-add") { addStatus(); return; }
     if (act === "status-del" && A.statuses) { A.statuses.splice(Number(target.dataset.i), 1); renderStatuses(); return; }
@@ -916,11 +930,14 @@ function showPanel(name) {
       if (pending) addCourse();
       target.disabled = true;
       try {
-        await call("/api/agent/courses", { method: "POST", body: { courses: A.courses.list } });
+        const kind = A.courses.kind;
+        // Levels put back to the default list follow the CRM list again.
+        const asDefault = kind === "levels" && A.courses.list.length === A.courses.defaults.length && A.courses.list.every((item, i) => item === A.courses.defaults[i]);
+        await call(LISTS[kind].api, { method: "POST", body: asDefault ? { reset: true } : { [kind]: A.courses.list } });
         A.courses = null;
         $("#agModal").innerHTML = "";
         await window.deskReload?.();
-        toast("Course list saved ✓", "good");
+        toast(LISTS[kind].saved, "good");
       } catch (error) { toast(error.message, "error"); target.disabled = false; }
       return;
     }

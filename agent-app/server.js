@@ -106,7 +106,14 @@ function applyConfig() {
   // The Desk settings come from the CRM; on the laptop the Desk is always on, and the
   // course list is this PC's own (no extra CRM courses on top).
   state.settings.desk = { ...(config.desk || state.settings.desk || {}), enabled: true, agents: [], extraFormations: [], customStatuses: Array.isArray(state.meta.statuses) ? state.meta.statuses : [] };
+  // The levels of « Niveau / Étude »: the CRM's list until this PC edits its own.
+  if (Array.isArray(state.meta.levels) && state.meta.levels.length) state.settings.desk.levels = state.meta.levels;
   Desk.normalizeDesk(state);
+}
+// « Sans niveau » always stays in the list: choosing it marks the prospect as not qualified.
+function cleanLevels(input) {
+  const levels = cleanCourses(input);
+  return levels.some((level) => courseKey(level) === courseKey(Desk.NO_LEVEL)) ? levels : [Desk.NO_LEVEL, ...levels].slice(0, 40);
 }
 Desk.normalizeDesk(state);
 applyConfig();
@@ -704,6 +711,23 @@ async function handleAgent(req, res, url, session) {
       const courses = body.reset ? DEFAULT_COURSES.slice() : cleanCourses(body.courses);
       if (!courses.length) return send(res, 400, { error: "Keep at least one course." });
       state.meta.courses = courses;
+      applyConfig();
+      save({ report: false });
+      return send(res, 200, view());
+    }
+    return send(res, 405, { error: "Method not allowed." });
+  }
+  // The level list of the Niveau / Étude field: same rule as the courses.
+  if (pathName === "/api/agent/levels") {
+    const crmLevels = () => Desk.normalizeConfig(config.desk || {}).levels;
+    const view = () => ({ levels: Desk.configOf(state).levels, defaults: crmLevels(), fixed: Desk.NO_LEVEL });
+    if (method === "GET") return send(res, 200, view());
+    if (method === "POST") {
+      if (body.reset) delete state.meta.levels;
+      else {
+        if (!cleanCourses(body.levels).length) return send(res, 400, { error: "Keep at least one level." });
+        state.meta.levels = cleanLevels(body.levels);
+      }
       applyConfig();
       save({ report: false });
       return send(res, 200, view());

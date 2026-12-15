@@ -238,7 +238,10 @@
 .dk-cell:focus, .dk-in:focus { outline: none; border-color: var(--dk-sky-2); background: #fff; box-shadow: 0 0 0 3px rgba(56,189,248,.18); }
 .c-phone .dk-cell, .c-phone .dk-in { font-variant-numeric: tabular-nums; font-weight: 600; letter-spacing: .01em; }
 select.dk-cell, select.dk-in { padding-right: 20px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%239aa3b5' d='M7 10l5 5 5-5z'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 3px center; background-size: 16px; cursor: pointer; appearance: none; -webkit-appearance: none; }
-select.dk-city.is-empty { color: var(--dk-mute); }
+select.dk-choice.is-empty { color: var(--dk-mute); }
+select.dk-choice option { color: var(--dk-ink); }
+select.dk-cell:disabled { opacity: 1; color: var(--dk-ink); background-image: none; cursor: default; }
+select.dk-cell:disabled:hover { border-color: transparent; background-color: transparent; }
 textarea.dk-cell { height: auto; padding: 7px; border-color: var(--dk-line); background: #fff; resize: vertical; }
 .dk-quick td { background: var(--dk-wash); border-bottom: 2px solid var(--dk-pink-line); padding-top: 6px; padding-bottom: 6px; }
 .dk-quick .dk-in { border-color: var(--dk-line); background: #fff; }
@@ -393,7 +396,7 @@ button.dk-tile { font: inherit; cursor: pointer; }
 .dk-dl dd { margin: 0; font-size: 13.5px; font-weight: 500; }
 .dk-dl select { height: 30px; border: 1px solid var(--dk-line); border-radius: 7px; }
 .dk-interests { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0; font-size: 12.5px; color: var(--dk-ink-2); }
-.dk-interests input { height: 28px; width: 150px; border: 1px solid var(--dk-line); border-radius: 7px; padding: 0 7px; }
+.dk-interests select.dk-int { height: 30px; width: auto; min-width: 150px; max-width: 220px; min-height: 0; border: 1px solid var(--dk-line); border-radius: 7px; padding: 0 7px; background-color: #fff; color: var(--dk-ink); font-size: 13px; cursor: pointer; }
 .dk-reasons-list { margin: 6px 0; padding-left: 18px; color: var(--dk-ink-2); font-size: 13px; }
 .dk-task, .dk-appt { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 6px; border-radius: 9px; border: 1px solid var(--dk-line); font-size: 13px; }
 .dk-task small, .dk-appt small { display: block; color: var(--dk-mute); font-size: 12px; }

@@ -107,6 +107,10 @@ function merge(state, data) {
     const courses = data.meta.courses.filter((name) => typeof name === "string" && name.trim()).map((name) => name.trim().slice(0, 60)).slice(0, 40);
     if (courses.length) { state.meta = state.meta || {}; state.meta.courses = courses; }
   }
+  if (Array.isArray(data.meta?.levels) && !Array.isArray(state.meta?.levels)) {
+    const levels = data.meta.levels.filter((name) => typeof name === "string" && name.trim()).map((name) => name.trim().slice(0, 60)).slice(0, 40);
+    if (levels.length) { state.meta = state.meta || {}; state.meta.levels = levels; }
+  }
   if (Array.isArray(data.meta?.statuses) && !Array.isArray(state.meta?.statuses)) { state.meta = state.meta || {}; state.meta.statuses = data.meta.statuses.slice(0, 30); }
   if (Array.isArray(data.quickMessages)) {
     if (!Array.isArray(state.quickMessages)) state.quickMessages = [];

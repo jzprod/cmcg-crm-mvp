@@ -1288,3 +1288,31 @@ test("My statuses: agents add their own statuses in the app; one click labels th
   await json(`${app}/api/agent/statuses`, { method: "POST", headers: LOCAL, body: { statuses: [{ id: salary.id, label: "Attend sa paie", days: 1 }] } });
   assert.deepEqual((await json(`${app}/api/agent/statuses`, { headers: LOCAL })).data.statuses, [{ id: salary.id, label: "Attend sa paie", days: 1 }], "ids kept when renamed");
 });
+
+test("Levels: the Niveau list follows the CRM until the PC edits its own; « Sans niveau » always stays", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-levels-"));
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: [], programs: [], desk: { levels: ["Sans niveau", "Bac", "Bac+2"] }, reportEveryMinutes: 5 }));
+  const port = await freePort();
+  const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: path.join(dir, "none.db"), CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"),
+  }, "CMCG Agent");
+  t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  const offered = async () => (await json(`${app}/api/desk/data`, { headers: LOCAL })).data.config.levels;
+  assert.deepEqual(await offered(), ["Sans niveau", "Bac", "Bac+2"], "the CRM's list by default");
+  assert.equal((await json(`${app}/api/agent/levels`, { headers: { "X-CMCG-Desk": "1" } })).status, 401, "behind the login");
+  assert.equal((await json(`${app}/api/agent/levels`, { method: "POST", headers: LOCAL, body: { levels: [" "] } })).status, 400, "never an empty list");
+  const saved = await json(`${app}/api/agent/levels`, { method: "POST", headers: LOCAL, body: { levels: ["Bac", " Licence ", "licence", "Doctorat"] } });
+  assert.equal(saved.status, 200, saved.data.error);
+  assert.deepEqual(saved.data.levels, ["Sans niveau", "Bac", "Licence", "Doctorat"], "« Sans niveau » put back first, duplicates dropped");
+  assert.equal(saved.data.fixed, "Sans niveau");
+  assert.deepEqual(await offered(), ["Sans niveau", "Bac", "Licence", "Doctorat"]);
+  const lead = (await json(`${app}/api/desk/leads`, { method: "POST", headers: LOCAL, body: { phone: "0612345691", name: "Aya", level: "Doctorat" } })).data.lead;
+  assert.equal(lead.level, "Doctorat");
+  const reset = await json(`${app}/api/agent/levels`, { method: "POST", headers: LOCAL, body: { reset: true } });
+  assert.deepEqual(reset.data.levels, ["Sans niveau", "Bac", "Bac+2"], "« Default list » follows the CRM list again");
+});

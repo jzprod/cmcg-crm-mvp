@@ -546,7 +546,7 @@
     const scroll = el.querySelector(".dk-sheet")?.scrollTop || 0;
     const modalWas = el.querySelector(".dk-modal-body");
     const modalAt = modalWas ? { lead: modalWas.dataset.lead, top: modalWas.scrollTop } : null;
-    el.innerHTML = `${headerHtml()}<div class="dk-body">${(views[D.view] || tableView)()}</div>${D.drawer ? drawerHtml() : ""}${D.pop ? popHtml() : ""}${D.notifOpen ? notifHtml() : ""}${D.importOpen ? importHtml() : ""}${datalists()}`;
+    el.innerHTML = `${headerHtml()}<div class="dk-body">${(views[D.view] || tableView)()}</div>${D.drawer ? drawerHtml() : ""}${D.pop ? popHtml() : ""}${D.notifOpen ? notifHtml() : ""}${D.importOpen ? importHtml() : ""}`;
     const sheet = el.querySelector(".dk-sheet");
     if (sheet) sheet.scrollTop = scroll;
     const modalNow = el.querySelector(".dk-modal-body");
@@ -635,11 +635,15 @@
     not_qualified: ["minus", "muted", "Non qualifié"], visited: ["visit", "teal", "Venu au centre"], registered: ["school", "good", "Inscrit au centre"],
     qr: ["qr", "info", "Appeler avec mon téléphone"], note: ["note", "info", "Ajouter une note"], wrong_number: ["block", "bad", "Numéro incorrect"], rdv_send: ["send", "good", "RDV fixé"], suggest: ["clock", "warn", "Rappel proposé"],
   };
-  function datalists() {
-    const cfg = D.data.config;
-    const opts = (list) => list.map((item) => `<option value="${esc(item)}"></option>`).join("");
-    return `<datalist id="dk-levels">${opts(cfg.levels)}</datalist><datalist id="dk-cities">${opts(cfg.cities)}</datalist><datalist id="dk-forms">${opts(D.data.formations.filter((item) => item.active).map((item) => item.name))}</datalist><datalist id="dk-channels">${opts(cfg.channels)}</datalist>`;
+  // Niveau, Formation, Ville, Canal: lists to click, never free text (a text box with
+  // suggestions hides the other choices as soon as it holds a value). A value written
+  // before the list changed stays visible on its own line.
+  function choiceSelect(cls, attrs, value, list, placeholder, label) {
+    const options = value && !list.includes(value) ? [value, ...list] : list;
+    return `<select class="${cls} dk-choice${value ? "" : " is-empty"}" ${attrs} aria-label="${esc(label)}"><option value="">${esc(placeholder)}</option>${options.map((item) => `<option value="${esc(item)}" ${item === value ? "selected" : ""}>${esc(item)}</option>`).join("")}</select>`;
   }
+  const formationNames = () => D.data.formations.filter((item) => item.active).map((item) => item.name);
+  const markEmpty = (el) => { if (el?.matches?.("select.dk-choice")) el.classList.toggle("is-empty", !el.value); };
   function contactLinks(lead, { labels = false } = {}) {
     if (lead.doNotContact) return `<span class="dk-dnc" title="Le prospect a demandé à ne plus être contacté">Ne plus contacter</span>`;
     return `<a class="dk-act is-call" href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}" aria-label="Appeler ${esc(lead.name)}" title="Appel téléphonique (carte SIM)">${ICON.call}${labels ? "<span>Appeler</span>" : ""}</a>`
@@ -678,6 +682,7 @@
     return key === "agent" && sup();
   }
   function extraCols() { return ["agent", "channel", "created", "next"].filter(colOn); }
+  const PENCIL = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
   function tableView() {
     const rows = filtered();
     const shown = rows.slice(0, D.limit);
@@ -691,7 +696,7 @@
     <p class="dk-hint">Saisissez comme sur la fiche papier. <b>Entrée</b> enregistre la ligne et passe à la suivante. Cliquez le statut pour RDV, BV, À rappeler…</p>
     <div class="dk-sheet" role="region" aria-label="Tableau des prospects" tabindex="-1">
       <table class="dk-table">
-        <thead><tr>${sup() && D.data.me.canReassign ? `<th class="c-sel"><span class="sr-only">Sélection</span></th>` : ""}<th class="c-no">N°</th><th class="c-phone">Téléphone</th><th class="c-name">Nom</th><th class="c-level">Niveau / Étude</th><th class="c-form">Formation${window.deskCourses ? `<button type="button" class="dk-th-edit" data-dk-courses aria-label="Modifier la liste des formations" title="Modifier la liste des formations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button>` : ""}</th><th class="c-city">Ville</th><th class="c-status">Statut</th>${extra.map((key) => `<th class="c-${key}">${head[key]}</th>`).join("")}<th class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
+        <thead><tr>${sup() && D.data.me.canReassign ? `<th class="c-sel"><span class="sr-only">Sélection</span></th>` : ""}<th class="c-no">N°</th><th class="c-phone">Téléphone</th><th class="c-name">Nom</th><th class="c-level">Niveau / Étude${window.deskLevels ? `<button type="button" class="dk-th-edit" data-dk-levels aria-label="Modifier la liste des niveaux" title="Modifier la liste des niveaux">${PENCIL}</button>` : ""}</th><th class="c-form">Formation${window.deskCourses ? `<button type="button" class="dk-th-edit" data-dk-courses aria-label="Modifier la liste des formations" title="Modifier la liste des formations">${PENCIL}</button>` : ""}</th><th class="c-city">Ville</th><th class="c-status">Statut</th>${extra.map((key) => `<th class="c-${key}">${head[key]}</th>`).join("")}<th class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>${quickRow(extra.length)}${shown.map((lead, i) => rowHtml(lead, i + 1)).join("") || `<tr class="dk-none"><td colspan="${10 + extra.length}">${empty}</td></tr>`}</tbody>
       </table>
     </div>
@@ -703,20 +708,15 @@
     return `<tr class="dk-quick">${sup() && D.data.me.canReassign ? "<td></td>" : ""}<td class="c-no"><span class="dk-plus">+</span></td>
       <td class="c-phone"><input class="dk-in" data-q="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="06 …" value="${esc(q.phone)}" aria-label="Téléphone du nouveau prospect" /></td>
       <td class="c-name"><input class="dk-in" data-q="name" autocomplete="off" placeholder="Prénom" value="${esc(q.name)}" aria-label="Nom" /></td>
-      <td class="c-level"><input class="dk-in" data-q="level" list="dk-levels" autocomplete="off" placeholder="Niveau" value="${esc(q.level)}" aria-label="Niveau d'études" /></td>
-      <td class="c-form"><input class="dk-in" data-q="formation" list="dk-forms" autocomplete="off" placeholder="Formation" value="${esc(q.formation)}" aria-label="Formation" /></td>
+      <td class="c-level">${choiceSelect("dk-in", 'data-q="level"', q.level, D.data.config.levels, "Niveau…", "Niveau d'études")}</td>
+      <td class="c-form">${choiceSelect("dk-in", 'data-q="formation"', q.formation, formationNames(), "Formation…", "Formation")}</td>
       <td class="c-city">${citySelect("dk-in", 'data-q="city"', q.city)}</td>
       <td class="c-status"><select class="dk-in" data-q="action" aria-label="Statut"><option value="">Statut…</option>${PICKS.map(([key, label]) => `<option value="${key}" ${q.action === key ? "selected" : ""}>${label}</option>`).join("")}<optgroup label="Ne se qualifie pas">${OUT_PICKS.map(([key, label]) => `<option value="${key}" ${q.action === key ? "selected" : ""}>${label}</option>`).join("")}</optgroup></select></td>
       ${"<td></td>".repeat(extraCount)}
       <td class="c-act"><button type="button" class="dk-btn is-primary" data-dk="quick-save" ${D.dupe?.blocking && D.dupeFor === q.phone ? "disabled" : ""}>Ajouter ↵</button></td></tr>${dupe ? `<tr class="dk-dupe-row"><td colspan="${10 + extraCount}">${dupe}</td></tr>` : ""}`;
   }
-  // Ville: Tanger (the zone) or "Autre ville" (out of zone: not qualified). A city
-  // written before this choice existed stays visible on its own line.
-  function citySelect(cls, attrs, value) {
-    const list = D.data.config.cities;
-    const options = value && !list.includes(value) ? [value, ...list] : list;
-    return `<select class="${cls} dk-city${value ? "" : " is-empty"}" ${attrs} aria-label="Ville"><option value="">Ville…</option>${options.map((city) => `<option value="${esc(city)}" ${city === value ? "selected" : ""}>${esc(city)}</option>`).join("")}</select>`;
-  }
+  // Ville: Tanger (the zone) or "Autre ville" (out of zone: not qualified).
+  const citySelect = (cls, attrs, value) => choiceSelect(cls, attrs, value, D.data.config.cities, "Ville…", "Ville");
   function dupeHtml(info) {
     const leads = info.duplicates.filter((item) => item.kind === "lead");
     const students = info.duplicates.filter((item) => item.kind === "student");
@@ -731,20 +731,21 @@
     const state = D.saving[lead.id] || "";
     const extra = extraCols().map((key) => {
       if (key === "agent") return `<td class="c-agent"><span class="dk-agent" style="--c:${agentColor(lead.agentId)}">${esc(agentName(lead.agentId))}</span></td>`;
-      if (key === "channel") return `<td class="c-channel"><input class="dk-cell" data-field="channel" data-id="${lead.id}" list="dk-channels" value="${esc(lead.channel)}" aria-label="Canal" /></td>`;
+      if (key === "channel") return `<td class="c-channel">${choiceSelect("dk-cell", `data-field="channel" data-id="${lead.id}"${lead.fromLaptop ? " disabled" : ""}`, lead.channel, D.data.config.channels, "Canal…", "Canal")}</td>`;
       if (key === "created") return `<td class="c-created">${esc(whenLabel(lead.createdAt))}</td>`;
       return `<td class="c-next">${esc(D.data.vocab.nextActions[lead.nextAction?.type] || "")}${lead.nextAction?.dueAt ? ` · ${esc(whenLabel(lead.nextAction.dueAt))}` : ""}</td>`;
     }).join("");
     const cell = (field, value, attrs = "") => `<input class="dk-cell" data-field="${field}" data-id="${lead.id}" value="${esc(value)}" ${attrs}${lead.fromLaptop ? " readonly" : ""} />`;
+    const pick = (field, value, list, placeholder, label) => choiceSelect("dk-cell", `data-field="${field}" data-id="${lead.id}"${lead.fromLaptop ? " disabled" : ""}`, value, list, placeholder, label);
     const fire = fireOf(lead);
     return `<tr data-row="${lead.id}" class="${D.drawerId === lead.id ? "is-open" : ""}${lead.doNotContact ? " is-dnc" : ""}${lead.lost ? " is-lost" : ""}${lead.intro?.waiting ? " is-intro" : ""}${lead.status === "booked" ? " is-rdv" : ""}${fire ? ` is-fresh is-${fire.heat}` : ""}">
       ${sup() && D.data.me.canReassign ? `<td class="c-sel"><input type="checkbox" data-dk-sel="${lead.id}" ${D.selected.has(lead.id) ? "checked" : ""} aria-label="Sélectionner" /></td>` : ""}
       <td class="c-no"><button type="button" class="dk-no" data-dk-open="${lead.id}" title="Ouvrir la fiche">${number}</button><span class="dk-save is-${state}" title="${state === "saving" ? "Enregistrement…" : state === "saved" ? "Enregistré" : state === "error" ? "Non enregistré" : state === "conflict" ? "Modifié par quelqu'un d'autre" : ""}"></span></td>
       <td class="c-phone">${cell("phone", lead.phoneDisplay, 'type="tel" inputmode="tel" aria-label="Téléphone"')}</td>
       <td class="c-name">${cell("name", lead.name, 'placeholder="Prénom" aria-label="Nom"')}</td>
-      <td class="c-level">${cell("level", lead.level, 'list="dk-levels" placeholder="Niveau" aria-label="Niveau"')}</td>
-      <td class="c-form">${cell("formation", lead.formation, 'list="dk-forms" placeholder="Formation" aria-label="Formation"')}${lead.interests.length > 1 ? `<span class="dk-more-int" title="${esc(lead.interests.map((item) => item.formation).join(", "))}">+${lead.interests.length - 1}</span>` : ""}</td>
-      <td class="c-city">${citySelect("dk-cell", `data-field="city" data-id="${lead.id}"`, lead.city)}</td>
+      <td class="c-level">${pick("level", lead.level, D.data.config.levels, "Niveau…", "Niveau")}</td>
+      <td class="c-form">${pick("formation", lead.formation, formationNames(), "Formation…", "Formation")}${lead.interests.length > 1 ? `<span class="dk-more-int" title="${esc(lead.interests.map((item) => item.formation).join(", "))}">+${lead.interests.length - 1}</span>` : ""}</td>
+      <td class="c-city">${pick("city", lead.city, D.data.config.cities, "Ville…", "Ville")}</td>
       <td class="c-status"><button type="button" class="dk-status" data-dk-status="${lead.id}" aria-label="Changer le statut">${chip(lead)}<small>${esc(statusSub(lead))}</small>${lead.notes ? `<em>${esc(lead.notes)}</em>` : ""}</button></td>
       ${extra}
       <td class="c-act">${contactLinks(lead)}${quickButton(lead)}<button type="button" class="dk-act is-more" data-dk-open="${lead.id}" aria-label="Options du prospect" title="Options : messages, RDV, rappel, note, historique…">${ICON.more}</button></td>
@@ -758,6 +759,7 @@
     if (!lead || !tr) return;
     const input = field ? tr.querySelector(`[data-field="${field}"]`) : null;
     if (input && input !== document.activeElement) input.value = field === "phone" ? lead.phoneDisplay : lead[field] || "";
+    markEmpty(input);
     const status = tr.querySelector(".c-status");
     if (status) status.innerHTML = `<button type="button" class="dk-status" data-dk-status="${lead.id}" aria-label="Changer le statut">${chip(lead)}<small>${esc(statusSub(lead))}</small>${lead.notes ? `<em>${esc(lead.notes)}</em>` : ""}</button>`;
   }
@@ -767,7 +769,19 @@
     if (dot) dot.className = `dk-save is-${value}`;
     if (value === "saved") setTimeout(() => { if (D.saving[id] === "saved") { D.saving[id] = ""; const el = root()?.querySelector(`tr[data-row="${CSS.escape(id)}"] .dk-save`); if (el) el.className = "dk-save"; } }, 2500);
   }
-  async function saveField(input, { undoing = false } = {}) {
+  // One save at a time per prospect: a second cell changed while the first is still
+  // being saved waits for it (and for the new version number) instead of being
+  // refused as « modifiée par quelqu'un d'autre ».
+  const saveQueue = new Map();
+  function saveField(input, options) {
+    const id = input.dataset.id;
+    const run = (saveQueue.get(id) || Promise.resolve()).then(() => saveFieldNow(input, options));
+    const tail = run.catch(() => {});
+    saveQueue.set(id, tail);
+    tail.then(() => { if (saveQueue.get(id) === tail) saveQueue.delete(id); });
+    return run;
+  }
+  async function saveFieldNow(input, { undoing = false } = {}) {
     const id = input.dataset.id;
     const field = input.dataset.field;
     const lead = byId().get(id);
@@ -788,6 +802,7 @@
       if (undoBtn) undoBtn.disabled = !D.undo.length;
     } catch (error) {
       input.value = before;
+      markEmpty(input);
       if (error.status === 409 && error.data?.conflict) { setSaving(id, "conflict"); toast(error.message, "error"); load({ quiet: true }); return; }
       if (error.status === 409 && error.data?.duplicates) {
         const owner = error.data.duplicates[0];
@@ -1229,7 +1244,7 @@
       </dl>
       ${lead.firstMessage ? `<p class="dk-first-msg"><span>Premier message :</span> « ${esc(lead.firstMessage)} »</p>` : ""}
       <div class="dk-interests"><span>Formations d'intérêt :</span> ${lead.interests.map((item) => `<span class="dk-tag">${esc(item.formation)}</span>`).join("") || "<span class='dk-muted'>aucune</span>"}
-        <input list="dk-forms" data-dk-int-input placeholder="+ formation" /><button type="button" class="dk-link" data-dk="int-add" data-id="${lead.id}">Ajouter</button></div>
+        ${choiceSelect("dk-int", "data-dk-int-input", "", formationNames().filter((name) => !lead.interests.some((item) => item.formation === name)), "+ formation", "Ajouter une formation d'intérêt")}<button type="button" class="dk-link" data-dk="int-add" data-id="${lead.id}">Ajouter</button></div>
       <label class="dk-field"><span>Remarque</span><textarea class="dk-cell" data-field="notes" data-id="${lead.id}" rows="2" maxlength="1000">${esc(lead.notes)}</textarea></label>
       <label class="dk-check"><input type="checkbox" data-dk-dnc-toggle="${lead.id}" ${lead.doNotContact ? "checked" : ""}/> Ne plus contacter (à la demande du prospect)</label></section>`;
     const qualif = `<section class="dk-sec is-qualif"><h4>Qualification</h4><p><span class="dk-chip is-${fit.result === "eligible" ? "good" : fit.result === "a_verifier" ? "warn" : "bad"}">${fitLabel}</span> ${lead.qualification ? `· ${esc(v.qualifications[lead.qualification.code] || "")}${lead.qualification.reason ? ` (${esc(lead.qualification.reason)})` : ""}` : ""}</p><ul class="dk-reasons-list">${fit.reasons.map((reason) => `<li>${esc(reason)}</li>`).join("")}</ul><p class="dk-muted">Calculé uniquement à partir de la ville, du niveau et des règles de la formation : jamais d'après le nom.</p></section>`;
@@ -1717,6 +1732,7 @@
       }
       if (t.closest("[data-dk-view]")) { setView(t.closest("[data-dk-view]").dataset.dkView); return; }
       if (t.closest("[data-dk-courses]")) { window.deskCourses?.open(); return; }
+      if (t.closest("[data-dk-levels]")) { window.deskLevels?.open(); return; }
       if (t.closest("[data-dk-theme]")) { window.CMCGTheme?.set(t.closest("[data-dk-theme]").dataset.dkTheme); syncThemeSwitch(); return; }
       if (t.closest("[data-dk-daybucket]")) { D.dayBucket = t.closest("[data-dk-daybucket]").dataset.dkDaybucket; D.dayMore = false; render(); return; }
       if (t.closest("[data-dk-filter]")) { D.filter = t.closest("[data-dk-filter]").dataset.dkFilter; D.limit = 100; if (D.view !== "table") D.view = "table"; render(); return; }
@@ -1958,6 +1974,7 @@
     const t = event.target;
     if (!root()?.contains(t)) return;
     try {
+      markEmpty(t);
       if (t.matches(".dk-cell")) { await saveField(t); return; }
       if (t.matches("[data-q]")) { D.quick[t.dataset.q] = t.value; return; }
       if (t.matches("[data-dk-agent]")) { D.agent = t.value; render(); return; }
@@ -1992,7 +2009,7 @@
     if (!panelActive() || !root()) return;
     const t = event.target;
     if (event.key === "Escape") {
-      if (t.matches?.(".dk-cell")) { const lead = byId().get(t.dataset.id); if (lead) t.value = t.dataset.field === "phone" ? lead.phoneDisplay : lead[t.dataset.field] || ""; t.blur(); return; }
+      if (t.matches?.(".dk-cell")) { const lead = byId().get(t.dataset.id); if (lead) t.value = t.dataset.field === "phone" ? lead.phoneDisplay : lead[t.dataset.field] || ""; markEmpty(t); t.blur(); return; }
       if (D.importOpen) { D.importOpen = false; renderImport(); return; }
       if (D.pop) { closePop(); return; }
       if (D.notifOpen) { D.notifOpen = false; render(); return; }
