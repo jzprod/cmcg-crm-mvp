@@ -1809,6 +1809,18 @@
             toast("WhatsApp s'ouvre avec le message : relisez, puis appuyez sur Entrée.");
           }
         }
+        if ((channel === "call" || channel === "wacall") && typeof window.deskUsbCall === "function" && window.deskUsbOn?.()) {
+          // Laptop app, phone on the USB cable: the phone dials (SIM call) or opens the
+          // WhatsApp chat; voice and microphone stay on the phone and its headset.
+          event.preventDefault();
+          const viaWa = channel === "wacall";
+          toast(viaWa ? "WhatsApp s'ouvre sur le téléphone…" : "Le téléphone compose le numéro…");
+          window.deskUsbCall(leadId, viaWa)
+            .then((res) => toast(res.ok ? (viaWa ? "Sur le téléphone, touchez l'icône d'appel de WhatsApp. Notez le résultat ici après l'appel." : "Appel lancé sur le téléphone. Notez le résultat ici après l'appel.") : res.message || "Le téléphone n'a pas répondu.", res.ok ? "" : "error"))
+            .catch((error) => toast(error.message || "Le téléphone n'a pas répondu.", "error"))
+            .finally(() => { if (!D.pop) openPop(leadId, "pick", null); });
+          return;
+        }
         if (channel === "wacall" && typeof window.deskWaCall === "function") {
           // Laptop app: one click. The app opens the chat, checks on screen that it is
           // this prospect and clicks WhatsApp's call icon; any doubt, it lets the agent click.

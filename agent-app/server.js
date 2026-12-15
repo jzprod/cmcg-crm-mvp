@@ -17,6 +17,7 @@ const { spawn } = require("child_process");
 const Desk = require("../desk");
 const { createStore, homeDir } = require("./lib/store");
 const Update = require("./lib/update");
+const Adb = require("./lib/adb");
 const Capture = require("./lib/capture");
 const Contacts = require("./lib/contacts");
 const Report = require("./lib/report");
@@ -672,6 +673,7 @@ async function handleAgent(req, res, url, session) {
       heard: heard.slice(-30).reverse(),
       seen: listener.seen,
       captureArea: Boolean(Winshot.cleanArea(state.capture.area)),
+      usbCalls: config.usbCalls === true,
     });
   }
   if (method === "GET" && pathName === "/api/agent/report-preview") {
@@ -843,6 +845,24 @@ async function handleAgent(req, res, url, session) {
     item.leadId = result.lead.id;
     save();
     return send(res, 200, { leadId: result.lead.id, existing: false });
+  }
+  // Calls through the phone on the USB cable (lib/adb.js): the PC dials, the phone talks.
+  if (method === "GET" && pathName === "/api/agent/usb") return send(res, 200, { on: config.usbCalls === true, ...(await Adb.status(homeDir())) });
+  if (method === "POST" && pathName === "/api/agent/usb") {
+    if (body.on === true) { const ready = await Adb.setup(homeDir()); if (!ready.ok) return send(res, 409, { error: ready.error }); }
+    config.usbCalls = body.on === true;
+    store.writeConfig(config);
+    changedAt = Date.now();
+    return send(res, 200, { on: config.usbCalls, ...(await Adb.status(homeDir())) });
+  }
+  if (method === "POST" && pathName === "/api/agent/usb/hangup") return send(res, 200, await Adb.hangUp(homeDir()));
+  if (method === "POST" && pathName === "/api/agent/usb/call") {
+    const lead = mine(body.leadId, who);
+    if (!lead) return send(res, 404, { error: "Prospect introuvable." });
+    if (lead.doNotContact) return send(res, 409, { error: "Ce prospect ne veut plus être contacté." });
+    const result = body.whatsapp === true ? await Adb.openWhatsApp(homeDir(), lead.phone) : await Adb.dial(homeDir(), lead.phone);
+    log(`usb ${body.whatsapp === true ? "whatsapp" : "call"}: ${result.ok ? "sent to the phone" : result.message}`);
+    return send(res, 200, result);
   }
   // One-click WhatsApp call: the number comes from the local lead, never from the page.
   if (method === "POST" && pathName === "/api/agent/wacall") {

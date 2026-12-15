@@ -126,7 +126,7 @@ The Google-Sheet feedback is not affected: Desk prospects are never sheet-eligib
 
 ## 7. Tests and verification
 
-`npm test` runs **195 tests, all passing**: the 99 existing tests, the 33 Desk tests, the 8 WhatsApp-message tests (section 10), the 32 agent-app tests (section 9), the 3 theme tests the 16 tests of the ads score and of the RDV changes (section 11) and the 4 update tests (section 12). The Desk tests include an HTTP end-to-end run against a real server process, with:
+`npm test` runs **196 tests, all passing**: the 99 existing tests, the 33 Desk tests, the 8 WhatsApp-message tests (section 10), the 32 agent-app tests (section 9), the 3 theme tests the 16 tests of the ads score and of the RDV changes (section 11) and the 5 update and USB-call tests (section 12). The Desk tests include an HTTP end-to-end run against a real server process, with:
 - the admin, Wiam (basic auth), the manager and Souad (agent link) logins;
 - a restart in the middle, to check that a callback persists.
 
@@ -405,3 +405,7 @@ Also changed: « Ne plus contacter » on a prospect with an RDV now takes the pr
 - **Trust**: the note is signed with Ed25519. The private key stays in `dist\\keys\\update-signing-key.pem` (ignored by Git); the public half is `agent-app/update-key.pub.pem`. The zip must have the signed size and SHA-256. A note signed by another key, changed after signing, or a different zip is refused (4 tests in `test/update.test.js`).
 - **Publishing**: raise `version` in `agent-app/package.json`, commit, then `node agent-app/release.js --publish`. It refuses uncommitted changes, an already released version, and any file in the package that is not in Git. It pushes the tag only, never `main`, so the CRM is not redeployed by a release.
 - **Limits**: the repository is public, so the package is too (it holds no key and no data). Losing the signing key means one manual reinstall per PC. A PC still on 1.0.0 has no update button: it needs the zip one last time. The real install step (the installer replacing a running app) was run on the development PC only.
+
+### Calls through the phone on a USB cable (CMCG Agent 1.2.0)
+
+Off by default; turned on per PC in ⚙ → **Calls through the phone (USB cable)** (`agent-app/lib/adb.js`, routes `/api/agent/usb`, `/api/agent/usb/call`, `/api/agent/usb/hangup`). The app downloads Google's `adb` once from `dl.google.com` into `%LOCALAPPDATA%\CMCG-Agent\platform-tools`. **Appeler** then makes the Android phone dial (`am start -a android.intent.action.CALL`); **Appel WhatsApp** opens the chat on the phone and the agent taps WhatsApp's call icon there. Voice and microphone stay on the phone, so the headset is paired with the phone only. The phone needs USB debugging and "Always allow from this computer". Tested with a simulated phone and, with the real tool, with no phone plugged in; **not yet tested with a real phone**.

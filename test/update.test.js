@@ -69,3 +69,19 @@ test("Refused: a note signed by another key, a note changed after signing, a zip
   assert.match(result.error, /does not match/);
   assert.equal(fs.existsSync(path.join(dir, "updates", "99.0.0")), false);
 });
+
+test("USB calls: the phone is told to dial the international number, or to open the WhatsApp chat", async () => {
+  const Adb = require("../agent-app/lib/adb");
+  const log = path.join(dir, "adb.txt");
+  process.env.CMCG_AGENT_FAKE_ADB = log;
+  assert.equal(Adb.international("06 12 34 56 78"), "212612345678");
+  assert.equal(Adb.international("+33 6 12 34 56 78"), "33612345678");
+  assert.deepEqual(await Adb.status(dir), { installed: true, phone: "ready" });
+  assert.equal((await Adb.dial(dir, "0612345678")).ok, true);
+  assert.equal((await Adb.openWhatsApp(dir, "0612345678")).ok, true);
+  assert.equal((await Adb.dial(dir, "12")).ok, false);
+  const sent = fs.readFileSync(log, "utf8");
+  assert.match(sent, /android\.intent\.action\.CALL -d tel:\+212612345678/);
+  assert.match(sent, /android\.intent\.action\.VIEW -d https:\/\/wa\.me\/212612345678/);
+  delete process.env.CMCG_AGENT_FAKE_ADB;
+});

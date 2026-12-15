@@ -481,6 +481,10 @@ function showPanel(name) {
   // One-click WhatsApp call (wacall.ps1): opens the chat, checks it is this prospect,
   // clicks WhatsApp's voice-call icon. Answers { called, reason, message }.
   window.deskWaCall = (leadId) => call("/api/agent/wacall", { method: "POST", body: { leadId } });
+  // Calls through the phone on the USB cable, when turned on in the settings of this PC.
+  window.deskUsbOn = () => A.status?.usbCalls === true;
+  window.deskUsbCall = (leadId, whatsapp) => call("/api/agent/usb/call", { method: "POST", body: { leadId, whatsapp } });
+  window.deskUsbHangUp = () => call("/api/agent/usb/hangup", { method: "POST", body: {} });
   window.deskWaRead = (leadId) => call("/api/agent/waread", { method: "POST", body: { leadId } });
   // The RDV confirmation sent by the app itself (wacall.ps1 -Send): the text, then the
   // files, in the chat it has verified. Answers { sent, text, files, filesSeen, message }.
@@ -547,6 +551,20 @@ function showPanel(name) {
     } catch (error) { box.innerHTML = `<p class="ag-bad">${esc(error.message)}</p>`; }
     button.disabled = false;
   }
+  const USB_SAY = { ready: "Phone connected and ready.", unauthorized: "Phone found: unlock it and accept \"Allow USB debugging\" (tick \"Always allow\").", none: "No phone found: plug in the USB cable, unlock the phone, and check that USB debugging is on.", several: "Several phones are plugged in: leave only one." };
+  async function usbStep(toggle, button) {
+    const box = document.querySelector("[data-ag-usb]");
+    if (!box || button.disabled) return;
+    button.disabled = true;
+    box.innerHTML = `<p class="ag-muted">${toggle && !A.status.usbCalls ? "Getting the phone tool from Google (once)…" : "Checking…"}</p>`;
+    try {
+      const found = toggle ? await call("/api/agent/usb", { method: "POST", body: { on: !A.status.usbCalls } }) : await call("/api/agent/usb");
+      A.status.usbCalls = found.on;
+      if (toggle) { openSettings(); return; }
+      box.innerHTML = `<p><b>${found.on ? "On." : "Off."}</b> ${found.installed ? esc(USB_SAY[found.phone] || "") : "The phone tool is not installed yet: click Turn on."}</p>`;
+    } catch (error) { box.innerHTML = `<p class="ag-bad">${esc(error.message)}</p>`; }
+    button.disabled = false;
+  }
   function openSettings() {
     const s = A.status;
     const u = s.user || {};
@@ -558,6 +576,11 @@ function showPanel(name) {
       <section class="ag-backup"><h3>Courses, levels and statuses</h3>
         <p class="ag-muted">The lists in the "Formation" and "Niveau / Étude" fields, and your own statuses in the status window. Edit them here, no new install needed.</p>
         <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="courses-open">Edit course list</button><button type="button" class="ag-btn is-primary" data-ag="levels-open">Edit level list</button><button type="button" class="ag-btn is-primary" data-ag="statuses-open">Edit my statuses</button></div></section>
+      <section class="ag-backup"><h3>Calls through the phone (USB cable)</h3>
+        <p>The phone is plugged into this PC with a USB cable and dials when you click <b>Appeler</b>. Voice and microphone stay on the phone: pair the headset with the phone, not with the PC. Android only.</p>
+        <p class="ag-muted">Once on the phone: Settings &gt; About phone &gt; tap "Build number" 7 times, then Developer options &gt; USB debugging. Plug it in and accept "Always allow from this computer".</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="usb-toggle">${s.usbCalls ? "Turn off" : "Turn on"}</button><button type="button" class="ag-btn" data-ag="usb-check">Check the phone</button></div>
+        <div data-ag-usb aria-live="polite">${s.usbCalls ? "<p><b>On.</b></p>" : ""}</div></section>
       <section class="ag-backup"><h3>Updates</h3>
         <p>This PC has version <b>${esc(s.version)}</b>. New versions are downloaded from the project's GitHub page: no file to carry from PC to PC.</p>
         <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="update-check">Check for updates</button></div>
@@ -929,6 +952,7 @@ function showPanel(name) {
     if (act === "open-lead") { A.listenOpen = false; $("#agModal").innerHTML = ""; window.location.hash = `#view=desk&lead=${target.dataset.id}`; return; }
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
+    if (act === "usb-toggle" || act === "usb-check") { usbStep(act === "usb-toggle", button); return; }
     if (act === "update-check" || act === "update-install") { updateStep(act === "update-install", button); return; }
     if (act === "courses-open") { openCourses(); return; }
     if (act === "levels-open") { openList("levels"); return; }
