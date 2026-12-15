@@ -18,6 +18,22 @@ Remove-Item (Join-Path $stage "agent-app\pack.ps1") -Force
 Copy-Item (Join-Path $root "agent-app\install.ps1") $stage
 Copy-Item (Join-Path $root "agent-app\INSTALLATION.md") $stage
 if ($KeyFile) { Copy-Item (Resolve-Path $KeyFile) (Join-Path $stage "cmcg-agent-cle.txt") }
+# LISEZ-MOI.txt: the addresses, kept after install (the key file is erased once used).
+$crmLine = ""
+if ($KeyFile) { $crmLine = (Get-Content (Resolve-Path $KeyFile) | Where-Object { $_ -match "^\s*CRM\s*=" } | Select-Object -First 1) -replace "^\s*CRM\s*=\s*", "" }
+$readme = @(
+  "CMCG Agent" + $(if ($Agent) { " - $Agent" } else { "" }),
+  "",
+  "Application (sur ce PC) : http://127.0.0.1:4820",
+  "  (ou l'icone CMCG Agent sur le bureau ; elle demarre seule avec Windows)",
+  $(if ($crmLine) { "CRM (navigateur)        : $crmLine" } else { "CRM (navigateur)        : l'adresse donnee par l'administrateur" }),
+  "",
+  "Installer : clic droit sur install.ps1 > Executer avec PowerShell.",
+  $(if ($KeyFile) { "La cle de l'agente est deja dans ce dossier : l'application se connecte seule au CRM." } else { "Puis collez l'adresse du CRM et la cle de l'agente dans la fenetre." }),
+  "Ensuite : Creer mon acces (nom d'utilisateur + mot de passe).",
+  "Guide complet : INSTALLATION.md"
+)
+Set-Content -Path (Join-Path $stage "LISEZ-MOI.txt") -Value $readme -Encoding UTF8
 $zip = Join-Path $root "dist\$name.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
