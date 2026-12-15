@@ -28,6 +28,9 @@
     ["no_answer", "Sans réponse", "warn", "s", "Ça sonne, personne"],
     ["callback", "À rappeler", "warn", "a", "Programmer un rappel"],
     ["interested", "Intéressé", "info", "i", "A répondu, en discussion"],
+    // Qualified, no date yet: a follow-up (Relance) is set two days later.
+    ["location_wait", "Localisation", "teal", "l", "Envoyée : il dira quand il vient"],
+    ["thinking", "Va réfléchir", "teal", "f", "Relance dans 2 jours"],
     ["wa_intro", "Intro WhatsApp", "wa", "w", "Message envoyé, j'attends sa réponse"],
   ];
   // One of these and the prospect does not qualify: it leaves the work list (focus mode).
@@ -41,7 +44,7 @@
   // "Venu au centre" and "Inscrit" are not results of a call: they are the last steps,
   // set from the prospect's window (part "Au centre").
   const MORE = [["busy", "Occupé"], ["wrong_number", "Numéro incorrect"], ["not_qualified", "Autre raison (non qualifié)"], ["note", "Ajouter une note"]];
-  const DIRECT = new Set(["bv", "no_answer", "busy", "interested", "wa_intro"]);
+  const DIRECT = new Set(["bv", "no_answer", "busy", "interested", "wa_intro", "location_wait", "thinking"]);
   const EVENT_LABEL = {
     created: "Prospect ajouté", assigned: "Attribué", reassigned: "Réattribué", attempt: "Appel", tap: "Lien ouvert", note: "Note",
     callback_scheduled: "Rappel programmé", callback_completed: "Rappel effectué", rdv_booked: "RDV fixé", rdv_rescheduled: "RDV reporté",
@@ -272,6 +275,105 @@
       manual(error.message || "L'envoi automatique n'a pas pu se faire.");
     }
   }
+  // ---------------------------------------------------------------- quick messages (laptop app)
+  // The agent's own messages (kept on her PC) and the centre's. « Envoyer » and the app
+  // opens the prospect's chat, checks it on screen, pastes the text and files, sends.
+  const quickOn = () => Boolean(window.deskQuick && typeof window.deskWaSend === "function" && MSG);
+  const quickButton = (lead, cls = "dk-act is-quick") => (quickOn() && !lead.doNotContact && !lead.fromLaptop
+    ? `<button type="button" class="${cls}" data-dk-quick="${lead.id}" aria-label="Messages rapides" title="Messages rapides : un clic sur Envoyer et le message part sur WhatsApp">${ICON.send}${cls.includes("dk-mini") ? " Messages" : ""}</button>` : "");
+  async function openQuick(leadId, anchor) {
+    D.quick = { items: D.quick?.items || [], loading: true, edit: null, error: "" };
+    openPop(leadId, "quick", anchor);
+    try { D.quick.items = (await window.deskQuick.list()).messages || []; } catch (error) { D.quick.error = error.message; }
+    D.quick.loading = false;
+    if (D.pop?.step === "quick") render();
+  }
+  function quickItem(lead, message, own) {
+    const files = filesOf(message);
+    const missing = message.files?.length && !files.length;
+    const text = MSG.render(message.text, msgVars(lead));
+    return `<li class="dk-quick-item"><div class="dk-quick-txt"><b>${esc(message.label)}</b><p>${esc(text)}</p>${text.trim() ? "" : `<small class="dk-quick-miss">Texte vide pour ce prospect : une ligne dont {adresse}, {maps}, {rdv}… est vide est retirée.</small>`}${files.length ? `<small>${files.map((file) => `${fileIcon(file)} ${esc(file.label || file.name)}`).join(" · ")}</small>` : ""}${missing ? `<small class="dk-quick-miss">Fichier « ${esc(message.files.join(", "))} » absent de ce PC : seul le texte partira.</small>` : ""}</div>
+      <div class="dk-quick-act"><button type="button" class="dk-btn is-msg" data-dk-quick-send="${esc(message.id)}" data-own="${own ? 1 : 0}">${ICON.send} Envoyer</button>${own ? `<button type="button" class="dk-link" data-dk-quick-edit="${esc(message.id)}">Modifier</button><button type="button" class="dk-link" data-dk-quick-del="${esc(message.id)}">Supprimer</button>` : ""}</div></li>`;
+  }
+  function quickHtml(lead) {
+    const q = D.quick || {};
+    if (q.edit) {
+      const m = q.edit;
+      const files = localFiles();
+      return `<div class="dk-quick-form">${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}
+        <label class="dk-field"><span>Nom du message</span><input class="dk-in" data-dk-quick-label maxlength="60" value="${esc(m.label || "")}" placeholder="Ex. Localisation + vidéo" autofocus /></label>
+        <label class="dk-field"><span>Texte</span><textarea class="dk-in" data-dk-quick-text rows="6" maxlength="2000" placeholder="Bonjour {prenom}, voici notre adresse : {adresse} {maps}">${esc(m.text || "")}</textarea></label>
+        <p class="dk-muted">Mots remplacés automatiquement : {prenom} {nom} {rdv} {date} {heure} {agent} {formation} {centre} {adresse} {maps} {video}</p>
+        ${files.length ? `<fieldset class="dk-quick-files"><legend>Fichiers du centre à joindre (5 au plus)</legend>${files.map((file) => `<label class="dk-check"><input type="checkbox" data-dk-quick-file value="${esc(file.name)}" ${(m.files || []).includes(file.name) ? "checked" : ""}/><span>${fileIcon(file)} ${esc(file.label || file.name)}</span></label>`).join("")}</fieldset>` : `<p class="dk-muted">Aucun fichier dans le dossier « CMCG Médias » de ce PC.</p>`}
+        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk-qm="cancel">Annuler</button><button type="button" class="dk-btn is-primary" data-dk-qm="save">Enregistrer</button></div></div>`;
+    }
+    const own = q.items || [];
+    const center = msgList().filter((m) => m.text);
+    return `${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}
+      <div class="dk-quick-head"><h5>Mes messages</h5><button type="button" class="dk-btn" data-dk-qm="new">＋ Nouveau message</button></div>
+      ${q.loading ? `<p class="dk-muted">Chargement…</p>` : own.length ? `<ul class="dk-quick-list">${own.map((m) => quickItem(lead, m, true)).join("")}</ul>` : `<p class="dk-muted">Pas encore de message à vous. Créez ceux que vous envoyez souvent : localisation, horaires, prix…</p>`}
+      ${center.length ? `<h5 class="dk-quick-h">Messages du centre</h5><ul class="dk-quick-list">${center.map((m) => quickItem(lead, m, false)).join("")}</ul>` : ""}
+      <p class="dk-muted">« Envoyer » : l'application ouvre la discussion du prospect dans WhatsApp, vérifie que c'est bien lui, colle le texte et les fichiers puis envoie. Ne touchez ni la souris ni le clavier pendant quelques secondes.</p>`;
+  }
+  async function sendQuick(leadId, id, own) {
+    const lead = byId().get(leadId);
+    const message = own ? (D.quick?.items || []).find((m) => m.id === id) : msgList().find((m) => m.id === id);
+    if (!lead || !message || lead.doNotContact) return;
+    const files = filesOf(message);
+    const text = MSG.render(message.text, msgVars(lead));
+    if (!text.trim() && !files.length) return toast("Rien à envoyer : le texte est vide pour ce prospect.", "error");
+    closePop();
+    toast(`Envoi de « ${message.label} » sur WhatsApp… ne touchez ni la souris ni le clavier quelques secondes.`);
+    try {
+      const res = await window.deskWaSend({ leadId, template: own ? "perso" : message.id, label: message.label, text, fileIds: files.map((file) => file.id) });
+      const halfWay = ["enter", "files", "send-files"].includes(res.stage) && res.message;
+      if (res.sent) afterTap(leadId, res);
+      if (halfWay) return toast(res.message, "error");
+      if (!res.sent) return toast(`Pas envoyé : ${res.message || "l'envoi automatique n'a pas pu se faire."}`, "error");
+      const parts = [res.text ? `texte${res.textSeen ? "" : " (à vérifier dans WhatsApp)"}` : "", res.files ? `${res.files} fichier(s)${res.filesSeen ? "" : " (à vérifier dans WhatsApp)"}` : ""].filter(Boolean).join(" + ");
+      toast(`« ${message.label} » envoyé sur WhatsApp : ${parts}${(res.text && !res.textSeen) || (res.files && !res.filesSeen) ? "" : " ✓"}`, "good");
+    } catch (error) {
+      toast(`Pas envoyé : ${error.message || "erreur"}`, "error");
+    }
+  }
+  async function quickClick(t) {
+    const q = D.quick;
+    const node = t.closest("[data-dk-qm],[data-dk-quick-send],[data-dk-quick-edit],[data-dk-quick-del]");
+    if (!node || !q || !D.pop) return false;
+    if (node.dataset.dkQuickSend) { await sendQuick(D.pop.leadId, node.dataset.dkQuickSend, node.dataset.own === "1"); return true; }
+    if (node.dataset.dkQuickEdit) { const m = q.items.find((item) => item.id === node.dataset.dkQuickEdit); if (m) { q.edit = { ...m, files: [...(m.files || [])] }; q.error = ""; render(); } return true; }
+    if (node.dataset.dkQuickDel) {
+      const m = q.items.find((item) => item.id === node.dataset.dkQuickDel);
+      if (!m || !window.confirm(`Supprimer le message « ${m.label} » ?`)) return true;
+      try { q.items = (await window.deskQuick.remove(m.id)).messages || []; } catch (error) { q.error = error.message; }
+      render(); return true;
+    }
+    const act = node.dataset.dkQm;
+    if (act === "new") { q.edit = { label: "", text: "", files: [] }; q.error = ""; render(); return true; }
+    if (act === "cancel") { q.edit = null; q.error = ""; render(); return true; }
+    if (act === "save") {
+      const box = root();
+      const edit = { ...q.edit, label: box.querySelector("[data-dk-quick-label]")?.value || "", text: box.querySelector("[data-dk-quick-text]")?.value || "",
+        files: [...box.querySelectorAll("[data-dk-quick-file]:checked")].map((input) => input.value).slice(0, 5) };
+      q.edit = edit;
+      try { q.items = (await window.deskQuick.save({ id: edit.id || "", label: edit.label, text: edit.text, files: edit.files })).messages || []; q.edit = null; q.error = ""; toast("Message enregistré ✓", "good"); }
+      catch (error) { q.error = error.message; }
+      render(); return true;
+    }
+    return false;
+  }
+  // What is typed in the form survives a refresh of the screen.
+  document.addEventListener("input", (event) => {
+    const edit = D.quick?.edit;
+    if (!edit) return;
+    if (event.target.matches?.("[data-dk-quick-label]")) edit.label = event.target.value;
+    if (event.target.matches?.("[data-dk-quick-text]")) edit.text = event.target.value;
+  });
+  document.addEventListener("change", (event) => {
+    const edit = D.quick?.edit;
+    if (!edit || !event.target.matches?.("[data-dk-quick-file]")) return;
+    edit.files = [...root().querySelectorAll("[data-dk-quick-file]:checked")].map((input) => input.value).slice(0, 5);
+  });
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); return true; } catch { /* older browsers: fall back below */ }
     const area = document.createElement("textarea");
@@ -312,6 +414,7 @@
     if (lead.archived) return lead.imported?.kind === "old_client" ? "Ancien client" : "Ancien RDV";
     if (lead.registration?.status === "pending" && lead.status !== "registered") return "Inscription à vérifier";
     if (lead.status === "registered") return lead.studentId ? "Inscrit ✓" : "Inscrit";
+    if (lead.waiting && lead.status === "contacted") return lead.waiting.label;
     if (lead.status === "not_qualified" && lead.qualification?.code === "clic_erreur") return "Clic par erreur";
     if (lead.status === "not_qualified" && lead.qualification?.code === "niveau") return "Niveau insuffisant";
     if (lead.intro) return lead.intro.repliedAt ? "A répondu sur WhatsApp" : lead.intro.waiting ? "Intro envoyée" : "Intro sans réponse";
@@ -321,6 +424,7 @@
   }
   function statusTone(lead) {
     if (lead.registration?.status === "pending" && lead.status !== "registered") return "good-soft";
+    if (lead.waiting && lead.status === "contacted") return "teal";
     return TONE[lead.status] || "neutral";
   }
   function statusSub(lead) {
@@ -524,9 +628,9 @@
     anciens_rdv: ["cal", "slate"], anciens_clients: ["school", "violet"],
   };
   // One picture per status, in the status window and at the top of each of its steps.
-  const PICK_ICON = { wa_intro: "waSent", rdv: "cal", bv: "voicemail", no_answer: "missed", callback: "clock", interested: "heart", not_interested: "thumbDown", other_city: "pin", ad_mistake: "cursor", low_level: "book", registered: "school", busy: "hourglass", wrong_number: "block", not_qualified: "minus", note: "note" };
+  const PICK_ICON = { wa_intro: "waSent", rdv: "cal", bv: "voicemail", no_answer: "missed", callback: "clock", interested: "heart", location_wait: "pin", thinking: "hourglass", not_interested: "thumbDown", other_city: "pin", ad_mistake: "cursor", low_level: "book", registered: "school", busy: "hourglass", wrong_number: "block", not_qualified: "minus", note: "note" };
   const STEP_HEAD = {
-    rdv: ["cal", "blue", "Fixer un RDV"], callback: ["clock", "warn", "À rappeler"],
+    rdv: ["cal", "blue", "Fixer un RDV"], callback: ["clock", "warn", "À rappeler"], quick: ["send", "info", "Messages rapides"],
     not_interested: ["thumbDown", "rose", "Pas intéressé"], other_city: ["pin", "slate", "Autre ville"], ad_mistake: ["cursor", "plum", "Clic par erreur"], low_level: ["book", "sand", "Pas le niveau"],
     not_qualified: ["minus", "muted", "Non qualifié"], visited: ["visit", "teal", "Venu au centre"], registered: ["school", "good", "Inscrit au centre"],
     qr: ["qr", "info", "Appeler avec mon téléphone"], note: ["note", "info", "Ajouter une note"], wrong_number: ["block", "bad", "Numéro incorrect"], rdv_send: ["send", "good", "RDV fixé"], suggest: ["clock", "warn", "Rappel proposé"],
@@ -643,7 +747,7 @@
       <td class="c-city">${citySelect("dk-cell", `data-field="city" data-id="${lead.id}"`, lead.city)}</td>
       <td class="c-status"><button type="button" class="dk-status" data-dk-status="${lead.id}" aria-label="Changer le statut">${chip(lead)}<small>${esc(statusSub(lead))}</small>${lead.notes ? `<em>${esc(lead.notes)}</em>` : ""}</button></td>
       ${extra}
-      <td class="c-act">${contactLinks(lead)}<button type="button" class="dk-act is-more" data-dk-open="${lead.id}" aria-label="Options du prospect" title="Options : messages, RDV, rappel, note, historique…">${ICON.more}</button></td>
+      <td class="c-act">${contactLinks(lead)}${quickButton(lead)}<button type="button" class="dk-act is-more" data-dk-open="${lead.id}" aria-label="Options du prospect" title="Options : messages, RDV, rappel, note, historique…">${ICON.more}</button></td>
     </tr>`;
   }
   // Updates only what changed: the saved cell and the status column. Never rebuilds
@@ -819,7 +923,7 @@
       // The intro is a first step: offered only while nobody has reached the prospect.
       const picks = PICKS.filter((pick) => pick[0] !== "wa_intro" || ["new", "no_answer"].includes(lead.status));
       body = `<p class="dk-pop-q">${fromWa ? `<span class="dk-pop-back">${ICON.wa} De retour de WhatsApp</span>` : ""}Que s'est-il passé avec ${esc(lead.name ? lead.name.split(/\s+/)[0] : "ce prospect")} ?</p>
-        <div class="dk-picks${picks.length === 5 ? " is-five" : ""}">${picks.map((pick) => (pick[0] === "wa_intro" && suggestIntro ? pickButton(pick).replace('class="dk-pick ', 'class="dk-pick is-suggested ') : pickButton(pick))).join("")}</div>
+        <div class="dk-picks${picks.length === 5 ? " is-five" : picks.length > 6 ? " is-many" : ""}">${picks.map((pick) => (pick[0] === "wa_intro" && suggestIntro ? pickButton(pick).replace('class="dk-pick ', 'class="dk-pick is-suggested ') : pickButton(pick))).join("")}</div>
         <div class="dk-picks-out"><h5>Ne se qualifie pas <small>le prospect sort de votre liste de travail</small></h5><div class="dk-picks is-out">${OUT_PICKS.map(pickButton).join("")}</div></div>
         <div class="dk-picks-more"><span>Autres :</span>${MORE.map(([key, label]) => `<button type="button" class="dk-pick-mini" data-dk-pick="${key}">${ICON[PICK_ICON[key]]}${label}</button>`).join("")}${fromWa ? `<button type="button" class="dk-link dk-pop-skip" data-dk="pop-close">Rien à noter</button>` : ""}</div>`;
     } else if (step === "rdv") {
@@ -904,6 +1008,8 @@
       body = `<label class="dk-field"><span>Note</span><textarea data-dk-pop-note rows="3" maxlength="1000" autofocus></textarea></label><div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary" data-dk="note-save">Enregistrer la note</button></div>`;
     } else if (step === "wrong_number") {
       body = `<p class="dk-pop-sub">Le numéro ne correspond pas à cette personne ? Le prospect sera clôturé.</p><div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-bad" data-dk="wrong-save">Numéro incorrect</button></div>`;
+    } else if (step === "quick") {
+      body = quickHtml(lead);
     } else if (step === "rdv_send") {
       const message = rdvMessage();
       const appt = activeAppt(lead.id);
@@ -1146,7 +1252,7 @@
   }
   function cardHtml(lead, reason, extra = "") {
     return `<article class="dk-card${lead.status === "booked" ? " is-rdv" : ""}" data-row="${lead.id}">${avatar(lead)}<div class="dk-card-main" data-dk-open="${lead.id}"><div class="dk-card-top"><b>${esc(lead.name || "Sans nom")}</b>${chip(lead)}</div><div class="dk-card-meta">${esc(lead.phoneDisplay)}${lead.formation ? ` · ${esc(lead.formation)}` : ""}${lead.city ? ` · ${esc(lead.city)}` : ""}</div>${reason ? `<div class="dk-card-why">${esc(reason)}</div>` : ""}${extra}</div>
-      <div class="dk-card-actions">${contactLinks(lead)}${suggestedLink(lead, "dk-mini is-msg")}<button type="button" class="dk-mini" data-dk-status="${lead.id}">Statut</button><button type="button" class="dk-mini" data-dk-quickstep="note" data-id="${lead.id}">Note</button><button type="button" class="dk-mini" data-dk-quickstep="callback" data-id="${lead.id}">Rappel</button><button type="button" class="dk-mini" data-dk-quickstep="rdv" data-id="${lead.id}">RDV</button><button type="button" class="dk-mini is-more" data-dk-open="${lead.id}">${ICON.more} Options</button></div></article>`;
+      <div class="dk-card-actions">${contactLinks(lead)}${suggestedLink(lead, "dk-mini is-msg")}${quickButton(lead, "dk-mini is-quick")}<button type="button" class="dk-mini" data-dk-status="${lead.id}">Statut</button><button type="button" class="dk-mini" data-dk-quickstep="note" data-id="${lead.id}">Note</button><button type="button" class="dk-mini" data-dk-quickstep="callback" data-id="${lead.id}">Rappel</button><button type="button" class="dk-mini" data-dk-quickstep="rdv" data-id="${lead.id}">RDV</button><button type="button" class="dk-mini is-more" data-dk-open="${lead.id}">${ICON.more} Options</button></div></article>`;
   }
   // Today first: what came in today and where those prospects stand, the RDV taken
   // today; then the prospects of the day, worked before the older ones. All the
@@ -1604,6 +1710,8 @@
       if (t.closest("[data-dk-theme]")) { window.CMCGTheme?.set(t.closest("[data-dk-theme]").dataset.dkTheme); syncThemeSwitch(); return; }
       if (t.closest("[data-dk-daybucket]")) { D.dayBucket = t.closest("[data-dk-daybucket]").dataset.dkDaybucket; D.dayMore = false; render(); return; }
       if (t.closest("[data-dk-filter]")) { D.filter = t.closest("[data-dk-filter]").dataset.dkFilter; D.limit = 100; if (D.view !== "table") D.view = "table"; render(); return; }
+      if (t.closest("[data-dk-quick]")) { const node = t.closest("[data-dk-quick]"); await openQuick(node.dataset.dkQuick, node); return; }
+      if (await quickClick(t)) return;
       if (t.closest("[data-dk-status]")) { openPop(t.closest("[data-dk-status]").dataset.dkStatus, "pick", t.closest("[data-dk-status]")); return; }
       if (t.closest("[data-dk-quickstep]")) { const node = t.closest("[data-dk-quickstep]"); openPop(node.dataset.id, node.dataset.dkQuickstep, node); return; }
       if (t.closest("[data-dk-open]")) { const id = t.closest("[data-dk-open]").dataset.dkOpen; if (D.notifOpen) D.notifOpen = false; await openDrawer(id); return; }

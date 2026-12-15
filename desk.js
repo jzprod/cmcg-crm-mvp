@@ -189,7 +189,15 @@ const APPT_STATUSES = {
 };
 const APPT_ACTIVE = new Set(["fixe", "a_confirmer", "confirme"]);
 const TASK_TYPES = { callback: "Rappel", follow_up: "Relance", confirm_rdv: "Confirmer le RDV" };
-const ACTIONS = ["rdv", "bv", "no_answer", "busy", "wa_intro", "callback", "interested", "not_interested", "other_city", "wrong_number", "not_qualified", "ad_mistake", "visited", "registered", "reopen", "note"];
+// Qualified prospects who answered but did not fix the RDV yet: « send me the
+// location, I'll tell you when I come » and « let me think ». They stay in
+// discussion, count as qualified, and get a follow-up (Relance) two days later.
+const WAITING = {
+  localisation: { action: "location_wait", label: "Localisation envoyée : il dira quand il vient", short: "Attend : localisation", days: 2 },
+  reflexion: { action: "thinking", label: "Va réfléchir", short: "Réfléchit", days: 2 },
+};
+const WAITING_OF_ACTION = Object.fromEntries(Object.entries(WAITING).map(([code, item]) => [item.action, code]));
+const ACTIONS = ["rdv", "bv", "no_answer", "busy", "wa_intro", "callback", "interested", "location_wait", "thinking", "not_interested", "other_city", "wrong_number", "not_qualified", "ad_mistake", "visited", "registered", "reopen", "note"];
 const ROLES = new Set(["admin", "manager", "sales"]);
 
 // The zone of the centre. On the sheet a prospect is either in a city of the zone
@@ -779,7 +787,24 @@ function applyAction(state, lead, payload, actor, nowMs = Date.now()) {
   const out = { lead };
   const prevStatus = lead.status;
   if (lead.archived && action !== "note") wakeUp(lead, actor, "action");
+  // Any other result ends the wait (RDV fixed, not interested, no answer...).
+  if (action !== "note" && lead.waiting && !WAITING_OF_ACTION[action]) delete lead.waiting;
   switch (action) {
+    case "location_wait":
+    case "thinking": {
+      const code = WAITING_OF_ACTION[action];
+      const item = WAITING[code];
+      recordAttempt(lead, "answered", actor, note);
+      if (["new", "no_answer", "callback", "contacted"].includes(lead.status)) Leads.updateLead(state, lead, { status: "contacted", callbackAt: "" }, actor.by);
+      closeTasks(state, lead, ["callback", "follow_up"], "done", actor, `A répondu : ${item.label}`);
+      setQualification(lead, "qualifie", item.label, actor);
+      lead.waiting = { code, at: nowIso(nowMs), by: actor.by };
+      let day = addDays(casaDay(nowMs), item.days);
+      for (let i = 0; i < 7 && configOf(state).hours.closedDays.includes(weekdayOf(day)); i += 1) day = addDays(day, 1);
+      out.task = newTask(state, lead, { type: "follow_up", dueAt: casaToUtc(`${day}T${configOf(state).presets.tomorrow}`), note: item.label }, actor);
+      pushEvent(lead, "waiting", { code, label: item.label, taskId: out.task.id }, actor);
+      break;
+    }
     case "rdv": {
       // Booking first: a refused slot (hours, conflict) leaves the lead untouched.
       out.appointment = bookAppointment(state, lead, payload, actor);
@@ -1115,7 +1140,10 @@ function logTap(state, lead, channel, actor, { template = "", label = "", auto =
   if (channel === "wacall") details.via = "whatsapp";
   // The number shown as a QR code: the agent dials it on her own phone.
   if (channel === "qrcall") details.via = "qr";
-  if (kind === "whatsapp" && template === "file") {
+  if (kind === "whatsapp" && template === "perso") { // an agent's own quick message (laptop app)
+    details.template = "perso";
+    details.label = clean(label, 60) || "Message perso";
+  } else if (kind === "whatsapp" && template === "file") {
     details.template = "file";
     details.label = clean(label, 60) || "Fichier";
   } else if (kind === "whatsapp" && template) {
@@ -1749,6 +1777,7 @@ function leadView(state, lead, nowMs, cache) {
     channel: lead.channel || "", notes: lead.notes || "", interests: lead.interests || [],
     adCode: lead.adCode || "", capture: lead.capture || "", firstMessage: lead.firstMessage || "", lastRecontactAt: lead.lastRecontactAt || "",
     status: lead.status, stage: stageOf(lead), outcome: lead.outcome || null, qualification: lead.qualification || null,
+    waiting: lead.waiting?.code && WAITING[lead.waiting.code] ? { code: lead.waiting.code, at: lead.waiting.at, label: WAITING[lead.waiting.code].short } : null,
     nextAction: computeNextAction(state, lead, nowMs), doNotContact: Boolean(lead.doNotContact),
     lost: LOST.has(lead.status) || Boolean(lead.doNotContact), // nothing left to work on: hidden by the focus mode
     archived: Boolean(lead.archived), imported: lead.imported || null, importTags: lead.importTags || [],
@@ -1820,7 +1849,7 @@ function leadDetail(state, lead, actor) {
 const CSV_COLUMNS = [
   ["Agente", (l, s) => agentName(s, l.agentId)], ["Nom", (l) => l.name], ["Téléphone", (l) => phoneDisplay(l.phone)],
   ["Ville", (l) => l.city], ["Formation", (l) => l.formation], ["Niveau", (l) => l.level], ["Canal", (l) => l.channel],
-  ["Code pub", (l) => l.adCode], ["Étape", (l) => STAGES[stageOf(l)] || ""], ["Statut", (l) => l.status],
+  ["Code pub", (l) => l.adCode], ["Étape", (l) => STAGES[stageOf(l)] || ""], ["Statut", (l) => l.status], ["Attente", (l) => WAITING[l.waiting?.code]?.label || ""],
   ["Dernier résultat", (l) => OUTCOMES[l.outcome?.code] || ""], ["Raison perdu", (l) => l.lostReason],
   ["RDV", (l) => String(l.appointmentAt || "").replace("T", " ")], ["Rappel", (l) => casaLocal(l.callbackAt).replace("T", " ")],
   ["Prochaine action", (l) => (l.nextAction?.dueAt ? `${l.nextAction.type || ""} ${casaLocal(l.nextAction.dueAt).replace("T", " ")}`.trim() : "")],
@@ -1840,7 +1869,7 @@ function prospectsCsv(state, leads) {
 }
 
 module.exports = {
-  prospectsCsv,
+  prospectsCsv, WAITING,
   DeskError, DEFAULT_CONFIG, NO_LEVEL, STAGES, OUTCOMES, QUALIFICATIONS, NEXT_ACTIONS, APPT_STATUSES, TASK_TYPES, FILTERS, ACTIONS,
   casaLocal, casaDay, casaTime, casaToUtc, addDays, weekStart,
   normalizeConfig, normalizeDesk, configOf, formationsOf, deskEnabledFor, actorOf, canSeeLead, visibleLeads, leadForActor, deskLeads,

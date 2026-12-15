@@ -101,6 +101,12 @@ function merge(state, data) {
     });
   };
   upsert(state.deskTasks, rows.tasks, out.tasks);
+  // The agents' own quick messages (only in the PC's backups, not in the CRM).
+  if (Array.isArray(data.quickMessages)) {
+    if (!Array.isArray(state.quickMessages)) state.quickMessages = [];
+    const known = new Set(state.quickMessages.map((item) => item.id));
+    data.quickMessages.forEach((item) => { if (plain(item) && /^qm_[a-f0-9]{12}$/.test(String(item.id || "")) && !known.has(item.id)) { state.quickMessages.push(item); known.add(item.id); } });
+  }
   upsert(state.deskAppointments, rows.appointments, out.appointments);
   return out;
 }

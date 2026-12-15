@@ -1156,3 +1156,49 @@ test("Lost PC: the daily files are written outside the app, a new key on a new P
   const crmState2 = JSON.parse(fs.readFileSync(crmFile, "utf8"));
   assert.equal(crmState2.crmLeads.filter((lead) => lead.origin === "laptop").length, 2, "still one copy of each prospect in the CRM");
 });
+
+test("Quick messages: each agent keeps her own on the PC, one click sends it on WhatsApp, the history names it, backups bring them back", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-quick-"));
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: [], programs: [], desk: {}, reportEveryMinutes: 5 }));
+  const sent = path.join(dir, "wasend.txt");
+  const port = await freePort();
+  const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: path.join(dir, "none.db"), CMCG_AGENT_TEST_APP: "",
+    CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"), CMCG_AGENT_FAKE_WASEND: sent,
+  }, "CMCG Agent");
+  t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  assert.equal(init.status, 200, init.data.error);
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  assert.deepEqual((await json(`${app}/api/agent/quick`, { headers: LOCAL })).data.messages, []);
+  assert.equal((await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { label: "", text: "x" } })).status, 400);
+  const made = await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { label: "Localisation", text: "Bonjour {prenom}, voici l'adresse.\nÀ bientôt", files: ["localisation-1-plan.jpg", "../evil"] } });
+  assert.equal(made.status, 200, made.data.error);
+  const [message] = made.data.messages;
+  assert.match(message.id, /^qm_[a-f0-9]{12}$/);
+  assert.equal(message.text, "Bonjour {prenom}, voici l'adresse.\nÀ bientôt", "line breaks kept");
+  assert.deepEqual(message.files, ["localisation-1-plan.jpg", "..evil"], "no path in a file name");
+  const renamed = await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { id: message.id, label: "Localisation + plan", text: message.text } });
+  assert.deepEqual(renamed.data.messages.map((m) => m.label), ["Localisation + plan"]);
+  assert.equal((await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { id: "qm_000000000000", label: "x", text: "y" } })).status, 404);
+  assert.equal((await json(`${app}/api/agent/quick`, { headers: { "X-CMCG-Desk": "1" } })).status, 401, "behind the login");
+
+  const lead = (await json(`${app}/api/desk/leads`, { method: "POST", headers: LOCAL, body: { phone: "0612345680", name: "Nora" } })).data.lead;
+  const res = await json(`${app}/api/agent/wasend`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, template: "perso", label: "Localisation + plan", text: "Bonjour Nora, voici l'adresse." } });
+  assert.equal(res.status, 200, res.data.error);
+  assert.equal(res.data.sent, true);
+  assert.equal(JSON.parse(fs.readFileSync(sent, "utf8").trim()).text, "Bonjour Nora, voici l'adresse.");
+  const tap = res.data.lead.history ? res.data.lead.history.filter((item) => item.type === "tap").pop() : (res.data.history || []).filter((item) => item.type === "tap").pop();
+  assert.deepEqual([tap?.template, tap?.label], ["perso", "Localisation + plan"], "the history names the message");
+
+  // Saved in the PC's data, so in its backups; an import brings back what is missing.
+  const backup = Backup.backupOf(JSON.parse(fs.readFileSync(path.join(home, "data", "agent-data.json"), "utf8")));
+  assert.equal(backup.quickMessages.length, 1);
+  const other = { crmLeads: [] };
+  Backup.merge(other, backup);
+  assert.equal(other.quickMessages.length, 1);
+  assert.equal((await json(`${app}/api/agent/quick/${message.id}`, { method: "DELETE", headers: LOCAL })).data.messages.length, 0);
+});

@@ -126,7 +126,7 @@ The Google-Sheet feedback is not affected: Desk prospects are never sheet-eligib
 
 ## 7. Tests and verification
 
-`npm test` runs **168 tests, all passing**: the 99 existing tests, the 32 Desk tests, the 8 WhatsApp-message tests (section 10), the 26 agent-app tests (section 9) and the 3 theme tests. The Desk tests include an HTTP end-to-end run against a real server process, with:
+`npm test` runs **172 tests, all passing**: the 99 existing tests, the 32 Desk tests, the 8 WhatsApp-message tests (section 10), the 29 agent-app tests (section 9) and the 3 theme tests. The Desk tests include an HTTP end-to-end run against a real server process, with:
 - the admin, Wiam (basic auth), the manager and Souad (agent link) logins;
 - a restart in the middle, to check that a callback persists.
 
@@ -328,3 +328,11 @@ The tile **Infos du RDV** in the prospect window sends the same thing again on r
 - Automatic sending beyond the RDV confirmation above (one message to one prospect, triggered by the agent's own booking, in her own WhatsApp): no broadcasts, no marketing sends, no chatbots, no AI replies, nothing from the server. Bulk or unsolicited sending is a WhatsApp ban risk.
 - A direct "WhatsApp call" link: WhatsApp has none. The chat opens and the agent clicks the call icon.
 - Live location: not possible from a PC. A Google Maps link is used.
+
+### Backups, restore, quick messages, waiting statuses (December 2026)
+
+- **Daily files outside the app**: every hour the laptop rewrites the day's `cmcg-agent-YYYY-MM-DD.json` (restorable) and `cmcg-agent-prospects-YYYY-MM-DD.csv` (Excel, `;`, UTF-8 BOM, formula-safe cells) in `Documents\CMCG Agent - Sauvegardes` (OneDrive Documents first). 60 days kept. Code: `agent-app/lib/backup.js`, `Desk.prospectsCsv`.
+- **Restore from the CRM**: `GET /api/agent-app/restore` (Bearer key) returns the laptop copies of the key's agent and of laptops connected with that key, with their tasks and RDV. A PC with no prospects calls it when it connects (new PC, replaced key). Admin buttons in ⚙: Récupérer depuis le CRM, Importer une sauvegarde, Sauvegarder maintenant, Ouvrir le dossier. `Backup.merge` only adds or replaces with a newer `updatedAt`; it never deletes and skips ids removed by an undone import.
+- **CRM downloads**: `GET /api/agent-reports/data?agentId=…&format=csv|json` (admin) behind Prospects (Excel) / Backup (.json) on Agent reports.
+- **Quick messages**: `state.quickMessages` on the laptop, per agent (`/api/agent/quick`, 50 per agent, 5 files each). Sent through the existing `/api/agent/wasend`; the history logs `template: "perso"` with the message name. Not synced to the CRM (in the laptop backups).
+- **Waiting statuses**: actions `location_wait` and `thinking` keep `status: "contacted"`, set `qualification.code = "qualifie"`, `lead.waiting = {code}` and one open follow-up two (open) days later. Any other action except a note clears `waiting`. No new status value, so the Meta CAPI, sheet feedback and sync status lists are unchanged.

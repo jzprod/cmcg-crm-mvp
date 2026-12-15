@@ -292,6 +292,7 @@ textarea.dk-cell { height: auto; padding: 7px; border-color: var(--dk-line); bac
 .dk-pick.is-info b { color: var(--dk-sky); } .dk-pick.is-info { border-left: 3px solid var(--dk-sky-2); }
 .dk-pick.is-good b { color: var(--dk-green); } .dk-pick.is-good { border-left: 3px solid #22a35a; }
 .dk-pick.is-muted b { color: #4b5563; } .dk-pick.is-muted { border-left: 3px solid #cbd5e1; }
+.dk-pick.is-teal b { color: #0f766e; } .dk-pick.is-teal { border-left: 3px solid #14b8a6; }
 .dk-picks-more { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .dk-days { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
 .dk-days button, .dk-reasons button { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--dk-line); background: #fff; font-size: 12.5px; font-weight: 600; color: var(--dk-ink-2); cursor: pointer; }
@@ -865,3 +866,29 @@ button.dk-cstep:hover, button.dk-cstep:focus-visible { border-color: var(--t); b
   .dk-day-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dk-day-kpis .dk-fcard-txt small { white-space: normal; }
 }
+
+/* Status window with 7 or 8 results: two rows of four. */
+.dk-win .dk-picks.is-many { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(120px, 1fr); }
+@media (max-width: 900px) { .dk-win .dk-picks.is-many { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: auto; } }
+.dk-win.is-sheet .dk-picks.is-many { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: auto; }
+
+/* Quick messages (laptop app): the ⚡ button of a row and its window. */
+.dk-act.is-quick { background: var(--dk-sky-bg); color: var(--dk-sky-d); }
+.dk-act.is-quick:hover { background: var(--dk-line-2); }
+.dk-quick-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 8px; }
+.dk-quick-head h5, .dk-quick-h { margin: 14px 0 8px; font-size: 14px; color: var(--dk-title); }
+.dk-quick-head h5 { margin: 0; }
+.dk-quick-list { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 8px; }
+.dk-quick-item { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--dk-line); border-radius: 12px; background: var(--dk-card, #fff); }
+.dk-quick-txt { min-width: 0; flex: 1; }
+.dk-quick-txt p { margin: 4px 0; white-space: pre-line; color: var(--dk-ink-2); font-size: 13px; max-height: 7.5em; overflow: auto; overflow-wrap: anywhere; }
+.dk-quick-txt small { display: block; color: var(--dk-ink-2); }
+.dk-quick-miss { color: var(--dk-red) !important; }
+.dk-quick-act { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+.dk-quick-form textarea { width: 100%; resize: vertical; }
+.dk-quick-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 12px; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--dk-line); border-radius: 10px; }
+@media (max-width: 700px) { .dk-quick-item { flex-direction: column; } .dk-quick-act { flex-direction: row; align-items: center; } }
+.dk-pick.is-teal { --t: #0f766e; --tb: #e0f2f1; }
+/* A long list of messages starts at the top (centring would cut its beginning). */
+.dk-pop.dk-win.is-step-quick:not(.is-step-pick) .dk-win-body { justify-content: flex-start; }
+.dk-quick-form textarea.dk-in { min-height: 140px; }

@@ -130,6 +130,15 @@ Dans la fenêtre d'un prospect (bouton rose **Options** au bout de sa ligne), pa
 - L'historique du prospect note « Message … ouvert dans WhatsApp » : cela ne prouve pas que le message a été envoyé.
 - Les textes, l'adresse et les liens viennent du CRM (réglés par l'administrateur). Le PC les reçoit dans l'heure, ou tout de suite avec **CRM synchronisé** → **Synchroniser maintenant**.
 
+### Mes messages rapides (bouton ✈ sur la ligne)
+
+Chaque agente crée **ses propres messages** : ceux qu'elle envoie souvent (localisation, horaires, prix, documents à apporter…).
+
+- Bouton bleu **✈** au bout de la ligne d'un prospect (ou **Messages** sur les cartes d'Aujourd'hui) : la liste de **ses messages** puis des **messages du centre**, avec le texte tel qu'il partira (prénom, RDV, adresse déjà remplis).
+- **＋ Nouveau message** : un nom, un texte (mêmes mots remplacés que les messages du centre : `{prenom}`, `{adresse}`, `{maps}`, `{video}`…) et jusqu'à 5 fichiers du dossier CMCG Médias à joindre. **Modifier** / **Supprimer** à côté de chaque message.
+- **Envoyer** : l'application ouvre la discussion du prospect, vérifie que c'est bien lui, colle le texte et les fichiers puis envoie, comme la confirmation du RDV. Ne touchez ni la souris ni le clavier pendant ce temps. Rien ne part sans ce clic.
+- L'historique du prospect note le nom du message envoyé. Les messages sont gardés sur le PC, par agente.
+
 ### Confirmation du RDV : envoyée toute seule
 
 Quand l'agente fixe ou reporte un RDV, la fenêtre du RDV a une case verte **Envoyer tout de suite sur WhatsApp**, cochée d'avance (son choix est retenu sur ce PC). Elle montre ce qui va partir. Dès le clic sur **Fixer le RDV** :
@@ -287,13 +296,23 @@ Journal technique (pour l'administrateur) : `%LOCALAPPDATA%\CMCG-Agent\agent.log
 
 ## 9. Sauvegardes, changement de PC
 
-- **Automatique** : une sauvegarde par heure (gardée 48 h) et une par jour (gardée 30 jours), dans `%LOCALAPPDATA%\CMCG-Agent\backups`.
-- Les **fichiers du centre** (dossier CMCG Médias) ne sont pas dans les sauvegardes : gardez les originaux (ou un dossier partagé Drive / OneDrive) et remettez-les sur un nouveau PC.
-- **Manuelle** (administrateur) : ⚙ → **Télécharger une sauvegarde**. Copiez-en une sur une clé USB **chaque semaine** : ce fichier contient les prospects de l'agente, gardez-le en lieu sûr.
-- **Restaurer ou changer de PC** :
-  1. installez CMCG Agent sur le nouveau PC (section 2), sans vous connecter ;
-  2. Gestionnaire des tâches → arrêtez « Node.js JavaScript Runtime » ;
-  3. copiez la sauvegarde à la place de `%LOCALAPPDATA%\CMCG-Agent\data\agent-data.json` (même nom de fichier) ;
-  4. relancez **CMCG Agent** depuis le bureau, puis connectez-vous avec la clé de l'agente et un mot de passe admin ;
-  5. connecté en **admin**, donnez à chaque agente un nouveau mot de passe (**👥 Comptes** → **Mot de passe**) : la sauvegarde téléchargée ne contient pas les mots de passe.
-- **PC perdu ou volé** : l'administrateur clique **Revoke** dans le CRM (Agent reports → Laptop app keys).
+Les prospects d'une agente existent en **trois endroits** :
+
+1. **Sur le PC** : une sauvegarde par heure (gardée 48 h) et une par jour (gardée 30 jours) dans `%LOCALAPPDATA%\CMCG-Agent\backups`.
+2. **Hors de l'application, chaque jour** : dans `Documents\CMCG Agent - Sauvegardes` (dans OneDrive si le dossier Documents y est synchronisé), deux fichiers réécrits chaque heure : `cmcg-agent-AAAA-MM-JJ.json` (pour restaurer) et `cmcg-agent-prospects-AAAA-MM-JJ.csv` (s'ouvre dans Excel). 60 jours gardés. ⚙ → **Sauvegardes** montre le dossier et l'heure de la dernière.
+3. **Dans le CRM** : la copie envoyée toutes les 10 minutes. CRM → **Agent reports** → **Laptop app keys** : **Prospects (Excel)** et **Backup (.json)** pour chaque agente.
+
+**Restaurer ou changer de PC (rien à copier à la main)** :
+
+1. Dans le CRM, **Agent reports** → **Replace key** pour l'agente (l'ancienne clé est refusée aussitôt), puis préparez son zip : `agent-app\pack.ps1 -Agent souad -KeyFile dist\keys\souad.txt` avec la nouvelle clé.
+2. Installez ce zip sur le nouveau PC : l'application se connecte et **récupère toute seule depuis le CRM** les prospects, rappels et RDV que ses PC avaient envoyés.
+3. L'agente recrée son accès **avec le même nom d'utilisateur** : ses prospects sont à nouveau les siens.
+4. Pour compléter avec un fichier (par exemple les 10 dernières minutes, ou ses messages rapides) : admin → ⚙ → **Importer une sauvegarde** → choisissez le `.json` du jour (dossier Sauvegardes de l'ancien PC, ou **Backup (.json)** du CRM).
+
+**Récupérer depuis le CRM** et **Importer une sauvegarde** n'effacent jamais rien : les prospects manquants sont ajoutés, ceux déjà présents gardent leur version la plus récente.
+
+- **Même PC, nouvelle clé** (clé remplacée ou révoquée par erreur) : admin → ⚙ → **Changer de clé**, collez la nouvelle clé de la même agente. Les données du PC restent.
+- **PC perdu ou volé** : **Revoke** ou **Replace key** dans le CRM (Agent reports → Laptop app keys). Le PC perdu ne peut plus rien envoyer ni lire.
+- Les **messages rapides** des agentes sont dans les sauvegardes du PC (fichiers 1 et 2), pas dans le CRM.
+- Les **fichiers du centre** (dossier CMCG Médias) ne sont dans aucune sauvegarde : gardez les originaux (ou un dossier partagé Drive / OneDrive).
+- Les sauvegardes téléchargées ne contiennent pas les mots de passe : après une restauration, l'admin donne un nouveau mot de passe (**👥 Comptes** → **Mot de passe**) ou l'agente recrée son accès.

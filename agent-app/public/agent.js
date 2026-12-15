@@ -485,6 +485,12 @@ function showPanel(name) {
   // The RDV confirmation sent by the app itself (wacall.ps1 -Send): the text, then the
   // files, in the chat it has verified. Answers { sent, text, files, filesSeen, message }.
   window.deskWaSend = (payload) => call("/api/agent/wasend", { method: "POST", body: payload });
+  // The agent's own quick messages, kept on this PC.
+  window.deskQuick = {
+    list: () => call("/api/agent/quick"),
+    save: (message) => call("/api/agent/quick", { method: "POST", body: message }),
+    remove: (id) => call(`/api/agent/quick/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  };
   const sizeLabel = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} Mo` : `${Math.max(1, Math.round(bytes / 1024))} Ko`);
   const kindIcon = (item) => (item.kind === "video" ? "🎬" : item.kind === "image" ? "🖼️" : item.kind === "audio" ? "🎤" : "📎");
   function filesHtml(s) {

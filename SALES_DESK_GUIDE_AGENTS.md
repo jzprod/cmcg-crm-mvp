@@ -132,3 +132,10 @@ Même écran, en cartes : la ligne d'ajout est en haut, et **PROSPECT SUIVANT** 
 - Cartes **Anciens RDV** et **Anciens clients** (application CMCG Agent) : les personnes de vos anciennes étiquettes WhatsApp « RDV » et « Paid ». Elles restent à part : jamais dans PROSPECT SUIVANT ni dans les chiffres du jour. Dès que vous changez leur statut, fixez un rappel ou un RDV, ou qu'elles vous réécrivent, elles reviennent dans vos listes de travail. Voir `agent-app/INSTALLATION.md`.
 - Si quelqu'un a modifié la même fiche en même temps, un message vous le dit et rien n'est écrasé : rechargez et refaites votre modification.
 - En cas de problème, le **papier reste autorisé** : notez, puis recopiez avec « Importer une fiche ».
+
+**Statuts « pas encore de date »** (prospect qualifié qui ne fixe pas le RDV tout de suite) :
+
+- **Localisation** : « envoyez-moi la localisation, je vous dis quand je viens ». Envoyez-lui la localisation (bouton ✈ dans l'application), puis choisissez ce statut.
+- **Va réfléchir** : « laissez-moi réfléchir ».
+
+Les deux comptent comme **qualifiés**, restent « En discussion » et créent une **relance dans 2 jours** (dans Aujourd'hui). Dès qu'il fixe un RDV ou dit non, choisissez le nouveau statut : l'attente s'arrête.

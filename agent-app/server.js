@@ -672,6 +672,37 @@ async function handleAgent(req, res, url, session) {
       return send(res, error.status === 401 ? 401 : error.status || 502, { error: error.status === 401 ? "Clé refusée par le CRM." : error.message });
     }
   }
+  // Each agent's own quick messages, kept on this PC (and in its backups).
+  if (pathName === "/api/agent/quick" || pathName.startsWith("/api/agent/quick/")) {
+    if (!who.agentId) return send(res, 409, { error: "Ouvrez d'abord le compte d'un agent." });
+    if (!Array.isArray(state.quickMessages)) state.quickMessages = [];
+    const mine = () => state.quickMessages.filter((item) => item.agentId === who.agentId).sort((a, b) => String(a.label).localeCompare(String(b.label), "fr"));
+    const line = (value, max) => String(value ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").trim().slice(0, max);
+    if (method === "GET" && pathName === "/api/agent/quick") return send(res, 200, { messages: mine() });
+    if (method === "POST" && pathName === "/api/agent/quick") {
+      const label = line(body.label, 60).replace(/\n/g, " ");
+      const text = line(body.text, 2000);
+      if (!label || !text) return send(res, 400, { error: "Donnez un nom et un texte au message." });
+      const files = (Array.isArray(body.files) ? body.files : []).map((name) => line(name, 120).replace(/[\\/:*?"<>|\n]/g, "")).filter(Boolean).slice(0, 5);
+      const at = new Date().toISOString();
+      const existing = body.id ? state.quickMessages.find((item) => item.id === String(body.id) && item.agentId === who.agentId) : null;
+      if (body.id && !existing) return send(res, 404, { error: "Message introuvable." });
+      if (!existing && mine().length >= 50) return send(res, 400, { error: "50 messages au plus par agent." });
+      if (existing) Object.assign(existing, { label, text, files, updatedAt: at });
+      else state.quickMessages.push({ id: `qm_${crypto.randomBytes(6).toString("hex")}`, agentId: who.agentId, label, text, files, createdAt: at, updatedAt: at });
+      save({ report: false });
+      return send(res, 200, { messages: mine() });
+    }
+    const quickMatch = pathName.match(/^\/api\/agent\/quick\/(qm_[a-f0-9]{12})$/);
+    if (method === "DELETE" && quickMatch) {
+      const before = state.quickMessages.length;
+      state.quickMessages = state.quickMessages.filter((item) => !(item.id === quickMatch[1] && item.agentId === who.agentId));
+      if (state.quickMessages.length === before) return send(res, 404, { error: "Message introuvable." });
+      save({ report: false });
+      return send(res, 200, { messages: mine() });
+    }
+    return send(res, 404, { error: "Route inconnue" });
+  }
   const mediaMatch = pathName.match(/^\/api\/agent\/media\/(m_[a-f0-9]{10})$/);
   if (mediaMatch && method === "DELETE") {
     Media.remove(mediaDir(), mediaMatch[1]);
@@ -759,7 +790,7 @@ async function handleAgent(req, res, url, session) {
       files: items.map((item) => item.path), dryRun: body.test === true,
     });
     if (chat && (result.sent || result.confirmed)) state.waNames[lead.id] = chat;
-    if (result.sent) Desk.logTap(state, lead, "whatsapp", who, { template: String(body.template || ""), auto: { text: result.text, files: result.files, filesSeen: result.filesSeen } });
+    if (result.sent) Desk.logTap(state, lead, "whatsapp", who, { template: String(body.template || ""), label: String(body.label || ""), auto: { text: result.text, files: result.files, filesSeen: result.filesSeen } });
     save({ report: result.sent });
     log(`wasend: ${result.sent ? `sent (${result.verified}, text ${result.text}${result.text && !result.textSeen ? " unconfirmed" : ""}, files ${result.files}${result.files && !result.filesSeen ? " unconfirmed" : ""}${result.reason ? `, then ${result.reason}` : ""})` : `not sent (${result.reason})`}${result.stage ? ` at ${result.stage}` : ""}${result.front ? `, in front: ${result.front}` : ""}${result.regained ? `, brought back ${result.regained}x` : ""}`);
     return send(res, 200, { ...result, ...(result.sent ? Desk.leadDetail(state, lead, who) : {}) });

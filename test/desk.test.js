@@ -947,3 +947,26 @@ test("Ad code read later (Ref): set only on a prospect without one, never replac
   const long = Desk.createProspect(state, { phone: "0612000096", adCode: "cpt-2024x" }, wiam).lead;
   assert.equal(long.adCode, "CPT2024X", "letters and digits, up to 12");
 });
+
+test("Qualified, no date yet: « Localisation envoyée » and « Va réfléchir » stay in discussion, count as qualified, get a follow-up in 2 days; any other result ends the wait", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612345699", name: "Hind", level: "Bac", city: "Tanger" }, wiam);
+  const out = Desk.applyAction(state, lead, { action: "location_wait", rev: lead.rev }, wiam);
+  assert.equal(lead.status, "contacted");
+  assert.equal(lead.qualification.code, "qualifie");
+  assert.equal(lead.waiting.code, "localisation");
+  assert.equal(out.task.type, "follow_up");
+  assert.equal(Desk.casaLocal(out.task.dueAt).slice(0, 10) >= Desk.addDays(Desk.casaDay(Date.now()), 2), true, "two days later or the next open day");
+  const view = Desk.deskPayload(state, wiam).leads.find((item) => item.id === lead.id);
+  assert.deepEqual([view.waiting.code, view.waiting.label], ["localisation", "Attend : localisation"]);
+  assert.ok(Desk.prospectsCsv(state, [lead]).includes("Localisation envoyée : il dira quand il vient"));
+  // « Va réfléchir » replaces the wait and its follow-up (one open follow-up only).
+  Desk.applyAction(state, lead, { action: "thinking", rev: lead.rev }, wiam);
+  assert.equal(lead.waiting.code, "reflexion");
+  assert.equal(state.deskTasks.filter((task) => task.leadId === lead.id && task.status === "open").length, 1);
+  // A note keeps the wait; « Pas intéressé » ends it.
+  Desk.applyAction(state, lead, { action: "note", note: "Il revient vers nous", rev: lead.rev }, wiam);
+  assert.equal(lead.waiting.code, "reflexion");
+  Desk.applyAction(state, lead, { action: "not_interested", rev: lead.rev }, wiam);
+  assert.equal(lead.waiting, undefined);
+});
