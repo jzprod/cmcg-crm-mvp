@@ -1,6 +1,6 @@
 {
   "name": "cmcg-agent",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "description": "CMCG Agent: local Sales Desk with WhatsApp capture; sends only counts to the CRM.",
   "main": "server.js",

@@ -80,8 +80,12 @@ async function install(home, { dryRun = process.env.CMCG_AGENT_UPDATE_DRYRUN ===
   if (unzip.status !== 0 || !needed.every((file) => fs.existsSync(path.join(out, file)))) return { ok: false, error: "The update could not be unpacked: nothing was installed." };
   if (JSON.parse(fs.readFileSync(path.join(out, "agent-app", "package.json"), "utf8")).version !== note.version) return { ok: false, error: "The update does not contain the announced version: nothing was installed." };
   if (dryRun) return { ok: true, version: note.version, dryRun: true, folder: out };
-  // Detached: the installer stops this server, copies the files and starts the new one.
-  const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", path.join(out, "install.ps1"), "-Update"], { detached: true, stdio: "ignore", windowsHide: true });
+  // Through « start »: a process of its own, which survives when the installer stops this
+  // server (a plain detached child of node did not start on the agents' PCs). Its output
+  // goes to updates\\install.log.
+  const log = path.join(dir, "install.log");
+  const command = `try { & '${path.join(out, "install.ps1").replace(/'/g, "''")}' -Update *> '${log.replace(/'/g, "''")}' } catch { $_ | Out-File '${log.replace(/'/g, "''")}' -Append }`;
+  const child = spawn("cmd.exe", ["/d", "/c", "start", "", "/min", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", command], { detached: true, stdio: "ignore", windowsHide: true });
   child.unref();
   return { ok: true, version: note.version };
 }
