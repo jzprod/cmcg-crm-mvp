@@ -1816,7 +1816,7 @@
           const viaWa = channel === "wacall";
           toast(viaWa ? "WhatsApp s'ouvre sur le téléphone…" : "Le téléphone compose le numéro…");
           window.deskUsbCall(leadId, viaWa)
-            .then((res) => toast(res.ok ? (viaWa ? "Sur le téléphone, touchez l'icône d'appel de WhatsApp. Notez le résultat ici après l'appel." : "Appel lancé sur le téléphone. Notez le résultat ici après l'appel.") : res.message || "Le téléphone n'a pas répondu.", res.ok ? "" : "error"))
+            .then((res) => toast(res.ok ? (viaWa ? (res.called ? "Appel WhatsApp lancé sur le téléphone. Notez le résultat ici après l'appel." : "Sur le téléphone, touchez l'icône d'appel de WhatsApp. Notez le résultat ici après l'appel.") : "Appel lancé sur le téléphone. Notez le résultat ici après l'appel.") : res.message || "Le téléphone n'a pas répondu.", res.ok ? "" : "error"))
             .catch((error) => toast(error.message || "Le téléphone n'a pas répondu.", "error"))
             .finally(() => { if (!D.pop) openPop(leadId, "pick", null); });
           return;
