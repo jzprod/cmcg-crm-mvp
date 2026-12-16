@@ -56,6 +56,7 @@ delete state.media; // (first test version kept uploads in the app folder)
 if (!state.mediaDir) state.mediaDir = Media.defaultFolder();
 try { state.mediaDir = Media.ensureFolder(state.mediaDir); } catch { /* shown in ⚙ */ }
 const mediaDir = () => state.mediaDir;
+let usbVoiceLead = ""; // the prospect whose voice message the USB phone is recording
 delete state.whatsappMode; // (a test version offered WhatsApp Web: the WhatsApp Desktop app is used)
 // What the listener heard lately, shown in the app only (never saved nor reported).
 const heard = [];
@@ -397,7 +398,6 @@ const STATIC = {
   "/agent.js": [path.join(PUBLIC, "agent.js"), "text/javascript; charset=utf-8"],
   "/agent.css": [path.join(PUBLIC, "agent.css"), "text/css; charset=utf-8"],
   "/desk-messages.js": [path.join(ROOT, "public", "desk-messages.js"), "text/javascript; charset=utf-8"],
-  "/qrcode.js": [path.join(ROOT, "public", "qrcode.js"), "text/javascript; charset=utf-8"],
   "/theme.js": [path.join(ROOT, "public", "theme.js"), "text/javascript; charset=utf-8"],
   "/cmcg-logo.png": [path.join(ROOT, "public", "cmcg-logo.png"), "image/png"],
   "/desk-ui.js": [path.join(ROOT, "public", "desk-ui.js"), "text/javascript; charset=utf-8"],
@@ -787,8 +787,8 @@ async function handleAgent(req, res, url, session) {
     if (method === "POST" && pathName === "/api/agent/quick") {
       const label = line(body.label, 60).replace(/\n/g, " ");
       const text = line(body.text, 2000);
-      if (!label || !text) return send(res, 400, { error: "Donnez un nom et un texte au message." });
       const files = (Array.isArray(body.files) ? body.files : []).map((name) => line(name, 120).replace(/[\\/:*?"<>|\n]/g, "")).filter(Boolean).slice(0, 5);
+      if (!label || (!text && !files.length)) return send(res, 400, { error: "Donnez un nom au message, et un texte ou un fichier." });
       const at = new Date().toISOString();
       const existing = body.id ? state.quickMessages.find((item) => item.id === String(body.id) && item.agentId === who.agentId) : null;
       if (body.id && !existing) return send(res, 404, { error: "Message introuvable." });
@@ -855,7 +855,34 @@ async function handleAgent(req, res, url, session) {
     changedAt = Date.now();
     return send(res, 200, { on: config.usbCalls, ...(await Adb.status(homeDir())) });
   }
-  if (method === "POST" && pathName === "/api/agent/usb/hangup") return send(res, 200, await Adb.hangUp(homeDir()));
+  if (method === "POST" && pathName === "/api/agent/usb/hangup") {
+    const result = await Adb.hangUp(homeDir());
+    log(`usb hangup: ${result.ok ? `ended (${result.call || "call"})` : result.message || "nothing to end"}`);
+    return send(res, 200, result);
+  }
+  // The phone's own position, or a voice message it records, sent in WhatsApp by the
+  // phone itself. Noted in the prospect's history only when WhatsApp took it.
+  if (method === "POST" && (pathName === "/api/agent/usb/location" || pathName === "/api/agent/usb/voice")) {
+    const lead = mine(body.leadId, who);
+    if (!lead) return send(res, 404, { error: "Prospect introuvable." });
+    if (lead.doNotContact) return send(res, 409, { error: "Ce prospect ne veut plus être contacté." });
+    if (pathName.endsWith("/location")) {
+      const result = await Adb.sendLocation(homeDir(), lead.phone);
+      if (result.sent) { Desk.logTap(state, lead, "whatsapp", who, { template: "position" }); save({ report: true }); }
+      log(`usb location: ${result.sent ? "sent by the phone" : result.message || "not sent"}`);
+      return send(res, 200, { ...result, ...(result.sent ? Desk.leadDetail(state, lead, who) : {}) });
+    }
+    const action = ["start", "pause", "resume", "send", "cancel"].includes(body.action) ? body.action : "";
+    if (!action) return send(res, 400, { error: "Action inconnue." });
+    const result = await Adb.voice(homeDir(), lead.phone, action);
+    // The recording belongs to the prospect it was started for, whatever window asks to send it.
+    if (action === "start" && result.state === "recording") usbVoiceLead = lead.id;
+    const owner = (result.state === "sent" && usbVoiceLead && mine(usbVoiceLead, who)) || lead;
+    if (result.state === "sent") { Desk.logTap(state, owner, "whatsapp", who, { template: "vocal" }); save({ report: true }); }
+    if (result.state === "sent" || result.state === "none") usbVoiceLead = "";
+    log(`usb voice ${action}: ${result.ok ? result.state : result.message}${result.ok && result.message ? " (not done)" : ""}`);
+    return send(res, 200, { ...result, ...(result.state === "sent" ? Desk.leadDetail(state, owner, who) : {}) });
+  }
   if (method === "POST" && pathName === "/api/agent/usb/call") {
     const lead = mine(body.leadId, who);
     if (!lead) return send(res, 404, { error: "Prospect introuvable." });

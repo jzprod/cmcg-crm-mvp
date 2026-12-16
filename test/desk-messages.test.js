@@ -196,11 +196,20 @@ test("Messages: a call from the agent's own phone (QR code) is logged as a call 
   assert.equal(tap.via, "qr");
   assert.equal(lead.status, "new", "showing the number is not a call");
   assert.equal(Number(lead.callAttempts || 0), 0);
-  // The QR code carries exactly the number of the normal call button.
-  const qrcode = require("../public/qrcode.js");
-  const code = qrcode(0, "M");
-  code.addData(`tel:+${lead.phone}`);
-  code.make();
-  assert.ok(code.getModuleCount() >= 21);
-  assert.match(code.createSvgTag({ cellSize: 8, margin: 16, scalable: true }), /^<svg [^>]*viewBox="0 0 \d+ \d+"/);
+});
+
+test("Messages: {position} is a thing to send, never a word; the phone's sends are named in the history", () => {
+  assert.equal(M.hasPosition("Voici où nous sommes :\n{position}"), true);
+  assert.equal(M.hasPosition("Voici notre adresse : {adresse}"), false);
+  assert.equal(M.render("Bonjour {prenom}, nous sommes ici :\n{position}\nÀ bientôt {position}", { prenom: "Hiba" }), "Bonjour Hiba, nous sommes ici :\nÀ bientôt");
+  assert.equal(M.render("{position}", {}), "", "a message may be the position alone");
+  assert.equal(M.render("Bonjour {prenom}, votre RDV : {rdv}", { prenom: "" }), "", "no RDV: the line is left out; no name: no hole");
+  assert.equal(M.render("Bonjour {prenom}, à bientôt", { prenom: "" }), "Bonjour, à bientôt");
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612345681", name: "Hiba" }, wiam);
+  Desk.logTap(state, lead, "whatsapp", wiam, { template: "position" });
+  assert.deepEqual([lead.history.at(-1).template, lead.history.at(-1).label, lead.history.at(-1).via], ["position", "Localisation actuelle", "phone"]);
+  Desk.logTap(state, lead, "whatsapp", wiam, { template: "vocal" });
+  assert.deepEqual([lead.history.at(-1).template, lead.history.at(-1).label], ["vocal", "Message vocal"]);
+  assert.equal(lead.status, "new", "a send is not an answer");
 });

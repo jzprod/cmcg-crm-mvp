@@ -162,14 +162,6 @@
   const openTasks = (leadId) => (D.tasksBy.get(leadId) || []).slice().sort((a, b) => (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
   const agentName = (id) => D.data?.agents.find((agent) => agent.id === id)?.name || (id ? "Agent" : "Non attribué");
   const telHref = (lead) => `tel:+${lead.phone}`;
-  // The tel: link as a QR code (public/qrcode.js, drawn here: nothing leaves the computer).
-  function qrSvg(lead) {
-    if (typeof window.qrcode !== "function") return `<p class="dk-pop-err">Le QR code n'a pas pu être dessiné : rechargez la page.</p>`;
-    const code = window.qrcode(0, "M");
-    code.addData(telHref(lead));
-    code.make();
-    return code.createSvgTag({ cellSize: 8, margin: 16, scalable: true, title: `QR code : appeler ${lead.phoneDisplay}` });
-  }
   // Where WhatsApp opens. "app" (laptop app): whatsapp://, straight into the WhatsApp
   // Desktop app, the chat opens in its one window. Otherwise (CRM in a browser,
   // phone): wa.me, which hands over to the WhatsApp app installed on the device.
@@ -279,65 +271,146 @@
   // The agent's own messages (kept on her PC) and the centre's. « Envoyer » and the app
   // opens the prospect's chat, checks it on screen, pastes the text and files, sends.
   const quickOn = () => Boolean(window.deskQuick && typeof window.deskWaSend === "function" && MSG);
+  // The phone on the USB cable (laptop app): it calls, hangs up, sends its position, records a voice message.
+  const usbOn = () => typeof window.deskUsbCall === "function" && window.deskUsbOn?.() === true;
   const quickButton = (lead, cls = "dk-act is-quick") => (quickOn() && !lead.doNotContact && !lead.fromLaptop
     ? `<button type="button" class="${cls}" data-dk-quick="${lead.id}" aria-label="Messages rapides" title="Messages rapides : un clic sur Envoyer et le message part sur WhatsApp">${ICON.send}${cls.includes("dk-mini") ? " Messages" : ""}</button>` : "");
-  async function openQuick(leadId, anchor) {
-    D.quick = { items: D.quick?.items || [], loading: true, edit: null, error: "" };
-    openPop(leadId, "quick", anchor);
-    try { D.quick.items = (await window.deskQuick.list()).messages || []; } catch (error) { D.quick.error = error.message; }
-    D.quick.loading = false;
+  // Her messages are also buttons in the status window: read once, then kept after each change.
+  function ensureQm() {
+    if (!quickOn() || D.qm) return;
+    D.qm = { items: [], loading: true, edit: null, error: "" };
+    window.deskQuick.list().then((res) => { D.qm.items = res.messages || []; }).catch((error) => { D.qm.error = error.message; })
+      .finally(() => { D.qm.loading = false; if (D.pop && ["pick", "quick"].includes(D.pop.step)) render(); });
+  }
+  async function openQuick(leadId, anchor, back = "") {
+    D.qm = { items: D.qm?.items || [], loading: true, edit: null, error: "" };
+    // From the status window: same window, and a way back to the result of the call.
+    if (back && D.pop?.leadId === leadId) { D.pop.step = "quick"; D.pop.back = back; D.pop.error = ""; render(); }
+    else openPop(leadId, "quick", anchor);
+    try { D.qm.items = (await window.deskQuick.list()).messages || []; } catch (error) { D.qm.error = error.message; }
+    D.qm.loading = false;
     if (D.pop?.step === "quick") render();
   }
+  // What leaves with the text: the phone's position, the files of the media folder.
+  const extrasOf = (message) => [MSG.hasPosition(message.text) ? "📍 Localisation actuelle (téléphone)" : "", ...filesOf(message).map((file) => `${fileIcon(file)} ${file.label || file.name}`)].filter(Boolean);
   function quickItem(lead, message, own) {
-    const files = filesOf(message);
-    const missing = message.files?.length && !files.length;
+    const missing = message.files?.length && !filesOf(message).length;
     const text = MSG.render(message.text, msgVars(lead));
-    return `<li class="dk-quick-item"><div class="dk-quick-txt"><b>${esc(message.label)}</b><p>${esc(text)}</p>${text.trim() ? "" : `<small class="dk-quick-miss">Texte vide pour ce prospect : une ligne dont {adresse}, {maps}, {rdv}… est vide est retirée.</small>`}${files.length ? `<small>${files.map((file) => `${fileIcon(file)} ${esc(file.label || file.name)}`).join(" · ")}</small>` : ""}${missing ? `<small class="dk-quick-miss">Fichier « ${esc(message.files.join(", "))} » absent de ce PC : seul le texte partira.</small>` : ""}</div>
+    const extras = extrasOf(message);
+    return `<li class="dk-quick-item"><div class="dk-quick-txt"><b>${esc(message.label)}</b>${text.trim() ? `<p>${esc(text)}</p>` : ""}${!text.trim() && String(message.text || "").replace(/\{position\}/g, "").trim() ? `<small class="dk-quick-miss">Texte vide pour ce prospect : une ligne dont {adresse}, {maps}, {rdv}… est vide est retirée.</small>` : ""}${extras.length ? `<small>${extras.map(esc).join(" · ")}</small>` : ""}${missing ? `<small class="dk-quick-miss">Fichier « ${esc(message.files.join(", "))} » absent de ce PC : il ne partira pas.</small>` : ""}</div>
       <div class="dk-quick-act"><button type="button" class="dk-btn is-msg" data-dk-quick-send="${esc(message.id)}" data-own="${own ? 1 : 0}">${ICON.send} Envoyer</button>${own ? `<button type="button" class="dk-link" data-dk-quick-edit="${esc(message.id)}">Modifier</button><button type="button" class="dk-link" data-dk-quick-del="${esc(message.id)}">Supprimer</button>` : ""}</div></li>`;
   }
+  // What she drops in a message: a click writes it where the cursor is, a drag where it is released.
+  const COMPONENTS = [
+    ["Client", [["{prenom}", "Prénom"], ["{nom}", "Nom complet"], ["{formation}", "Formation"]]],
+    ["RDV", [["{rdv}", "Date et heure du RDV"], ["{date}", "Jour"], ["{heure}", "Heure"]]],
+    ["Centre", [["{adresse}", "Adresse"], ["{maps}", "Lien Google Maps"], ["{video}", "Vidéo d'accès"], ["{centre}", "Nom du centre"], ["{agent}", "Mon prénom"]]],
+  ];
+  function quickPreview(lead, edit) {
+    const text = MSG.render(edit.text, msgVars(lead));
+    const extras = extrasOf(edit);
+    const empty = String(edit.text || "").trim() ? "Rien à écrire pour ce prospect : une ligne dont le RDV, l'adresse ou le lien manque est retirée." : "Pas de texte.";
+    return `<span>Aperçu pour ${esc(lead.name ? lead.name.split(/\s+/)[0] : lead.phoneDisplay)}</span>${text ? `<p>${esc(text)}</p>` : `<p class="dk-muted">${empty}</p>`}${extras.length ? `<small>+ ${extras.map(esc).join(" · ")}</small>` : ""}`;
+  }
+  function refreshQuickForm() {
+    const edit = D.qm?.edit;
+    const lead = D.pop ? byId().get(D.pop.leadId) : null;
+    const box = root()?.querySelector("[data-dk-quick-preview]");
+    if (!edit || !lead || !box) return;
+    box.innerHTML = quickPreview(lead, edit);
+    const chip = root().querySelector('[data-dk-comp="{position}"]');
+    chip?.classList.toggle("is-on", MSG.hasPosition(edit.text));
+    chip?.setAttribute("aria-pressed", String(MSG.hasPosition(edit.text)));
+  }
+  function dropComponent(token) {
+    const area = root()?.querySelector("[data-dk-quick-text]");
+    const edit = D.qm?.edit;
+    if (!area || !edit) return;
+    if (token === "{position}") {
+      // A thing to send, not a word: one click adds it (on its own line), another takes it away.
+      area.value = MSG.hasPosition(area.value) ? area.value.replace(/[ \t]*\{position\}[ \t]*\n?/g, "") : `${area.value.replace(/\s+$/, "")}${area.value.trim() ? "\n" : ""}{position}`;
+    } else {
+      const at = area.selectionStart ?? area.value.length;
+      const before = area.value.slice(0, at);
+      const piece = `${before && !/[\s(«]$/.test(before) ? " " : ""}${token}`;
+      area.value = before + piece + area.value.slice(area.selectionEnd ?? at);
+      area.focus();
+      area.setSelectionRange(before.length + piece.length, before.length + piece.length);
+    }
+    area.value = area.value.slice(0, 2000);
+    edit.text = area.value;
+    refreshQuickForm();
+  }
   function quickHtml(lead) {
-    const q = D.quick || {};
+    const q = D.qm || {};
+    const backLink = D.pop?.back === "pick" ? `<button type="button" class="dk-link" data-dk-step="pick">← Retour au résultat de l'appel</button>` : "";
     if (q.edit) {
       const m = q.edit;
       const files = localFiles();
       return `<div class="dk-quick-form">${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}
-        <label class="dk-field"><span>Nom du message</span><input class="dk-in" data-dk-quick-label maxlength="60" value="${esc(m.label || "")}" placeholder="Ex. Localisation + vidéo" autofocus /></label>
-        <label class="dk-field"><span>Texte</span><textarea class="dk-in" data-dk-quick-text rows="6" maxlength="2000" placeholder="Bonjour {prenom}, voici notre adresse : {adresse} {maps}">${esc(m.text || "")}</textarea></label>
-        <p class="dk-muted">Mots remplacés automatiquement : {prenom} {nom} {rdv} {date} {heure} {agent} {formation} {centre} {adresse} {maps} {video}</p>
-        ${files.length ? `<fieldset class="dk-quick-files"><legend>Fichiers du centre à joindre (5 au plus)</legend>${files.map((file) => `<label class="dk-check"><input type="checkbox" data-dk-quick-file value="${esc(file.name)}" ${(m.files || []).includes(file.name) ? "checked" : ""}/><span>${fileIcon(file)} ${esc(file.label || file.name)}</span></label>`).join("")}</fieldset>` : `<p class="dk-muted">Aucun fichier dans le dossier « CMCG Médias » de ce PC.</p>`}
+        <label class="dk-field"><span>Nom du bouton</span><input class="dk-in" data-dk-quick-label maxlength="60" value="${esc(m.label || "")}" placeholder="Ex. Localisation + vidéo" autofocus /></label>
+        <label class="dk-field"><span>Message</span><textarea class="dk-in" data-dk-quick-text rows="5" maxlength="2000" placeholder="Bonjour {prenom}, votre RDV : {rdv}">${esc(m.text || "")}</textarea></label>
+        <div class="dk-comps"><p class="dk-comps-help">Cliquez (ou glissez dans le texte) pour ajouter. Chaque élément est remplacé pour le prospect ; s'il manque (pas de nom, pas de RDV), il est laissé de côté.</p>
+          ${COMPONENTS.map(([group, items]) => `<div class="dk-comps-row"><b>${group}</b><div>${items.map(([token, label]) => `<button type="button" class="dk-comp" draggable="true" data-dk-comp="${token}" title="Ajoute ${token}">${esc(label)}</button>`).join("")}</div></div>`).join("")}
+          <div class="dk-comps-row"><b>À joindre</b><div><button type="button" class="dk-comp is-loc${MSG.hasPosition(m.text) ? " is-on" : ""}" data-dk-comp="{position}" aria-pressed="${MSG.hasPosition(m.text)}" title="La position du téléphone branché en USB, envoyée par le trombone de WhatsApp">${ICON.pin} Localisation actuelle</button></div></div>
+        </div>
+        <div class="dk-quick-preview" data-dk-quick-preview>${quickPreview(lead, m)}</div>
+        ${files.length ? `<fieldset class="dk-quick-files"><legend>Médias du dossier « CMCG Médias » (5 au plus)</legend>${files.map((file) => `<label class="dk-check"><input type="checkbox" data-dk-quick-file value="${esc(file.name)}" ${(m.files || []).includes(file.name) ? "checked" : ""}/><span>${fileIcon(file)} ${esc(file.label || file.name)}</span></label>`).join("")}</fieldset>` : `<p class="dk-muted">Aucun fichier dans le dossier « CMCG Médias » de ce PC.</p>`}
+        ${typeof window.deskMediaOpen === "function" ? `<p class="dk-muted"><button type="button" class="dk-link" data-dk="media-open">Ouvrir le dossier des médias</button> : déposez-y photos, vidéos et documents, ils apparaissent ici.</p>` : ""}
         <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk-qm="cancel">Annuler</button><button type="button" class="dk-btn is-primary" data-dk-qm="save">Enregistrer</button></div></div>`;
     }
     const own = q.items || [];
     const center = msgList().filter((m) => m.text);
-    return `${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}
+    return `${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}${backLink}
       <div class="dk-quick-head"><h5>Mes messages</h5><button type="button" class="dk-btn" data-dk-qm="new">＋ Nouveau message</button></div>
-      ${q.loading ? `<p class="dk-muted">Chargement…</p>` : own.length ? `<ul class="dk-quick-list">${own.map((m) => quickItem(lead, m, true)).join("")}</ul>` : `<p class="dk-muted">Pas encore de message à vous. Créez ceux que vous envoyez souvent : localisation, horaires, prix…</p>`}
+      ${q.loading ? `<p class="dk-muted">Chargement…</p>` : own.length ? `<ul class="dk-quick-list">${own.map((m) => quickItem(lead, m, true)).join("")}</ul>` : `<p class="dk-muted">Pas encore de message à vous. Créez ceux que vous envoyez souvent : localisation, horaires, prix… Chacun devient un bouton dans la fenêtre du statut.</p>`}
       ${center.length ? `<h5 class="dk-quick-h">Messages du centre</h5><ul class="dk-quick-list">${center.map((m) => quickItem(lead, m, false)).join("")}</ul>` : ""}
       <p class="dk-muted">« Envoyer » : l'application ouvre la discussion du prospect dans WhatsApp, vérifie que c'est bien lui, colle le texte et les fichiers puis envoie. Ne touchez ni la souris ni le clavier pendant quelques secondes.</p>`;
   }
+  // The phone on the USB cable sends where it is, through WhatsApp's paperclip.
+  async function sendPosition(leadId) {
+    if (!usbOn() || typeof window.deskUsbLocation !== "function") { toast("Localisation non envoyée : elle part du téléphone branché en USB (⚙ > Calls through the phone).", "error"); return false; }
+    toast("Localisation : le téléphone ouvre WhatsApp et l'envoie… quelques secondes.");
+    try {
+      const res = await window.deskUsbLocation(leadId);
+      if (res.sent) { afterTap(leadId, res); toast("Localisation actuelle envoyée sur WhatsApp depuis le téléphone ✓", "good"); return true; }
+      toast(res.message || "La localisation n'est pas partie.", "error");
+    } catch (error) { toast(error.message || "Le téléphone n'a pas répondu.", "error"); }
+    return false;
+  }
   async function sendQuick(leadId, id, own) {
     const lead = byId().get(leadId);
-    const message = own ? (D.quick?.items || []).find((m) => m.id === id) : msgList().find((m) => m.id === id);
+    const message = own ? (D.qm?.items || []).find((m) => m.id === id) : msgList().find((m) => m.id === id);
     if (!lead || !message || lead.doNotContact) return;
     const files = filesOf(message);
     const text = MSG.render(message.text, msgVars(lead));
-    if (!text.trim() && !files.length) return toast("Rien à envoyer : le texte est vide pour ce prospect.", "error");
-    closePop();
-    toast(`Envoi de « ${message.label} » sur WhatsApp… ne touchez ni la souris ni le clavier quelques secondes.`);
+    const position = MSG.hasPosition(message.text);
+    const written = Boolean(text.trim() || files.length);
+    if (!written && !position) return toast(`Rien à envoyer à ce prospect : « ${message.label} » a besoin d'un RDV, d'une adresse ou d'un lien qui manque.`, "error");
+    // From the status window she comes back to it: the result of the call is still to note.
+    const stay = D.pop && D.pop.leadId === leadId && (D.pop.step === "pick" || D.pop.back === "pick");
+    if (stay) { D.pop.step = "pick"; D.pop.sending = id; render(); } else closePop();
+    const done = () => { if (D.pop?.leadId === leadId && D.pop.sending === id) { D.pop.sending = ""; render(); } };
     try {
-      const res = await window.deskWaSend({ leadId, template: own ? "perso" : message.id, label: message.label, text, fileIds: files.map((file) => file.id) });
-      const halfWay = ["enter", "files", "send-files"].includes(res.stage) && res.message;
-      if (res.sent) afterTap(leadId, res);
-      if (halfWay) return toast(res.message, "error");
-      if (!res.sent) return toast(`Pas envoyé : ${res.message || "l'envoi automatique n'a pas pu se faire."}`, "error");
-      const parts = [res.text ? `texte${res.textSeen ? "" : " (à vérifier dans WhatsApp)"}` : "", res.files ? `${res.files} fichier(s)${res.filesSeen ? "" : " (à vérifier dans WhatsApp)"}` : ""].filter(Boolean).join(" + ");
-      toast(`« ${message.label} » envoyé sur WhatsApp : ${parts}${(res.text && !res.textSeen) || (res.files && !res.filesSeen) ? "" : " ✓"}`, "good");
+      if (written) {
+        toast(`Envoi de « ${message.label} » sur WhatsApp… ne touchez ni la souris ni le clavier quelques secondes.`);
+        const res = await window.deskWaSend({ leadId, template: own ? "perso" : message.id, label: message.label, text, fileIds: files.map((file) => file.id) });
+        const halfWay = ["enter", "files", "send-files"].includes(res.stage) && res.message;
+        if (res.sent) afterTap(leadId, res);
+        if (halfWay) return toast(res.message, "error");
+        if (!res.sent) return toast(`Pas envoyé : ${res.message || "l'envoi automatique n'a pas pu se faire."}`, "error");
+        const parts = [res.text ? `texte${res.textSeen ? "" : " (à vérifier dans WhatsApp)"}` : "", res.files ? `${res.files} fichier(s)${res.filesSeen ? "" : " (à vérifier dans WhatsApp)"}` : ""].filter(Boolean).join(" + ");
+        toast(`« ${message.label} » envoyé sur WhatsApp : ${parts}${(res.text && !res.textSeen) || (res.files && !res.filesSeen) ? "" : " ✓"}`, "good");
+      }
+      if (position) await sendPosition(leadId);
     } catch (error) {
       toast(`Pas envoyé : ${error.message || "erreur"}`, "error");
-    }
+    } finally { done(); }
   }
   async function quickClick(t) {
-    const q = D.quick;
+    const q = D.qm;
+    const comp = t.closest("[data-dk-comp]");
+    if (comp && q?.edit) { dropComponent(comp.dataset.dkComp); return true; }
     const node = t.closest("[data-dk-qm],[data-dk-quick-send],[data-dk-quick-edit],[data-dk-quick-del]");
     if (!node || !q || !D.pop) return false;
     if (node.dataset.dkQuickSend) { await sendQuick(D.pop.leadId, node.dataset.dkQuickSend, node.dataset.own === "1"); return true; }
@@ -364,16 +437,92 @@
   }
   // What is typed in the form survives a refresh of the screen.
   document.addEventListener("input", (event) => {
-    const edit = D.quick?.edit;
+    const edit = D.qm?.edit;
     if (!edit) return;
     if (event.target.matches?.("[data-dk-quick-label]")) edit.label = event.target.value;
-    if (event.target.matches?.("[data-dk-quick-text]")) edit.text = event.target.value;
+    if (event.target.matches?.("[data-dk-quick-text]")) { edit.text = event.target.value; refreshQuickForm(); }
   });
   document.addEventListener("change", (event) => {
-    const edit = D.quick?.edit;
+    const edit = D.qm?.edit;
     if (!edit || !event.target.matches?.("[data-dk-quick-file]")) return;
     edit.files = [...root().querySelectorAll("[data-dk-quick-file]:checked")].map((input) => input.value).slice(0, 5);
+    refreshQuickForm();
   });
+  // A component dragged from its button: the text field takes it where it is released.
+  document.addEventListener("dragstart", (event) => {
+    const comp = event.target.closest?.("[data-dk-comp]");
+    if (!comp || !event.dataTransfer) return;
+    event.dataTransfer.setData("text/plain", comp.dataset.dkComp);
+    event.dataTransfer.effectAllowed = "copy";
+  });
+  // ---------------------------------------------------------------- during the call (status window, laptop app)
+  // Hang up the phone on the USB cable, record a voice message on it, send its position
+  // or one of her own messages, without leaving the window where the result is noted.
+  let voiceTick = null;
+  const voiceSeconds = () => { const v = D.voice; return v ? Math.floor((v.total + (v.state === "recording" ? Date.now() - v.since : 0)) / 1000) : 0; };
+  const clockLabel = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  function setVoice(next) {
+    D.voice = next;
+    clearInterval(voiceTick);
+    // The phone keeps the real time; this one only shows that it runs.
+    if (next) voiceTick = setInterval(() => root()?.querySelectorAll("[data-dk-voice-time]").forEach((node) => { node.textContent = clockLabel(voiceSeconds()); }), 1000);
+  }
+  async function voiceAct(action, leadId) {
+    if (typeof window.deskUsbVoice !== "function") return;
+    const target = action === "start" ? leadId : D.voice?.leadId || leadId;
+    if (!target) return;
+    D.voiceBusy = action;
+    render();
+    if (action === "start") toast("Message vocal : le téléphone ouvre WhatsApp et lance l'enregistrement…");
+    try {
+      const res = await window.deskUsbVoice(target, action);
+      if (res.ok === false) toast(res.message || "Le téléphone n'a pas répondu.", "error");
+      else if (res.state === "sent") { setVoice(null); afterTap(target, res); toast("Message vocal envoyé sur WhatsApp depuis le téléphone ✓", "good"); }
+      else if (res.state === "none") {
+        setVoice(null);
+        if (res.message) toast(res.message, "error"); else if (action === "cancel") toast("Enregistrement supprimé.");
+      } else {
+        const v = D.voice && D.voice.leadId === target ? D.voice : { leadId: target, total: 0, since: Date.now(), state: "" };
+        if (res.state === "paused" && v.state === "recording") v.total += Date.now() - v.since;
+        if (res.state === "recording" && v.state !== "recording") v.since = Date.now();
+        v.state = res.state;
+        setVoice(v);
+        if (res.message) toast(res.message, "error");
+        else if (action === "start") toast("Le téléphone enregistre : parlez, puis « Envoyer ».", "good");
+      }
+    } catch (error) { toast(error.message || "Le téléphone n'a pas répondu.", "error"); }
+    D.voiceBusy = "";
+    render();
+  }
+  function voiceStrip(extra = "") {
+    const v = D.voice;
+    if (!v) return "";
+    const lead = byId().get(v.leadId);
+    const busy = D.voiceBusy ? "disabled" : "";
+    const paused = v.state === "paused";
+    return `<div class="dk-voice${paused ? " is-paused" : ""}${extra}" role="group" aria-label="Message vocal en cours"><i class="dk-voice-dot" aria-hidden="true"></i><b>${paused ? "Vocal en pause" : "Le téléphone enregistre"}${lead && D.pop?.leadId !== v.leadId ? ` · ${esc(lead.name || lead.phoneDisplay)}` : ""}</b><time data-dk-voice-time>${clockLabel(voiceSeconds())}</time>
+      <button type="button" class="dk-cb" data-dk="${paused ? "voice-resume" : "voice-pause"}" ${busy}>${paused ? ICON.mic : ICON.pause}<span>${paused ? "Reprendre" : "Pause"}</span></button>
+      <button type="button" class="dk-cb is-send" data-dk="voice-send" ${busy}>${ICON.send}<span>Envoyer</span></button>
+      <button type="button" class="dk-cb is-drop" data-dk="voice-cancel" ${busy} aria-label="Supprimer l'enregistrement" title="Supprimer l'enregistrement">${ICON.trash}</button></div>`;
+  }
+  function callBar(lead) {
+    if (lead.doNotContact) return "";
+    const usb = usbOn();
+    const quick = quickOn() && !lead.fromLaptop;
+    if (!usb && !quick) return "";
+    if (quick) ensureQm();
+    const sending = D.pop?.sending || "";
+    const off = sending || D.voiceBusy ? "disabled" : "";
+    const own = quick ? D.qm?.items || [] : [];
+    const button = (cls, key, attrs, inner, title) => `<button type="button" class="dk-cb ${cls}${sending === key ? " is-busy" : ""}" ${attrs} title="${esc(title)}" ${off}>${inner}</button>`;
+    return `<div class="dk-callbar"><h5>Pendant l'appel <small>le téléphone et WhatsApp, sans quitter cette fenêtre</small></h5><div class="dk-callbar-row">
+      ${usb ? button("is-hang", "hangup", `data-dk="usb-hangup"`, `${ICON.hangup}<span>Raccrocher</span>`, "Raccroche le téléphone branché en USB : appel normal ou appel WhatsApp") : ""}
+      ${usb && typeof window.deskUsbVoice === "function" ? (D.voice ? voiceStrip() : button("is-voice", "voice", `data-dk="voice-start" data-id="${lead.id}"`, `${ICON.mic}<span>Vocal</span>`, "Le téléphone enregistre un message vocal WhatsApp : vous parlez, puis Envoyer")) : ""}
+      ${usb && typeof window.deskUsbLocation === "function" ? button("is-loc", "location", `data-dk="usb-location" data-id="${lead.id}"`, `${ICON.pin}<span>Localisation</span>`, "Le téléphone envoie sa position actuelle dans WhatsApp (trombone > Localisation)") : ""}
+      ${own.map((m) => { const parts = [MSG.render(m.text, msgVars(lead)), ...extrasOf(m)].filter(Boolean); return button(`is-msg${parts.length ? "" : " is-empty"}`, m.id, `data-dk-quick-send="${esc(m.id)}" data-own="1"`, `${ICON.send}<span>${esc(m.label)}</span>`, parts.join("\n+ ") || "Rien à envoyer à ce prospect : il manque un RDV, une adresse ou un lien"); }).join("")}
+      ${quick ? `<button type="button" class="dk-cb is-more" data-dk-quick="${lead.id}" data-back="pick" ${off}>${ICON.note}<span>${own.length ? "Tous les messages" : "Créer un message"}</span></button>` : ""}
+    </div></div>`;
+  }
   async function copyText(text) {
     try { await navigator.clipboard.writeText(text); return true; } catch { /* older browsers: fall back below */ }
     const area = document.createElement("textarea");
@@ -546,7 +695,7 @@
     const scroll = el.querySelector(".dk-sheet")?.scrollTop || 0;
     const modalWas = el.querySelector(".dk-modal-body");
     const modalAt = modalWas ? { lead: modalWas.dataset.lead, top: modalWas.scrollTop } : null;
-    el.innerHTML = `${headerHtml()}<div class="dk-body">${(views[D.view] || tableView)()}</div>${D.drawer ? drawerHtml() : ""}${D.pop ? popHtml() : ""}${D.notifOpen ? notifHtml() : ""}${D.importOpen ? importHtml() : ""}`;
+    el.innerHTML = `${headerHtml()}<div class="dk-body">${(views[D.view] || tableView)()}</div>${D.drawer ? drawerHtml() : ""}${D.pop ? popHtml() : ""}${D.voice && !D.pop ? voiceStrip(" is-float") : ""}${D.notifOpen ? notifHtml() : ""}${D.importOpen ? importHtml() : ""}`;
     const sheet = el.querySelector(".dk-sheet");
     if (sheet) sheet.scrollTop = scroll;
     const modalNow = el.querySelector(".dk-modal-body");
@@ -587,7 +736,6 @@
   const ICON = {
     bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z"/></svg>',
     arrow: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h11.2l-4.6-4.6L13 5l7 7-7 7-1.4-1.4 4.6-4.6H5v-2Z"/></svg>',
-    qr: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3M21 14v.01M14 21h3M21 18v3M17.5 17.5h.01"/></svg>',
     call: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1L6.6 10.8Z"/></svg>',
     wa: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.15l-.3-.18-3 .78.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.25-.12-1.46-.72-1.69-.8-.23-.08-.39-.12-.56.12-.16.25-.64.8-.78.97-.14.16-.29.18-.54.06a6.7 6.7 0 0 1-3.3-2.9c-.25-.43.25-.4.71-1.33a.45.45 0 0 0-.02-.43c-.06-.12-.56-1.35-.77-1.85-.2-.48-.41-.42-.56-.42h-.48a.92.92 0 0 0-.66.31 2.8 2.8 0 0 0-.87 2.07 4.86 4.86 0 0 0 1.02 2.58 11.1 11.1 0 0 0 4.25 3.76c1.58.68 2.2.74 2.99.62.48-.07 1.46-.6 1.67-1.18.2-.58.2-1.07.14-1.18-.06-.1-.22-.16-.47-.28Z"/></svg>',
     open: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6 1.4-1.4 7.4 7.4-7.4 7.4L9 18Z"/></svg>',
@@ -598,6 +746,10 @@
     note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.8 9.94l-3.75-3.75L3 17.25ZM20.7 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"/></svg>',
     tag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.63 5.84A2 2 0 0 0 16 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h11a2 2 0 0 0 1.63-.84L22 12l-4.37-6.16Z"/></svg>',
     send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 21 23 12 2 3v7l15 2-15 2v7Z"/></svg>',
+    hangup: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.96.96 0 0 1-.29-.7c0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28a11.27 11.27 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1C15.15 9.25 13.6 9 12 9Z"/></svg>',
+    mic: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5.3-3a5.3 5.3 0 0 1-10.6 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-1.7Z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19h4V5H6v14Zm8-14v14h4V5h-4Z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>',
     block: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM4 12a8 8 0 0 1 12.9-6.3L5.7 16.9A8 8 0 0 1 4 12Zm8 8a8 8 0 0 1-4.9-1.7L18.3 7.1A8 8 0 0 1 12 20Z"/></svg>',
     voicemail: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.5 6A5.5 5.5 0 0 0 13 11.5c0 1.33.47 2.55 1.26 3.5H9.74A5.48 5.48 0 0 0 11 11.5 5.5 5.5 0 1 0 5.5 17h13a5.5 5.5 0 0 0 0-11Zm-13 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm13 0a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg>',
     missed: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 5.5 12 11l7-7-1-1-6 6-4.5-4.5H11V3H5v6h1.5V5.5Zm17.21 11.17A17.02 17.02 0 0 0 12 12C7.46 12 3.34 13.78.29 16.67a1 1 0 0 0 0 1.42l2.48 2.48a1 1 0 0 0 1.41.01c.79-.74 1.69-1.36 2.66-1.85.33-.16.56-.5.56-.9v-3.1a14.7 14.7 0 0 1 9.2-.01v3.1c0 .39.23.74.56.9.98.49 1.87 1.12 2.67 1.85a1 1 0 0 0 1.41-.01l2.48-2.48a1 1 0 0 0-.01-1.41Z"/></svg>',
@@ -633,7 +785,7 @@
     rdv: ["cal", "blue", "Fixer un RDV"], callback: ["clock", "warn", "À rappeler"], quick: ["send", "info", "Messages rapides"],
     not_interested: ["thumbDown", "rose", "Pas intéressé"], other_city: ["pin", "slate", "Autre ville"], ad_mistake: ["cursor", "plum", "Clic par erreur"], low_level: ["book", "sand", "Pas le niveau"],
     not_qualified: ["minus", "muted", "Non qualifié"], visited: ["visit", "teal", "Venu au centre"], registered: ["school", "good", "Inscrit au centre"],
-    qr: ["qr", "info", "Appeler avec mon téléphone"], note: ["note", "info", "Ajouter une note"], wrong_number: ["block", "bad", "Numéro incorrect"], rdv_send: ["send", "good", "RDV fixé"], suggest: ["clock", "warn", "Rappel proposé"],
+    note: ["note", "info", "Ajouter une note"], wrong_number: ["block", "bad", "Numéro incorrect"], rdv_send: ["send", "good", "RDV fixé"], suggest: ["clock", "warn", "Rappel proposé"],
     rdv_reason: ["alarm", "bad", "RDV déjà fixé"],
   };
   // Niveau, Formation, Ville, Canal: lists to click, never free text (a text box with
@@ -648,8 +800,6 @@
   function contactLinks(lead, { labels = false } = {}) {
     if (lead.doNotContact) return `<span class="dk-dnc" title="Le prospect a demandé à ne plus être contacté">Ne plus contacter</span>`;
     return `<a class="dk-act is-call" href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}" aria-label="Appeler ${esc(lead.name)}" title="Appel téléphonique (carte SIM)">${ICON.call}${labels ? "<span>Appeler</span>" : ""}</a>`
-      // Same call, dialled on the agent's own phone: the number as a QR code to scan.
-      + `<button type="button" class="dk-act is-qr" data-dk="qr-call" data-id="${lead.id}" aria-label="Appeler ${esc(lead.name)} avec mon téléphone (QR code)" title="Appeler avec mon téléphone : un QR code à scanner">${ICON.qr}${labels ? "<span>QR téléphone</span>" : ""}</button>`
       // WhatsApp has no "call" link: the chat opens and the agent clicks its call icon.
       + `<a class="dk-act is-wacall" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="wacall" data-id="${lead.id}" aria-label="Appel WhatsApp ${esc(lead.name)}" title="${waMode() === "app" ? "Appel WhatsApp : l'application ouvre la discussion et lance l'appel" : "Appel WhatsApp : la discussion s'ouvre, cliquez sur l'icône d'appel"}">${ICON.call}${labels ? "<span>Appel WhatsApp</span>" : "<i>WA</i>"}</a>`
       + `<a class="dk-act is-wa" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}" aria-label="WhatsApp ${esc(lead.name)}" title="Discussion WhatsApp">${ICON.wa}${labels ? "<span>WhatsApp</span>" : ""}</a>`;
@@ -964,7 +1114,7 @@
       const suggestIntro = fromWa && (lead.status === "new" || (lead.status === "no_answer" && !lead.intro));
       // The intro is a first step: offered only while nobody has reached the prospect.
       const picks = PICKS.filter((pick) => pick[0] !== "wa_intro" || ["new", "no_answer"].includes(lead.status));
-      body = `<p class="dk-pop-q">${fromWa ? `<span class="dk-pop-back">${ICON.wa} De retour de WhatsApp</span>` : ""}Que s'est-il passé avec ${esc(lead.name ? lead.name.split(/\s+/)[0] : "ce prospect")} ?</p>
+      body = `${callBar(lead)}<p class="dk-pop-q">${fromWa ? `<span class="dk-pop-back">${ICON.wa} De retour de WhatsApp</span>` : ""}Que s'est-il passé avec ${esc(lead.name ? lead.name.split(/\s+/)[0] : "ce prospect")} ?</p>
         <div class="dk-picks${picks.length === 5 ? " is-five" : picks.length > 6 ? " is-many" : ""}">${picks.map((pick) => (pick[0] === "wa_intro" && suggestIntro ? pickButton(pick).replace('class="dk-pick ', 'class="dk-pick is-suggested ') : pickButton(pick))).join("")}</div>
         ${minePicks()}
         <div class="dk-picks-out"><h5>Ne se qualifie pas <small>le prospect sort de votre liste de travail</small></h5><div class="dk-picks is-out">${OUT_PICKS.map(pickButton).join("")}</div></div>
@@ -1017,20 +1167,6 @@
       body = `<p class="dk-pop-sub">Le niveau d'études ne suffit pas pour la formation ? Le prospect sera classé non qualifié (niveau insuffisant) et sortira de votre liste de travail.</p>
         <label class="dk-field"><span>Précision (selon ses réponses, jamais une supposition)</span><input data-dk-pop-note maxlength="200" placeholder="ex. niveau collège" /></label>
         <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary is-big" data-dk="level-save">Pas le niveau</button></div>`;
-    } else if (step === "qr") {
-      body = `<div class="dk-qr">
-          <div class="dk-qr-code">${qrSvg(lead)}</div>
-          <div class="dk-qr-side">
-            <ol class="dk-qr-steps">
-              <li>Ouvrez l'<b>appareil photo</b> de votre téléphone (ou Google Lens).</li>
-              <li>Visez le code, puis touchez le <b>numéro</b> qui apparaît.</li>
-              <li>Le téléphone affiche le numéro : appuyez sur <b>Appeler</b>.</li>
-            </ol>
-            <p class="dk-qr-num" aria-label="Numéro">${esc(lead.phoneDisplay)}</p>
-            <small class="dk-qr-help">Le téléphone ne lit pas les QR codes ? Tapez ce numéro.</small>
-          </div>
-        </div>
-        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Fermer</button><button type="button" class="dk-btn is-primary is-big" data-dk-step="pick">J'ai appelé : noter le résultat</button></div>`;
     } else if (step === "visited") {
       body = `<p class="dk-pop-sub">${esc(lead.name ? lead.name.split(/\s+/)[0] : "Le prospect")} est venu au centre ? La visite sera notée : <b>venu, pas encore inscrit</b>.${activeAppt(lead.id) ? ` Son RDV du ${esc(whenLabel(activeAppt(lead.id).local, { local: true }))} passe à « visite effectuée ».` : ""}</p>
         <label class="dk-field"><span>Note (facultatif)</span><input data-dk-pop-note maxlength="300" placeholder="ex. veut réfléchir, revient samedi" /></label>
@@ -1217,6 +1353,8 @@
     switch (item.type) {
       case "attempt": return item.outcome === "wa_intro" ? "Intro envoyée sur WhatsApp (déclaré par l'agent) : attend sa réponse" : `Appel : ${v.outcomes[item.outcome] || item.outcome}`;
       case "tap":
+        if (item.template === "position") return "Localisation actuelle envoyée dans WhatsApp par le téléphone (application)";
+        if (item.template === "vocal") return "Message vocal enregistré et envoyé dans WhatsApp par le téléphone (application)";
         if (item.template === "file") return `Fichier « ${item.label || "fichier"} » préparé pour WhatsApp (envoi par l'agent, non confirmé)`;
         if (item.template && item.auto) return `Message « ${item.label || item.template} » envoyé dans WhatsApp par l'application (${[item.auto.text ? "texte" : "", item.auto.files ? `${item.auto.files} fichier(s)${item.auto.filesSeen ? "" : ", à vérifier"}` : ""].filter(Boolean).join(" + ")})`;
         if (item.template) return `Message « ${item.label || item.template} » ouvert dans WhatsApp (envoi par l'agent, non confirmé)`;
@@ -1270,7 +1408,6 @@
     const contact = lead.doNotContact
       ? `<div class="dk-tile is-off"><span class="dk-tile-ico">${ICON.block}</span><b>Ne plus contacter</b><small>Demande du prospect</small></div>`
       : tile("a", "is-call", ICON.call, "Appeler", "Téléphone (carte SIM)", `href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}"`)
-        + tile("button", "is-qr", ICON.qr, "Avec mon téléphone", "QR code à scanner", `type="button" data-dk="qr-call" data-id="${lead.id}"`)
         + tile("a", "is-wacall", ICON.call, "Appel WhatsApp", waMode() === "app" ? "En un clic" : "Ouvre la discussion", `href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="wacall" data-id="${lead.id}"`)
         + tile("a", "is-wa", ICON.wa, "Discussion", "WhatsApp", `href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}"`);
     return `<div class="dk-tiles">${contact}
@@ -1817,8 +1954,8 @@
           toast(viaWa ? "WhatsApp s'ouvre sur le téléphone…" : "Le téléphone compose le numéro…");
           window.deskUsbCall(leadId, viaWa)
             .then((res) => toast(res.ok ? (viaWa ? (res.called ? "Appel WhatsApp lancé sur le téléphone. Notez le résultat ici après l'appel." : "Sur le téléphone, touchez l'icône d'appel de WhatsApp. Notez le résultat ici après l'appel.") : "Appel lancé sur le téléphone. Notez le résultat ici après l'appel.") : res.message || "Le téléphone n'a pas répondu.", res.ok ? "" : "error"))
-            .catch((error) => toast(error.message || "Le téléphone n'a pas répondu.", "error"))
-            .finally(() => { if (!D.pop) openPop(leadId, "pick", null); });
+            .catch((error) => toast(error.message || "Le téléphone n'a pas répondu.", "error"));
+          if (!D.pop) openPop(leadId, "pick", null);
           return;
         }
         if (channel === "wacall" && typeof window.deskWaCall === "function") {
@@ -1867,7 +2004,7 @@
       if (t.closest("[data-dk-theme]")) { window.CMCGTheme?.set(t.closest("[data-dk-theme]").dataset.dkTheme); syncThemeSwitch(); return; }
       if (t.closest("[data-dk-daybucket]")) { D.dayBucket = t.closest("[data-dk-daybucket]").dataset.dkDaybucket; D.dayMore = false; render(); return; }
       if (t.closest("[data-dk-filter]")) { D.filter = t.closest("[data-dk-filter]").dataset.dkFilter; D.limit = 100; if (D.view !== "table") D.view = "table"; render(); return; }
-      if (t.closest("[data-dk-quick]")) { const node = t.closest("[data-dk-quick]"); await openQuick(node.dataset.dkQuick, node); return; }
+      if (t.closest("[data-dk-quick]")) { const node = t.closest("[data-dk-quick]"); await openQuick(node.dataset.dkQuick, node, node.dataset.back || ""); return; }
       if (await quickClick(t)) return;
       if (t.closest("[data-dk-status]")) { openPop(t.closest("[data-dk-status]").dataset.dkStatus, "pick", t.closest("[data-dk-status]")); return; }
       if (t.closest("[data-dk-quickstep]")) { const node = t.closest("[data-dk-quickstep]"); openPop(node.dataset.id, node.dataset.dkQuickstep, node); return; }
@@ -1991,6 +2128,24 @@
       if (act === "undo") return undoLast();
       if (act === "focus") { setFocus(!focusOn()); render(); return; }
       if (act === "quick-save") return quickSave();
+      if (act === "media-open") { await window.deskMediaOpen?.(); return; }
+      if (act === "usb-hangup" && typeof window.deskUsbHangUp === "function") {
+        if (D.pop) { D.pop.sending = "hangup"; render(); }
+        try {
+          const res = await window.deskUsbHangUp();
+          toast(res.ok ? "Raccroché. Notez le résultat de l'appel." : res.message || "Aucun appel en cours sur le téléphone.", res.ok ? "good" : "error");
+        } catch (error) { toast(error.message || "Le téléphone n'a pas répondu.", "error"); }
+        if (D.pop) { D.pop.sending = ""; render(); }
+        return;
+      }
+      if (act === "usb-location") {
+        const leadId = D.pop?.leadId || t.closest("[data-dk]").dataset.id;
+        if (D.pop) { D.pop.sending = "location"; render(); }
+        await sendPosition(leadId);
+        if (D.pop) { D.pop.sending = ""; render(); }
+        return;
+      }
+      if (act && act.startsWith("voice-")) { await voiceAct(act.slice(6), D.pop?.leadId || t.closest("[data-dk]").dataset.id || ""); return; }
       if (act === "rdv-save" || act === "rdv-force") {
         const day = D.pop.day || activeAppt(D.pop.leadId)?.local.slice(0, 10) || today();
         const agentId = root().querySelector("[data-dk-pop-agent]")?.value || undefined;
@@ -2036,12 +2191,6 @@
       if (act === "level-save") { await runAction(D.pop.leadId, { action: "not_qualified", qualification: "niveau", reason: popNote() }); return; }
       if (act === "visit-save") { await runAction(D.pop.leadId, { action: "visited", note: popNote() }); return; }
       if (act === "mistake-save") { await runAction(D.pop.leadId, { action: "ad_mistake", note: popNote() }); return; }
-      if (act === "qr-call") { // logged as a call opened from the CRM, never as a call made
-        const leadId = t.closest("[data-dk]").dataset.id;
-        deskApi(`/leads/${encodeURIComponent(leadId)}/tap`, { method: "POST", body: { channel: "qrcall" } }).catch(() => {});
-        openPop(leadId, "qr");
-        return;
-      }
       if (act === "reopen") { await runAction(t.closest("[data-dk]").dataset.id, { action: "reopen" }); return; }
       if (act === "nq-save") { await runAction(D.pop.leadId, { action: "not_qualified", qualification: D.pop.qual, reason: popNote() }); return; }
       if (act === "reg-save") { await runAction(D.pop.leadId, { action: "registered", note: popNote() }); return; }

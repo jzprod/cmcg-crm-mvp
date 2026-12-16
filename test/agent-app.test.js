@@ -1167,6 +1167,7 @@ test("Quick messages: each agent keeps her own on the PC, one click sends it on 
   const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
     CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: path.join(dir, "none.db"), CMCG_AGENT_TEST_APP: "",
     CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"), CMCG_AGENT_FAKE_WASEND: sent,
+    CMCG_AGENT_FAKE_ADB: path.join(dir, "adb.txt"), CMCG_AGENT_FAKE_ADB_DONE: "1",
   }, "CMCG Agent");
   t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
   const app = `http://127.0.0.1:${port}`;
@@ -1193,6 +1194,29 @@ test("Quick messages: each agent keeps her own on the PC, one click sends it on 
   assert.equal(JSON.parse(fs.readFileSync(sent, "utf8").trim()).text, "Bonjour Nora, voici l'adresse.");
   const tap = res.data.lead.history ? res.data.lead.history.filter((item) => item.type === "tap").pop() : (res.data.history || []).filter((item) => item.type === "tap").pop();
   assert.deepEqual([tap?.template, tap?.label], ["perso", "Localisation + plan"], "the history names the message");
+  // A button may be files only; a name is always needed.
+  assert.equal((await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { label: "Plan", text: "", files: ["plan.jpg"] } })).status, 200);
+  assert.equal((await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { label: "Vide", text: "", files: [] } })).status, 400);
+  const plan = (await json(`${app}/api/agent/quick`, { headers: LOCAL })).data.messages.find((m) => m.label === "Plan");
+  await json(`${app}/api/agent/quick/${plan.id}`, { method: "DELETE", headers: LOCAL });
+
+  // The phone on the USB cable (a pretend one here): its position and its voice message are
+  // written in the history once the phone sent them, on the prospect they were started for.
+  const lastTap = (data) => (data.lead.history || data.history || []).filter((item) => item.type === "tap").pop();
+  const place = await json(`${app}/api/agent/usb/location`, { method: "POST", headers: LOCAL, body: { leadId: lead.id } });
+  assert.equal(place.data.sent, true, place.data.error);
+  assert.deepEqual([lastTap(place.data).template, lastTap(place.data).via], ["position", "phone"]);
+  assert.equal((await json(`${app}/api/agent/usb/voice`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, action: "explode" } })).status, 400);
+  assert.equal((await json(`${app}/api/agent/usb/voice`, { method: "POST", headers: LOCAL, body: { leadId: "nobody", action: "start" } })).status, 404);
+  assert.equal((await json(`${app}/api/agent/usb/voice`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, action: "start" } })).data.state, "recording");
+  assert.equal((await json(`${app}/api/agent/usb/voice`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, action: "pause" } })).data.state, "paused");
+  const second = (await json(`${app}/api/desk/leads`, { method: "POST", headers: LOCAL, body: { phone: "0612345699", name: "Aya" } })).data.lead;
+  const voice = await json(`${app}/api/agent/usb/voice`, { method: "POST", headers: LOCAL, body: { leadId: second.id, action: "send" } });
+  assert.equal(voice.data.state, "sent");
+  assert.equal(voice.data.lead.id, lead.id, "the voice message belongs to the prospect it was started for");
+  assert.equal(lastTap(voice.data).template, "vocal");
+  assert.equal((await json(`${app}/api/agent/usb/hangup`, { method: "POST", headers: LOCAL, body: {} })).data.ok, true);
+  assert.equal((await json(`${app}/api/agent/usb/location`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { leadId: lead.id } })).status, 401, "behind the login");
 
   // Saved in the PC's data, so in its backups; an import brings back what is missing.
   const backup = Backup.backupOf(JSON.parse(fs.readFileSync(path.join(home, "data", "agent-data.json"), "utf8")));

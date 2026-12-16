@@ -350,21 +350,7 @@ textarea.dk-cell { height: auto; padding: 7px; border-color: var(--dk-line); bac
 .dk-tile b { font-size: 13.5px; line-height: 1.25; }
 .dk-tile small { color: var(--dk-mute); font-size: 11.5px; line-height: 1.3; }
 .dk-tile.is-wacall, .dk-tile.is-wa { --t: #0e6b39; --tb: #dcfce7; }
-.dk-tile.is-qr { --t: var(--dk-sky); --tb: var(--dk-sky-bg); }
 button.dk-tile { font: inherit; cursor: pointer; }
-.dk-act.is-qr { border: 0; color: var(--dk-sky); font: inherit; }
-/* Call from the agent's own phone: a big QR code of the number, the number in large print, three steps. */
-.dk-qr { display: grid; grid-template-columns: minmax(220px, 340px) 1fr; gap: 28px; align-items: center; margin: 6px 0 4px; }
-.dk-qr-code { padding: 12px; border-radius: 22px; background: #fff; border: 1px solid var(--dk-line); box-shadow: 0 10px 30px rgba(var(--dk-shade),.08); }
-.dk-qr-code svg { display: block; width: 100%; height: auto; }
-.dk-qr-steps { margin: 0 0 18px; padding-left: 22px; display: grid; gap: 10px; font-size: 16px; line-height: 1.45; color: var(--dk-ink); }
-.dk-qr-num { margin: 0; font-size: 34px; font-weight: 800; letter-spacing: .04em; color: var(--dk-ink); font-variant-numeric: tabular-nums; }
-.dk-qr-help { color: var(--dk-mute); font-size: 13px; }
-@media (max-width: 760px) {
-  .dk-qr { grid-template-columns: 1fr; gap: 14px; }
-  .dk-qr-code { max-width: 260px; margin: 0 auto; }
-  .dk-qr-num { font-size: 26px; text-align: center; }
-}
 .dk-tile.is-rdv { --t: var(--dk-blue); --tb: var(--dk-blue-bg); }
 .dk-tile.is-info, .dk-tile.is-note { --t: var(--dk-sky); --tb: var(--dk-sky-bg); }
 .dk-tile.is-callback { --t: var(--dk-amber); --tb: var(--dk-amber-bg); }
@@ -905,7 +891,8 @@ button.dk-cstep:hover, button.dk-cstep:focus-visible { border-color: var(--t); b
 .dk-pick.is-teal { --t: #0f766e; --tb: #e0f2f1; }
 /* A long list of messages starts at the top (centring would cut its beginning). */
 .dk-pop.dk-win.is-step-quick:not(.is-step-pick) .dk-win-body { justify-content: flex-start; }
-.dk-quick-form textarea.dk-in { min-height: 140px; }
+.dk-quick-form textarea.dk-in { min-height: 112px; }
+.dk-quick-files .dk-check { margin: 0; }
 /* RDV already fixed: the window that asks why before it is cancelled or moved. */
 .dk-why-alert { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 12px; padding: 12px 14px; border-radius: 14px; background: var(--dk-red-bg); border: 1px solid #f3b9bb; color: #7a1418; }
 .dk-why-alert .dk-pick-ico { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; background: #fff; color: var(--dk-red); }
@@ -949,3 +936,49 @@ button.dk-cstep:hover, button.dk-cstep:focus-visible { border-color: var(--t); b
 /* Prospects nobody contacted for days: not in the score, said plainly. */
 .dk-ads-late { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; padding: 9px 12px; border-radius: 12px; background: var(--dk-amber-bg); border: 1px solid #f1d3a4; color: var(--dk-ink); font-size: 13.5px; line-height: 1.45; }
 .desk-root .dk-ads-late svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--dk-amber); }
+/* During the call (status window, laptop app): hang up, voice message, position, her own messages. */
+.dk-callbar { flex: none; margin: 0 0 16px; padding: 12px 14px 14px; border: 1px solid var(--dk-head-line); border-radius: 18px; background: var(--dk-surface); }
+.dk-callbar h5 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 0 0 10px; color: var(--dk-ink-2); font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.dk-callbar h5 small { color: var(--dk-mute); font-size: 12.5px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.dk-callbar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dk-cb { display: inline-flex; align-items: center; gap: 8px; max-width: 250px; min-height: 44px; padding: 9px 16px; border: 1px solid var(--dk-btn-line); border-radius: 13px; background: #fff; color: var(--dk-ink); font: inherit; font-size: 14.5px; font-weight: 700; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; }
+.dk-cb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-root .dk-cb svg { flex: none; width: 18px; height: 18px; }
+.dk-cb:hover:not(:disabled), .dk-cb:focus-visible { border-color: var(--dk-sky-2); background: var(--dk-sky-bg); outline: none; }
+.dk-cb:focus-visible { box-shadow: 0 0 0 3px rgba(56,189,248,.28); }
+.dk-cb:disabled { opacity: .5; cursor: progress; }
+.dk-cb.is-busy:disabled { opacity: 1; border-color: var(--dk-amber); background: var(--dk-amber-bg); color: var(--dk-amber); }
+.dk-cb.is-hang { border-color: var(--dk-red); background: var(--dk-red); color: #fff; }
+.dk-cb.is-hang:hover:not(:disabled), .dk-cb.is-hang:focus-visible { border-color: #8f1a20; background: #8f1a20; }
+.dk-cb.is-voice { color: #6b21a8; }
+.dk-cb.is-loc { color: #0f766e; }
+.dk-cb.is-msg { color: #0e6b39; }
+.dk-cb.is-msg.is-empty { border-style: dashed; color: var(--dk-mute); font-weight: 600; }
+.dk-cb.is-more { color: var(--dk-ink-2); font-weight: 600; }
+.dk-voice { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 6px 5px 14px; border: 1px solid #e9d5ff; border-radius: 15px; background: #faf5ff; color: #581c87; font-size: 14.5px; }
+.dk-voice time { min-width: 2.8em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.dk-voice-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dk-red); animation: dk-rec 1.1s ease-in-out infinite; }
+.dk-voice.is-paused .dk-voice-dot { background: var(--dk-mute); animation: none; }
+.dk-voice .dk-cb { min-height: 40px; padding: 7px 13px; }
+.dk-voice .dk-cb.is-send { border-color: #0e6b39; background: #0e6b39; color: #fff; }
+.dk-voice .dk-cb.is-send:hover:not(:disabled) { border-color: #0a5029; background: #0a5029; }
+.dk-voice .dk-cb.is-drop { padding: 7px 11px; color: var(--dk-red); }
+.dk-voice.is-float { position: fixed; left: 50%; bottom: 18px; z-index: 65; transform: translateX(-50%); box-shadow: 0 14px 36px rgba(var(--dk-shade),.22); }
+@keyframes dk-rec { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .dk-voice-dot { animation: none; } }
+/* A message built from components: buttons to click or to drag into the text, and what it gives for this prospect. */
+.dk-comps { margin: 2px 0 10px; padding: 10px 12px; border: 1px dashed var(--dk-btn-line); border-radius: 12px; }
+.dk-comps-help { margin: 0 0 4px; color: var(--dk-ink-2); font-size: 13px; line-height: 1.45; }
+.dk-comps-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: start; gap: 6px; margin-top: 8px; }
+.dk-comps-row > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.dk-comps-row > b { padding-top: 11px; color: var(--dk-mute); font-size: 11.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
+.dk-comp { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 6px 13px; border: 1px solid var(--dk-btn-line); border-radius: 999px; background: #fff; color: var(--dk-ink); font: inherit; font-size: 13.5px; font-weight: 600; cursor: grab; transition: border-color .15s, background .15s; }
+.dk-comp:hover, .dk-comp:focus-visible { border-color: var(--dk-sky-2); background: var(--dk-sky-bg); outline: none; }
+.dk-comp:active { cursor: grabbing; }
+.dk-comp.is-loc { border-color: #99f6e4; color: #0f766e; cursor: pointer; }
+.dk-comp.is-loc.is-on { border-color: #0f766e; background: #ccfbf1; }
+.desk-root .dk-comp svg { width: 15px; height: 15px; }
+.dk-quick-preview { margin: 10px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--dk-line-2); }
+.dk-quick-preview span { display: block; color: var(--dk-ink-2); font-size: 11.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; }
+.dk-quick-preview p { margin: 4px 0 0; white-space: pre-line; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.dk-quick-preview small { display: block; margin-top: 4px; color: var(--dk-ink-2); font-size: 13px; }

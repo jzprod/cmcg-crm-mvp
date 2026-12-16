@@ -1256,6 +1256,12 @@ function logTap(state, lead, channel, actor, { template = "", label = "", auto =
   if (kind === "whatsapp" && template === "perso") { // an agent's own quick message (laptop app)
     details.template = "perso";
     details.label = clean(label, 60) || "Message perso";
+  } else if (kind === "whatsapp" && (template === "position" || template === "vocal")) {
+    // Laptop app, phone on the USB cable: the phone itself sent its position, or the
+    // voice message it recorded, after WhatsApp took it.
+    details.template = template;
+    details.label = template === "vocal" ? "Message vocal" : "Localisation actuelle";
+    details.via = "phone";
   } else if (kind === "whatsapp" && template === "file") {
     details.template = "file";
     details.label = clean(label, 60) || "Fichier";

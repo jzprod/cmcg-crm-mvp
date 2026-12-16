@@ -485,6 +485,10 @@ function showPanel(name) {
   window.deskUsbOn = () => A.status?.usbCalls === true;
   window.deskUsbCall = (leadId, whatsapp) => call("/api/agent/usb/call", { method: "POST", body: { leadId, whatsapp } });
   window.deskUsbHangUp = () => call("/api/agent/usb/hangup", { method: "POST", body: {} });
+  // The phone sends its own position in WhatsApp; it records a voice message that the laptop starts, pauses and sends.
+  window.deskUsbLocation = (leadId) => call("/api/agent/usb/location", { method: "POST", body: { leadId } });
+  window.deskUsbVoice = (leadId, action) => call("/api/agent/usb/voice", { method: "POST", body: { leadId, action } });
+  window.deskMediaOpen = () => call("/api/agent/media/open", { method: "POST", body: {} });
   window.deskWaRead = (leadId) => call("/api/agent/waread", { method: "POST", body: { leadId } });
   // The RDV confirmation sent by the app itself (wacall.ps1 -Send): the text, then the
   // files, in the chat it has verified. Answers { sent, text, files, filesSeen, message }.

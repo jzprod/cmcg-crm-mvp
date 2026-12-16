@@ -116,9 +116,15 @@
       centre: place.name, adresse: place.address, maps: place.mapsUrl, video: place.videoUrl,
     };
   }
+  // {position}: not a word but a thing to send, the current position of the phone on
+  // the USB cable (laptop app). It never appears in the text.
+  const POSITION = /\{position\}/;
+  const hasPosition = (text) => POSITION.test(String(text || ""));
   function render(text, vars = {}) {
     const lines = [];
-    String(text || "").split("\n").forEach((line) => {
+    String(text || "").split("\n").forEach((raw) => {
+      const line = raw.replace(/[ \t]*\{position\}[ \t]*/g, " ");
+      if (hasPosition(raw) && !line.trim()) return;
       let missing = false;
       const filled = line.replace(/\{(\w+)\}/g, (all, key) => {
         if (!VARIABLES.includes(key)) return all;
@@ -162,5 +168,5 @@
     return key ? (messages || []).find((item) => item.when === key) || null : null;
   }
 
-  return { SITUATIONS, VARIABLES, DEFAULT_MESSAGES, MAX_FILES, normalizeCenter, normalizeMessages, normalizeFiles, matchFiles, rdvParts, rdvLabel, varsFor, render, situation, suggest };
+  return { SITUATIONS, VARIABLES, DEFAULT_MESSAGES, MAX_FILES, normalizeCenter, normalizeMessages, normalizeFiles, matchFiles, rdvParts, rdvLabel, varsFor, render, hasPosition, situation, suggest };
 }));
