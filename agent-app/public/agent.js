@@ -952,8 +952,8 @@ function showPanel(name) {
     if (act === "open-lead") { A.listenOpen = false; $("#agModal").innerHTML = ""; window.location.hash = `#view=desk&lead=${target.dataset.id}`; return; }
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
-    if (act === "usb-toggle" || act === "usb-check") { usbStep(act === "usb-toggle", button); return; }
-    if (act === "update-check" || act === "update-install") { updateStep(act === "update-install", button); return; }
+    if (act === "usb-toggle" || act === "usb-check") { usbStep(act === "usb-toggle", target); return; }
+    if (act === "update-check" || act === "update-install") { updateStep(act === "update-install", target); return; }
     if (act === "courses-open") { openCourses(); return; }
     if (act === "levels-open") { openList("levels"); return; }
     if (act === "statuses-open") { openStatuses(); return; }
