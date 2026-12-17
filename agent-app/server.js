@@ -18,6 +18,7 @@ const Desk = require("../desk");
 const { createStore, homeDir } = require("./lib/store");
 const Update = require("./lib/update");
 const Adb = require("./lib/adb");
+const Alert = require("./lib/alert");
 const Capture = require("./lib/capture");
 const Contacts = require("./lib/contacts");
 const Report = require("./lib/report");
@@ -148,15 +149,382 @@ function save({ report = true } = {}) {
   if (report) scheduleReport();
 }
 const pushEvent = (type, lead, extra = {}) => {
-  events.push({ id: `${Date.now()}-${events.length}`, at: new Date().toISOString(), type, leadId: lead?.id || "", label: lead ? (lead.name || Desk.phoneDisplay(lead.phone)) : "", ...extra });
+  events.push({ id: `${Date.now()}-${events.length}`, at: new Date().toISOString(), type, leadId: lead?.id || "", label: lead ? (lead.name || Desk.phoneLabel(lead)) : "", ...extra });
   if (events.length > 50) events.splice(0, events.length - 50);
 };
 const fold = (value) => String(value || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 const deskLeads = () => state.crmLeads.filter((lead) => lead.desk);
 // A prospect of the account open in this window (same answer for missing and not yours).
 const mine = (leadId, who) => { const lead = deskLeads().find((item) => item.id === String(leadId || "")); return lead && Desk.canSeeLead(lead, who) ? lead : null; };
-const leadByPhone = (phone) => deskLeads().find((lead) => lead.phone === phone) || null;
-const leadByName = (name) => { const key = fold(name); if (!key) return null; const found = deskLeads().filter((lead) => fold(lead.name) === key); return found.length === 1 ? found[0] : null; };
+// By one of her two numbers.
+const leadByPhone = (phone) => deskLeads().find((lead) => lead.phone === phone || lead.phone2 === phone) || null;
+// By her name, by the name WhatsApp shows for her (a prospect without a number yet), or by
+// the chat name the app learned for her: only when exactly one prospect answers to it.
+const leadByName = (name) => {
+  const key = fold(name);
+  if (!key) return null;
+  const found = deskLeads().filter((lead) => fold(lead.name) === key || fold(lead.waName) === key || fold(state.waNames?.[lead.id]) === key);
+  return found.length === 1 ? found[0] : null;
+};
+// Her number for WhatsApp ("wa") or for a normal call ("call"): the one the agent assigned
+// to it, else the first there is. None yet (a WhatsApp name only): said to the agent, nothing is tried.
+const numberOf = (res, lead, channel) => {
+  const number = Desk.phoneFor(lead, channel);
+  if (!number) send(res, 409, { error: Desk.NO_NUMBER, noNumber: true });
+  return number;
+};
+
+// ---------- « Nouveau prospect : appeler maintenant » (lib/alert.js, alert.ps1) ----------
+// On unless switched off in ⚙. Only for a prospect nobody has contacted: no result noted,
+// no call and no WhatsApp opened from the app.
+const alertOn = () => config.newLeadAlert !== false;
+const neverContacted = (lead) => Boolean(lead && lead.desk && lead.status === "new" && Desk.phoneFor(lead, "wa") && !lead.doNotContact && !lead.lastContactAt && !lead.lastTapAt && !lead.lastWhatsappAt
+  && !(lead.history || []).some((item) => item.type === "attempt"));
+// The app's page says she is in one of its windows (a status to note, an RDV, a message).
+// A window forgotten open does not hold the alert for ever.
+const pageBusy = { since: 0, until: 0 };
+const PAGE_BUSY_MAX_MS = 3 * 60 * 1000;
+// By the phone on the USB cable when that is on, else by WhatsApp on this PC.
+// callback: asked from the « c'est l'heure de rappeler » window; sim: a normal call by the
+// phone's SIM card (phone on the USB cable only) instead of a WhatsApp call.
+async function alertCall(lead, { callback = false, sim = false } = {}) {
+  const from = callback ? "callback window" : "new prospect window";
+  const tag = callback ? { callback: true } : {};
+  // Said at once: the phone needs several seconds before it rings, and her prospect's window can open meanwhile.
+  pushEvent("alert-calling", lead, { usb: config.usbCalls === true, sim, ...tag });
+  let result;
+  const number = Desk.phoneFor(lead, sim ? "call" : "wa"); // the number assigned to that kind of call
+  if (!number) {
+    result = { usb: config.usbCalls === true, sim, ok: false, called: false, message: Desk.NO_NUMBER };
+  } else if (sim) {
+    const phone = await Adb.dial(homeDir(), number);
+    log(`usb call (${from}): ${phone.ok ? "sent to the phone" : phone.message}`);
+    result = { usb: true, sim: true, ok: phone.ok === true, called: phone.ok === true, message: phone.message || "" };
+  } else if (config.usbCalls === true) {
+    const phone = await Adb.openWhatsApp(homeDir(), number);
+    log(`usb whatsapp (${from}): ${phone.ok ? "sent to the phone" : phone.message}`);
+    result = { usb: true, ok: phone.ok === true, called: phone.called === true, message: phone.message || "" };
+  } else {
+    state.waNames = state.waNames || {};
+    const { chat, ...desktop } = await WaCall.callWhatsApp({ phone: number, name: lead.name, known: state.waNames[lead.id] || "" });
+    if (chat && (desktop.called || desktop.confirmed) && state.waNames[lead.id] !== chat) state.waNames[lead.id] = chat;
+    log(`wacall (${from}): ${desktop.called ? `called (${desktop.verified})` : `not called (${desktop.reason})`}`);
+    result = { usb: false, ok: desktop.called === true, called: desktop.called === true, message: desktop.message || "" };
+  }
+  // The history says a call was started only when the phone or WhatsApp took it; its result
+  // is still hers to note. Not started: the prospect stays new, and the app says why.
+  if (result.ok) Desk.logTap(state, lead, sim ? "call" : "wacall", actor());
+  save({ report: result.ok });
+  pushEvent("alert-call", lead, { ...result, ...tag });
+}
+// Her series of « Appeler maintenant » (lib/alert.js): one per agent of this PC. It counts
+// her answers to the window, nothing else; the prospects' history is not touched by it.
+const alertStats = (agentId = activeAgentId()) => Alert.statsOf(state.alertStats && typeof state.alertStats === "object" && Object.hasOwn(state.alertStats, agentId) ? state.alertStats[agentId] : null, Alert.dayOf(Date.now()));
+function alertCount(kind, first = true) {
+  const agentId = activeAgentId();
+  if (!agentId || agentId === "__proto__") return;
+  if (!state.alertStats || typeof state.alertStats !== "object" || Array.isArray(state.alertStats)) state.alertStats = {};
+  state.alertStats[agentId] = Alert.countAnswer(Object.hasOwn(state.alertStats, agentId) ? state.alertStats[agentId] : null, kind, Alert.dayOf(Date.now()), first);
+  save({ report: false });
+  scheduleRanking();
+}
+// ---------- The day's ranking between agents (lib/alert.js rankingOf) ----------
+// By the share of new prospects called at once. This PC knows its own agents' numbers at
+// once; the other agents' come from the CRM, which every PC tells its own (counts and a
+// day: nothing of the prospects leaves for it). A CRM that does not know the ranking yet
+// (older version) answers 404: this PC's agents alone are ranked, and it is asked again later.
+const RANKING_EVERY_MS = 2 * 60 * 1000;
+const rankingStatus = { rows: [], day: "", at: "", error: "", crm: null, sending: false, retryAt: 0 };
+let rankingTimer = null;
+function rankingRows() {
+  const day = Alert.dayOf(Date.now());
+  const local = laptopAgents().map((agent) => ({ agentId: agent.id, name: agent.name, ...alertStats(agent.id) }));
+  const here = new Set(local.map((row) => row.agentId));
+  return [...local, ...(rankingStatus.day === day ? rankingStatus.rows.filter((row) => !here.has(row.agentId)) : [])];
+}
+// What the window says of it. first: her answer will be the first for that prospect (it counts in her day).
+function alertRank(first = true) {
+  const rows = rankingRows();
+  const me = activeAgentId();
+  const board = Alert.rankingOf(rows, me);
+  return Alert.rankTexts(board, first ? Alert.rankingAfter(rows, me, agentNameOf(me)) : board);
+}
+// What the app shows: the day's ranking, and what it takes her to go up.
+function alertBoard() {
+  const board = Alert.rankingOf(rankingRows(), activeAgentId());
+  const texts = Alert.rankTexts(board);
+  return {
+    rows: board.rows.map((row) => ({ name: row.name, now: row.now, total: row.total, pct: row.pct, rank: row.rank, streak: row.streak, me: row.me })),
+    count: board.count, me: board.me ? { rank: board.me.rank, pct: board.me.pct, now: board.me.now, total: board.me.total } : null,
+    toFirst: board.toFirst, toNext: board.toNext, chip: texts?.chip || "", hint: texts?.hint || "", at: rankingStatus.at, crm: rankingStatus.crm,
+  };
+}
+async function sendRanking() {
+  if (!configured() || rankingStatus.sending || Date.now() < rankingStatus.retryAt) return;
+  rankingStatus.sending = true;
+  const day = Alert.dayOf(Date.now());
+  try {
+    const agents = laptopAgents().map((agent) => { const { day: ofDay, ...counts } = alertStats(agent.id); return { agentId: agent.id, ...counts }; });
+    const answer = await Crm.sendRanking(config.crmUrl, config.key, { version: 1, day, agents });
+    rankingStatus.rows = (Array.isArray(answer.ranking) ? answer.ranking : []).slice(0, 100)
+      .map((row) => ({ agentId: String(row?.agentId || ""), name: String(row?.name || ""), now: row?.now, later: row?.later, closed: row?.closed, streak: row?.streak }));
+    rankingStatus.day = day;
+    rankingStatus.at = new Date().toISOString();
+    rankingStatus.error = "";
+    rankingStatus.retryAt = 0;
+    if (rankingStatus.crm !== true) log("ranking: the CRM answers");
+    rankingStatus.crm = true;
+  } catch (error) {
+    rankingStatus.error = error.message;
+    if (error.status === 404) { // a CRM without the ranking yet
+      if (rankingStatus.crm !== false) log("ranking: the CRM does not have it yet (this PC's agents only)");
+      rankingStatus.crm = false;
+      rankingStatus.retryAt = Date.now() + 30 * 60 * 1000;
+    }
+  } finally {
+    rankingStatus.sending = false;
+  }
+}
+function scheduleRanking(delayMs = 1500) {
+  clearTimeout(rankingTimer);
+  rankingTimer = setTimeout(() => { sendRanking().catch(() => {}); }, delayMs);
+  rankingTimer.unref?.();
+}
+// ---------- « C'est l'heure de rappeler » (lib/alert.js, alert.ps1) ----------
+// A callback she programmed (« À rappeler » with an hour, a duration or a day) whose time has
+// come gets the same big window as a new prospect. On unless switched off in ⚙. « Dans 5 min »,
+// « Dans 10 min » or her own delay move the callback itself (it is in the prospect's history),
+// so the window comes back at the new hour, also after a restart of the app.
+const callbackOn = () => config.callbackAlert !== false;
+const CALLBACK_SCAN_MS = Math.max(200, Number(process.env.CMCG_AGENT_CALLBACK_SCAN_MS) || 15 * 1000); // (the variable: tests)
+// After the app starts, a moment before the first window: she is sitting down.
+const CALLBACK_START_MS = process.env.CMCG_AGENT_CALLBACK_SCAN_MS ? 0 : 90 * 1000;
+// The hours a window has already been answered for: { taskId: { due, how, at } }. Kept on this
+// PC so that a callback she closed, or called, does not come back at each look.
+function callbackMarks() {
+  if (!state.callbackAlerts || typeof state.callbackAlerts !== "object" || Array.isArray(state.callbackAlerts)) state.callbackAlerts = {};
+  return state.callbackAlerts;
+}
+const callbackMark = (task) => {
+  const marks = callbackMarks();
+  const mark = Object.hasOwn(marks, task.id) ? marks[task.id] : null;
+  if (!mark || mark.due !== task.dueAt) return null;
+  // Programmed again after that answer, even for the same hour: a new callback, with its window.
+  return (task.history || []).some((item) => ["rescheduled", "reschedule", "snooze"].includes(item.type) && item.at > mark.at) ? null : mark;
+};
+// { lead, task } while that callback is due: open, of the account open on this PC, its hour
+// reached less than 2 hours ago (older ones are in her list « À rappeler », without a window),
+// its prospect still to be called, and no window answered for that hour.
+function dueCallback(taskId, nowMs = Date.now()) {
+  const task = state.deskTasks.find((item) => item.id === taskId);
+  if (!task || task.status !== "open" || task.type !== "callback" || !task.dueAt) return null;
+  const due = Date.parse(task.dueAt);
+  if (!Number.isFinite(due) || due > nowMs || nowMs - due > Alert.CALLBACK_FRESH_MS || callbackMark(task)) return null;
+  const lead = deskLeads().find((item) => item.id === task.leadId);
+  if (!lead || lead.doNotContact || !Desk.phoneFor(lead, "wa") || !Desk.canSeeLead(lead, actor())) return null;
+  return { lead, task };
+}
+// How the big button calls: like her last call to this prospect from the app. A normal
+// (SIM) call needs the phone on the USB cable; without it, WhatsApp on this PC.
+function callbackChannel(lead) {
+  if (config.usbCalls !== true) return "whatsapp";
+  const last = [...(lead.history || [])].reverse().find((item) => item.type === "tap" && item.channel === "call");
+  return last && !last.via ? "sim" : "whatsapp";
+}
+const callbackInfo = (lead, task) => ({ name: lead.name || "", phone: Desk.phoneDisplay(Desk.phoneFor(lead, callbackChannel(lead) === "sim" ? "call" : "wa")), code: lead.adCode || "", formation: lead.formation || "", dueAt: task.dueAt, time: Desk.casaTime(task.dueAt),
+  note: task.note || "", usb: config.usbCalls === true, open: path.join(__dirname, "open.vbs"), channel: callbackChannel(lead), alt: config.usbCalls === true });
+function callbackSettle(taskId, how) {
+  const task = state.deskTasks.find((item) => item.id === taskId);
+  if (!task) return;
+  callbackMarks()[taskId] = { due: task.dueAt, how, at: new Date().toISOString() };
+  if (how === "error") task.notifiedAt = ""; // no window on this PC: the small reminder of the app says it instead
+  save({ report: false });
+}
+// Put off from the window: the callback moves (whole minute), and its history says so.
+function callbackSnooze(lead, task, minutes) {
+  const to = Math.round((Date.now() + minutes * 60 * 1000) / 60000) * 60000;
+  Desk.updateTask(state, task, { action: "snooze", at: Desk.casaLocal(to), note: `Reporté de ${minutes} min depuis la fenêtre de rappel` }, actor());
+  save();
+  pushEvent("callback-later", lead, { minutes, time: Desk.casaTime(to) });
+  log(`callback window: put off ${minutes} min`);
+}
+// "call:alt": the other way than the big button's.
+async function callbackCall(lead, how) {
+  const sim = config.usbCalls === true && (callbackChannel(lead) === "sim") !== (how === "call:alt");
+  await alertCall(lead, { callback: true, sim });
+}
+// A small Windows reminder is not shown on top of the window, for the same hour.
+const callbackWindowFor = (taskId) => {
+  if (!callbackOn()) return false;
+  if (alerts.has(taskId)) return true;
+  const task = state.deskTasks.find((item) => item.id === taskId);
+  const mark = task ? callbackMark(task) : null;
+  return Boolean(mark && mark.how !== "error");
+};
+// The look, every few seconds: callbacks whose time has come go to the window's queue.
+function scanCallbacks() {
+  if (!callbackOn() || !configured()) return;
+  const nowMs = Date.now();
+  const marks = callbackMarks();
+  const open = new Set();
+  state.deskTasks.forEach((task) => {
+    if (task.status !== "open") return;
+    open.add(task.id);
+    if (task.type === "callback" && task.dueAt && Date.parse(task.dueAt) <= nowMs && dueCallback(task.id, nowMs)) alerts.remind(task.id);
+  });
+  Object.keys(marks).forEach((id) => { if (!open.has(id)) delete marks[id]; }); // closed callbacks: nothing to remember
+}
+// The sound as the settings page sees it (what the window plays stays here).
+const alertSound = () => { const { play, bravo, remind, ...shown } = Alert.soundInfo(state.alertSound); return shown; };
+const alerts = Alert.create({
+  enabled: () => alertOn() && configured(),
+  stats: () => alertStats(),
+  count: alertCount,
+  rank: alertRank,
+  sound: () => Alert.soundInfo(state.alertSound),
+  leadOf: (id) => deskLeads().find((lead) => lead.id === id) || null,
+  fresh: neverContacted,
+  describe: (lead) => ({ name: lead.name || "", phone: Desk.phoneDisplay(Desk.phoneFor(lead, "wa")), code: lead.adCode || "", message: lead.firstMessage || "", at: lead.firstReceivedAt || lead.createdAt || "", usb: config.usbCalls === true, open: path.join(__dirname, "open.vbs") }),
+  busy: async () => {
+    if (ring) return "incoming call";
+    if (usbVoiceLead) return "voice message";
+    if (pageBusy.until > Date.now() && Date.now() - pageBusy.since < PAGE_BUSY_MAX_MS) return "a window of the app";
+    if (config.usbCalls === true) { try { if (await Adb.callRunning(homeDir())) return "call on the phone"; } catch { /* no phone: not on a call */ } }
+    return "";
+  },
+  call: (lead) => alertCall(lead),
+  callbacks: { enabled: () => callbackOn() && configured(), find: (taskId) => dueCallback(taskId), describe: callbackInfo, call: callbackCall, snooze: callbackSnooze, settle: callbackSettle },
+  log,
+});
+
+// ---------- Calls that come in (phone on the USB cable) ----------
+// The app looks at the phone every two seconds. It rings: a window comes over everything, with
+// the prospect when the caller is one (by number; a WhatsApp call from a saved contact, by
+// name), « Répondre » (Space) and « Refuser ». Taken, on the laptop or on the phone itself:
+// the prospect's status window opens (an unknown caller is first added as a prospect).
+// Not taken: noted in the prospect's history, who goes to « À rappeler »; an unknown number
+// becomes a new prospect. Only what the phone says is written: rang, taken, or not.
+const incomingOn = () => config.usbCalls === true && config.incomingAlert !== false;
+const RING_SCAN_MS = Math.max(100, Number(process.env.CMCG_AGENT_RING_SCAN_MS) || 2000); // (the variable: tests)
+const RING_OFF_MS = 10 * 1000; // no phone answers: looked at less often
+const RING_STATUS = { new: "Nouveau", no_answer: "Sans réponse", callback: "À rappeler", contacted: "En discussion", booked: "RDV", visited: "Venu, pas inscrit", registered: "Inscrit", not_interested: "Pas intéressé", other_city: "Autre ville", not_qualified: "Non qualifié", wrong_number: "Numéro incorrect" };
+let ring = null; // the call that rings or runs: { kind, number, title, leadId, startedAt, taken, refused, quiet, talk, window }
+let ringLooking = false;
+let ringNextAt = 0;
+// The caller as a phone number of the list ("" when the phone gave none, or a name).
+function ringNumber(seen) {
+  const text = seen.kind === "sim" ? seen.number : /[a-z\u00c0-\u024f\u0600-\u06ff]/i.test(seen.title) ? "" : seen.title;
+  const digits = String(text || "").replace(/\D/g, "");
+  if (digits.length < 8) return "";
+  const check = Desk.phoneCheck(/^0\d{9}$/.test(digits) ? digits : `+${digits}`);
+  return check.error ? "" : check.phone;
+}
+const ringLead = (call) => {
+  const lead = call.leadId ? deskLeads().find((item) => item.id === call.leadId) : call.number ? leadByPhone(call.number) : leadByName(call.title);
+  return lead || null;
+};
+const ringChannel = (call) => (call.kind === "whatsapp" ? "wacall" : "call");
+const ringWho = (call, lead) => (lead ? lead.name || Desk.phoneLabel(lead) : call.number ? Desk.phoneDisplay(call.number) : call.title || "Numéro masqué");
+function ringStart(seen) {
+  const number = ringNumber(seen);
+  const call = { kind: seen.kind, number, title: number ? "" : String(seen.title || "").slice(0, 80), leadId: "", startedAt: Date.now(), taken: false, refused: false, quiet: 0, talk: 0, window: null };
+  const found = ringLead(call);
+  // Followed by a colleague on this PC: her window shows the number only, and nothing is written.
+  const lead = found && Desk.canSeeLead(found, actor()) ? found : null;
+  call.foreign = Boolean(found && !lead);
+  call.leadId = lead ? lead.id : "";
+  ring = call;
+  log(`incoming: a ${call.kind === "whatsapp" ? "WhatsApp" : "normal"} call rings (${lead ? "a prospect of the list" : number ? "a number that is not in the list" : call.title ? "a name that is not in the list" : "no number given"})`);
+  pushEvent("incoming", lead, { kind: call.kind, label: ringWho(call, lead), known: Boolean(lead) });
+  call.window = alerts.ring({
+    kind: call.kind, name: lead ? lead.name || "" : number ? "" : call.title, phone: lead ? Desk.phoneDisplay(number || Desk.phoneFor(lead, call.kind === "whatsapp" ? "wa" : "call")) : Desk.phoneDisplay(number),
+    status: lead ? RING_STATUS[lead.status] || "" : "", formation: lead ? lead.formation || "" : "", known: Boolean(lead), open: path.join(__dirname, "open.vbs"),
+  });
+  call.window.answer.then((answer) => ringAnswer(call, answer)).catch((error) => log(`incoming: ${error.message}`));
+}
+// What she answers in the window: the phone does it. Whether the call was really taken is read on the phone.
+async function ringAnswer(call, answer) {
+  if (ring !== call || call.taken) return;
+  const kind = String(answer).split(":")[0];
+  if (kind === "call") {
+    const result = await Adb.answerCall(homeDir(), call.kind);
+    log(`incoming: answer asked from the laptop: ${result.ok ? "the phone took the call" : result.message}`);
+    if (!result.ok && ring === call) pushEvent("incoming-problem", ringLead(call), { label: ringWho(call, ringLead(call)), message: result.message || "" });
+  } else if (kind === "close") {
+    call.refused = true;
+    const result = await Adb.declineCall(homeDir(), call.kind);
+    log(`incoming: refused from the laptop: ${result.ok ? "the phone cut the call" : result.message}`);
+    if (!result.ok) { call.refused = false; if (ring === call) pushEvent("incoming-problem", ringLead(call), { label: ringWho(call, ringLead(call)), message: result.message || "" }); }
+  } else if (kind === "hide") log("incoming: window hidden, the phone goes on ringing");
+}
+// The caller as a prospect: the one of the list, or a new one (an unknown caller). null when
+// it cannot be one (no number and no name, a colleague's prospect, a refusal of the list).
+function ringProspect(call, note) {
+  const known = ringLead(call);
+  if (known) return Desk.canSeeLead(known, actor()) ? { lead: known, created: false } : null;
+  if (call.foreign || (!call.number && !call.title)) return null;
+  try {
+    const result = Desk.createProspect(state, {
+      ...(call.number ? { phone: call.number } : { waName: call.title, name: call.title }),
+      channel: call.kind === "whatsapp" ? "WhatsApp" : "Appel entrant", receivedAt: new Date(call.startedAt).toISOString(), firstMessage: note,
+      clientRef: (call.number ? `call:${call.number}` : `wa-name:${fold(call.title)}`).slice(0, 64),
+    }, actor());
+    return { lead: result.lead, created: result.replay !== true };
+  } catch (error) { log(`incoming: the caller was not added (${error.status || "error"})`); return null; }
+}
+// The phone says the call runs: it was taken (from the window, or on the phone itself).
+function ringTaken(call) {
+  call.taken = true;
+  if (call.window) call.window.close();
+  const what = call.kind === "whatsapp" ? "Appel WhatsApp entrant" : "Appel entrant";
+  const found = ringProspect(call, `${what} à ${Desk.casaTime(call.startedAt)}`);
+  if (found) {
+    call.leadId = found.lead.id;
+    Desk.logIncoming(state, found.lead, { channel: ringChannel(call), answered: true }, actor());
+    save();
+  }
+  log(`incoming: the call was taken (${found ? (found.created ? "caller added as a prospect" : "a prospect of the list") : "nobody of the list"})`);
+  pushEvent("incoming-taken", found ? found.lead : null, { kind: call.kind, label: ringWho(call, found ? found.lead : null), created: Boolean(found && found.created) });
+}
+// The phone says nothing rings or runs any more.
+function ringOver(call) {
+  ring = null;
+  if (call.window) call.window.close();
+  if (call.taken) { log("incoming: the call is over"); pushEvent("incoming-over", ringLead(call), { kind: call.kind }); return; }
+  const what = `Appel ${call.kind === "whatsapp" ? "WhatsApp " : ""}${call.refused ? "refusé" : "manqué"}`;
+  const found = ringProspect(call, `${what} à ${Desk.casaTime(call.startedAt)}`);
+  if (found) {
+    // Someone new: a new prospect, with its « appeler maintenant » window. Someone of the list: « À rappeler ».
+    Desk.logIncoming(state, found.lead, { channel: ringChannel(call), answered: false, refused: call.refused, callback: !found.created }, actor());
+    save();
+    if (found.created && Desk.phoneFor(found.lead, "wa")) alerts.offer(found.lead.id);
+  }
+  log(`incoming: the call was ${call.refused ? "refused" : "missed"} (${found ? (found.created ? "caller added as a new prospect" : "prospect put in the callbacks") : "nobody of the list"})`);
+  pushEvent("incoming-missed", found ? found.lead : null, { kind: call.kind, label: ringWho(call, found ? found.lead : null), refused: call.refused, created: Boolean(found && found.created), noNumber: Boolean(found && !Desk.phoneFor(found.lead, "wa")) });
+}
+async function scanRing() {
+  if (ringLooking || Date.now() < ringNextAt) return;
+  if (!incomingOn() || !configured()) { if (ring) { const call = ring; ring = null; if (call.window) call.window.close(); } return; }
+  ringLooking = true;
+  try {
+    const seen = await Adb.incoming(homeDir());
+    const call = ring;
+    // The phone no longer answers (unplugged): nothing can be said of that call, and nothing is written.
+    if (seen.off) { ringNextAt = Date.now() + RING_OFF_MS; if (call) { ring = null; if (call.window) call.window.close(); log("incoming: the phone no longer answers, the call is left as it is"); } return; }
+    if (!call) { if (seen.state === "ringing") ringStart(seen); return; }
+    if (seen.state === "ringing") { call.quiet = 0; call.talk = 0; return; }
+    if (seen.state === "talking") {
+      call.quiet = 0;
+      call.talk += 1;
+      // A normal call: the phone says so itself. WhatsApp: seen twice, its call may linger a moment after it was cut.
+      if (!call.taken && !call.refused && (seen.kind === "sim" || call.talk >= 2)) ringTaken(call);
+      return;
+    }
+    call.quiet += 1;
+    if (call.quiet >= 2) ringOver(call);
+  } catch (error) { log(`incoming: ${error.message}`); }
+  finally { ringLooking = false; }
+}
 
 // ---------- WhatsApp listener ----------
 const listener = new Listener({
@@ -172,6 +540,13 @@ const listener = new Listener({
         const coded = Desk.setAdCode(state, existing, Capture.extractCode(message.body, codes()), actor(), { capture: "listener" });
         const result = Desk.recordRecontact(state, existing, { at: message.at, message: message.body, capture: "listener" }, actor());
         if (result.recorded || coded) save();
+        if (result.fresh) { // an old discussion who writes now: a new prospect, with its window
+          pushEvent("new", existing, { code: existing.adCode || "" });
+          hear(message, "new", existing);
+          alerts.offer(existing.id);
+          log("listener: an old discussion writes again: a new prospect");
+          return;
+        }
         if (result.recorded) pushEvent("recontact", existing);
         hear(message, result.recorded ? "recontact" : "known", existing);
         return;
@@ -183,6 +558,7 @@ const listener = new Listener({
       save();
       pushEvent("new", result.lead, { code: result.lead.adCode || "" });
       hear(message, "new", result.lead);
+      alerts.offer(result.lead.id);
       log("listener: new WhatsApp prospect captured");
       return;
     }
@@ -193,12 +569,36 @@ const listener = new Listener({
       const coded = Desk.setAdCode(state, byName, Capture.extractCode(message.body, codes()), actor(), { capture: "listener" });
       const result = Desk.recordRecontact(state, byName, { at: message.at, message: message.body, capture: "listener" }, actor());
       if (result.recorded || coded) save();
+      if (result.fresh) { // an old discussion who writes now: a new prospect
+        const numbered = Boolean(Desk.phoneFor(byName, "wa"));
+        pushEvent("new", byName, { code: byName.adCode || "", ...(numbered ? {} : { noNumber: true }) });
+        hear(message, numbered ? "new" : "new-name", byName);
+        if (numbered) alerts.offer(byName.id);
+        log("listener: an old discussion writes again: a new prospect");
+        return;
+      }
       if (result.recorded) pushEvent("recontact", byName);
       hear(message, result.recorded ? "recontact" : "known", byName);
       return;
     }
-    hear(message, "saved");
-    pushEvent("saved", null, { label: message.title });
+    // A name, no number, and nobody of that name in the list: someone who writes without
+    // showing her number (a WhatsApp user name), or a contact saved in the phone. She becomes
+    // a prospect under that name; the agent asks for the number and types it in « Téléphone ».
+    // No « appeler maintenant » window: there is nothing to dial yet.
+    try {
+      const result = Desk.createProspect(state, {
+        waName: message.title, name: message.title, channel: "WhatsApp", adCode: Capture.extractCode(message.body, codes()),
+        receivedAt: message.at, firstMessage: message.body, capture: "listener", clientRef: `wa-name:${fold(message.title)}`.slice(0, 80),
+      }, actor());
+      save();
+      pushEvent("new", result.lead, { code: result.lead.adCode || "", noNumber: true });
+      hear(message, "new-name", result.lead);
+      log("listener: new WhatsApp prospect captured (a name, no number yet)");
+    } catch (error) { // (a name already followed by someone else, …): listed, as before
+      hear(message, "saved");
+      pushEvent("saved", null, { label: message.title });
+      log(`listener: name-only message not added (${error.status || "error"})`);
+    }
   },
 });
 let listenerPaused = Boolean(state.listener.paused);
@@ -617,7 +1017,7 @@ async function handleDesk(req, res, url, session) {
       else if (method === "POST" && kind === "tap") result = Desk.logTap(state, lead, String(body.channel || ""), who, { template: String(body.template || ""), label: String(body.label || "") });
       if (!result) return send(res, 404, { error: "Route inconnue" });
       save();
-      return send(res, 200, { ...view(lead), info: result.info || "", suggestion: result.suggestion || null, fitCheck: result.fit || null, changed: result.changed || [] });
+      return send(res, 200, { ...view(result.joined ? result.lead : lead), info: result.info || "", suggestion: result.suggestion || null, fitCheck: result.fit || null, changed: result.changed || [], ...(result.joined ? { removedId: result.removedId } : {}) });
     }
     const taskMatch = sub.match(/^\/tasks\/([\w-]{1,80})$/);
     if (taskMatch && method === "POST") {
@@ -653,6 +1053,8 @@ async function handleAgent(req, res, url, session) {
   const pathName = url.pathname;
   if (method === "GET" && pathName === "/api/agent/status") {
     const since = String(url.searchParams.get("since") || "");
+    if (url.searchParams.get("busy") === "1") { if (pageBusy.until < Date.now()) pageBusy.since = Date.now(); pageBusy.until = Date.now() + 12 * 1000; }
+    else pageBusy.until = 0;
     return send(res, 200, {
       configured: configured(),
       agent: config.agent || null,
@@ -670,10 +1072,13 @@ async function handleAgent(req, res, url, session) {
       backup: { dir: backupStatus.dir, lastAt: backupStatus.lastAt, lastError: backupStatus.lastError },
       media: Media.list(mediaDir()),
       mediaDir: mediaDir(),
+      locationVideo: Media.videoInfo(state.locationVideo),
       heard: heard.slice(-30).reverse(),
       seen: listener.seen,
       captureArea: Boolean(Winshot.cleanArea(state.capture.area)),
       usbCalls: config.usbCalls === true,
+      usbMessages: config.usbMessages !== false, // with the phone on: messages leave through it too, unless switched back to WhatsApp on this PC
+      alert: { on: alertOn(), ...alerts.status(), sound: alertSound(), stats: alertStats(), ranking: alertBoard(), callback: { on: callbackOn() }, incoming: { on: config.incomingAlert !== false, ringing: Boolean(ring) } },
     });
   }
   if (method === "GET" && pathName === "/api/agent/report-preview") {
@@ -684,11 +1089,13 @@ async function handleAgent(req, res, url, session) {
   // Updates come from the project's GitHub releases, never from the CRM server (lib/update.js).
   if (method === "GET" && pathName === "/api/agent/update") {
     const { note, ...found } = await Update.check();
+    if (found.error) log(`update check: ${found.error}`);
     return send(res, 200, found);
   }
   if (method === "POST" && pathName === "/api/agent/update/install") {
     save({ report: false }); // everything on disk before the installer stops this server
     const result = await Update.install(homeDir());
+    log(`update install: ${result.ok ? `version ${result.version} handed to its installer` : result.error}`);
     return send(res, result.ok ? 200 : 409, result);
   }
   if (method === "GET" && pathName === "/api/agent/backup") {
@@ -699,8 +1106,10 @@ async function handleAgent(req, res, url, session) {
   }
   if (method === "GET" && pathName === "/api/agent/reminders") {
     if (!configured()) return send(res, 200, { reminders: [] });
-    const jobs = Desk.collectReminders(state, Date.now(), { agentId: who.agentId });
-    if (jobs.length) save({ report: false });
+    scanCallbacks(); // a callback whose time has come has its own window
+    const found = Desk.collectReminders(state, Date.now(), { agentId: who.agentId });
+    if (found.length) save({ report: false });
+    const jobs = found.filter((job) => !(job.kind === "due" && callbackWindowFor(job.taskId)));
     return send(res, 200, { reminders: jobs.map((job) => ({ title: job.title, body: job.body, leadId: job.leadId, kind: job.kind })) });
   }
   if (method === "POST" && pathName === "/api/agent/media") { // raw file bytes, not JSON
@@ -781,9 +1190,24 @@ async function handleAgent(req, res, url, session) {
   if (pathName === "/api/agent/quick" || pathName.startsWith("/api/agent/quick/")) {
     if (!who.agentId) return send(res, 409, { error: "Ouvrez d'abord le compte d'un agent." });
     if (!Array.isArray(state.quickMessages)) state.quickMessages = [];
-    const mine = () => state.quickMessages.filter((item) => item.agentId === who.agentId).sort((a, b) => String(a.label).localeCompare(String(b.label), "fr"));
+    // Her own order (hers and the centre's messages), as she arranged them in « Messages
+    // rapides ». A message she has not placed yet comes after, by name.
+    if (!state.quickOrder || typeof state.quickOrder !== "object" || Array.isArray(state.quickOrder)) state.quickOrder = {};
+    const order = () => (Array.isArray(state.quickOrder[who.agentId]) ? state.quickOrder[who.agentId] : []);
+    const mine = () => {
+      const rank = new Map(order().map((id, index) => [id, index]));
+      const at = (item) => (rank.has(item.id) ? rank.get(item.id) : Number.MAX_SAFE_INTEGER);
+      return state.quickMessages.filter((item) => item.agentId === who.agentId).sort((a, b) => (at(a) - at(b)) || String(a.label).localeCompare(String(b.label), "fr"));
+    };
+    const answer = () => ({ messages: mine(), order: order() });
     const line = (value, max) => String(value ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").trim().slice(0, max);
-    if (method === "GET" && pathName === "/api/agent/quick") return send(res, 200, { messages: mine() });
+    if (method === "GET" && pathName === "/api/agent/quick") return send(res, 200, answer());
+    if (method === "POST" && pathName === "/api/agent/quick/order") {
+      if (!Array.isArray(body.ids)) return send(res, 400, { error: "Ordre illisible." });
+      state.quickOrder[who.agentId] = [...new Set(body.ids.map((id) => String(id ?? "")).filter((id) => /^[\w-]{1,80}$/.test(id)))].slice(0, 200);
+      save({ report: false });
+      return send(res, 200, answer());
+    }
     if (method === "POST" && pathName === "/api/agent/quick") {
       const label = line(body.label, 60).replace(/\n/g, " ");
       const text = line(body.text, 2000);
@@ -796,15 +1220,16 @@ async function handleAgent(req, res, url, session) {
       if (existing) Object.assign(existing, { label, text, files, updatedAt: at });
       else state.quickMessages.push({ id: `qm_${crypto.randomBytes(6).toString("hex")}`, agentId: who.agentId, label, text, files, createdAt: at, updatedAt: at });
       save({ report: false });
-      return send(res, 200, { messages: mine() });
+      return send(res, 200, answer());
     }
     const quickMatch = pathName.match(/^\/api\/agent\/quick\/(qm_[a-f0-9]{12})$/);
     if (method === "DELETE" && quickMatch) {
       const before = state.quickMessages.length;
       state.quickMessages = state.quickMessages.filter((item) => !(item.id === quickMatch[1] && item.agentId === who.agentId));
       if (state.quickMessages.length === before) return send(res, 404, { error: "Message introuvable." });
+      if (order().includes(quickMatch[1])) state.quickOrder[who.agentId] = order().filter((id) => id !== quickMatch[1]);
       save({ report: false });
-      return send(res, 200, { messages: mine() });
+      return send(res, 200, answer());
     }
     return send(res, 404, { error: "Route inconnue" });
   }
@@ -815,6 +1240,18 @@ async function handleAgent(req, res, url, session) {
   }
   if (method === "POST" && pathName === "/api/agent/media/clipboard") return send(res, 200, { items: await Media.toClipboard(mediaDir(), body.ids) });
   if (method === "POST" && pathName === "/api/agent/media/open") { Media.openFolder(Media.ensureFolder(mediaDir())); return send(res, 200, { ok: true }); }
+  // The location video: one file of this PC, linked by its path (typed, or chosen in Windows' own window).
+  if (method === "POST" && pathName === "/api/agent/location-video") {
+    let chosen = body.path;
+    if (body.pick === true) {
+      chosen = await Media.pickVideo(state.locationVideo ? path.dirname(state.locationVideo) : mediaDir());
+      if (!chosen) return send(res, 200, { cancelled: true, locationVideo: Media.videoInfo(state.locationVideo) });
+    }
+    state.locationVideo = Media.linkVideo(chosen);
+    save({ report: false });
+    log(`location video: ${state.locationVideo ? "linked" : "unlinked"}`);
+    return send(res, 200, { locationVideo: Media.videoInfo(state.locationVideo) });
+  }
   if (method === "POST" && pathName === "/api/agent/media/folder") {
     state.mediaDir = Media.ensureFolder(String(body.path || "").trim());
     save({ report: false });
@@ -828,6 +1265,15 @@ async function handleAgent(req, res, url, session) {
     if (!item) return send(res, 404, { error: "Message trop ancien : ajoutez le prospect à la main." });
     const phone = Desk.phoneCheck(body.phone);
     if (!phone.phone || phone.error) return send(res, 400, { error: phone.error || "Numéro invalide." });
+    // Already a prospect under her WhatsApp name: the number goes on that file (never a second one).
+    const named = item.leadId ? mine(item.leadId, who) : null;
+    if (named && !Desk.phoneFor(named, "wa")) {
+      const result = Desk.editProspect(state, named, { phone: body.phone, rev: named.rev }, who);
+      item.outcome = "added";
+      item.leadId = result.lead.id;
+      save();
+      return send(res, 200, { leadId: result.lead.id, existing: result.joined === true });
+    }
     const existing = leadByPhone(phone.phone);
     if (existing) {
       if (item.code) Desk.setAdCode(state, existing, item.code, who, { capture: "listener" });
@@ -846,6 +1292,59 @@ async function handleAgent(req, res, url, session) {
     save();
     return send(res, 200, { leadId: result.lead.id, existing: false });
   }
+  // « Nouveau prospect : appeler maintenant » : on or off for this PC, and a try of the window
+  // (the try calls nobody, whatever is answered).
+  if (method === "POST" && pathName === "/api/agent/alert") {
+    config.newLeadAlert = body.on === true;
+    store.writeConfig(config);
+    changedAt = Date.now();
+    log(`new prospect window: ${alertOn() ? "on" : "off"}`);
+    return send(res, 200, { on: alertOn() });
+  }
+  // Its sound: the app's own, one sound file of this PC (chosen in Windows' own window, or its path), or none.
+  if (method === "POST" && pathName === "/api/agent/alert/sound") {
+    let chosen = body.none === true ? Alert.NO_SOUND : body.builtin === true ? "" : body.path;
+    if (body.pick === true) {
+      const linked = Alert.soundInfo(state.alertSound);
+      chosen = await Media.pickFile({ startDir: linked.kind === "file" ? path.dirname(linked.path) : "", title: "CMCG Agent - choose the sound of a new lead", label: "Sounds", exts: Alert.SOUND_EXTS });
+      if (!chosen) return send(res, 200, { cancelled: true, sound: alertSound() });
+    }
+    state.alertSound = Alert.linkSound(chosen);
+    save({ report: false });
+    log(`new prospect window: sound ${alertSound().kind}`);
+    return send(res, 200, { sound: alertSound() });
+  }
+  // « C'est l'heure de rappeler » : on or off for this PC, and a try of the window (it calls nobody and moves no callback).
+  if (method === "POST" && pathName === "/api/agent/alert/callback") {
+    config.callbackAlert = body.on === true;
+    store.writeConfig(config);
+    changedAt = Date.now();
+    log(`callback window: ${callbackOn() ? "on" : "off"}`);
+    return send(res, 200, { on: callbackOn() });
+  }
+  // « Appel entrant » : on or off for this PC (it needs the phone on the USB cable), and a try of the window (nothing is answered).
+  if (method === "POST" && pathName === "/api/agent/alert/incoming") {
+    config.incomingAlert = body.on === true;
+    store.writeConfig(config);
+    changedAt = Date.now();
+    log(`incoming call window: ${config.incomingAlert !== false ? "on" : "off"}`);
+    return send(res, 200, { on: config.incomingAlert !== false });
+  }
+  if (method === "POST" && pathName === "/api/agent/alert/incoming/test") {
+    const answer = await alerts.test({ kind: "sim", name: "Prospect d'essai", phone: "06 00 00 00 00", status: "À rappeler", formation: "", known: true, open: path.join(__dirname, "open.vbs") }, "incoming");
+    log(`incoming call window: test (${answer})`);
+    return send(res, 200, { answer });
+  }
+  if (method === "POST" && pathName === "/api/agent/alert/callback/test") {
+    const at = Date.now() - 20 * 1000;
+    const answer = await alerts.test({ name: "Prospect d'essai", phone: "06 00 00 00 00", code: "", formation: "", dueAt: new Date(at).toISOString(), time: Desk.casaTime(at),
+      note: "Rappeler à cette heure : il veut les prix", usb: config.usbCalls === true, channel: "whatsapp", alt: config.usbCalls === true }, "callback");
+    return send(res, 200, { answer });
+  }
+  if (method === "POST" && pathName === "/api/agent/alert/test") {
+    const answer = await alerts.test({ name: "Prospect d'essai", phone: "06 00 00 00 00", code: "", message: "Bonjour, je voudrais des informations sur vos formations.", at: new Date().toISOString(), usb: config.usbCalls === true });
+    return send(res, 200, { answer });
+  }
   // Calls through the phone on the USB cable (lib/adb.js): the PC dials, the phone talks.
   if (method === "GET" && pathName === "/api/agent/usb") return send(res, 200, { on: config.usbCalls === true, ...(await Adb.status(homeDir())) });
   if (method === "POST" && pathName === "/api/agent/usb") {
@@ -854,6 +1353,14 @@ async function handleAgent(req, res, url, session) {
     store.writeConfig(config);
     changedAt = Date.now();
     return send(res, 200, { on: config.usbCalls, ...(await Adb.status(homeDir())) });
+  }
+  // Messages (texts, files, the message of an RDV) through the phone too, or through WhatsApp on this PC.
+  if (method === "POST" && pathName === "/api/agent/usb/messages") {
+    config.usbMessages = body.on === true;
+    store.writeConfig(config);
+    changedAt = Date.now();
+    log(`messages: ${config.usbMessages ? "through the phone" : "through WhatsApp on this PC"}`);
+    return send(res, 200, { on: config.usbMessages });
   }
   if (method === "POST" && pathName === "/api/agent/usb/hangup") {
     const result = await Adb.hangUp(homeDir());
@@ -866,15 +1373,17 @@ async function handleAgent(req, res, url, session) {
     const lead = mine(body.leadId, who);
     if (!lead) return send(res, 404, { error: "Prospect introuvable." });
     if (lead.doNotContact) return send(res, 409, { error: "Ce prospect ne veut plus être contacté." });
+    const number = numberOf(res, lead, "wa");
+    if (!number) return;
     if (pathName.endsWith("/location")) {
-      const result = await Adb.sendLocation(homeDir(), lead.phone);
+      const result = await Adb.sendLocation(homeDir(), number);
       if (result.sent) { Desk.logTap(state, lead, "whatsapp", who, { template: "position" }); save({ report: true }); }
       log(`usb location: ${result.sent ? "sent by the phone" : result.message || "not sent"}`);
       return send(res, 200, { ...result, ...(result.sent ? Desk.leadDetail(state, lead, who) : {}) });
     }
     const action = ["start", "pause", "resume", "send", "cancel"].includes(body.action) ? body.action : "";
     if (!action) return send(res, 400, { error: "Action inconnue." });
-    const result = await Adb.voice(homeDir(), lead.phone, action);
+    const result = await Adb.voice(homeDir(), number, action);
     // The recording belongs to the prospect it was started for, whatever window asks to send it.
     if (action === "start" && result.state === "recording") usbVoiceLead = lead.id;
     const owner = (result.state === "sent" && usbVoiceLead && mine(usbVoiceLead, who)) || lead;
@@ -887,8 +1396,22 @@ async function handleAgent(req, res, url, session) {
     const lead = mine(body.leadId, who);
     if (!lead) return send(res, 404, { error: "Prospect introuvable." });
     if (lead.doNotContact) return send(res, 409, { error: "Ce prospect ne veut plus être contacté." });
-    const result = body.whatsapp === true ? await Adb.openWhatsApp(homeDir(), lead.phone) : await Adb.dial(homeDir(), lead.phone);
+    // A WhatsApp call goes to her WhatsApp number, a normal call to her call number.
+    const number = numberOf(res, lead, body.whatsapp === true ? "wa" : "call");
+    if (!number) return;
+    const result = body.whatsapp === true ? await Adb.openWhatsApp(homeDir(), number) : await Adb.dial(homeDir(), number);
     log(`usb ${body.whatsapp === true ? "whatsapp" : "call"}: ${result.ok ? "sent to the phone" : result.message}`);
+    return send(res, 200, result);
+  }
+  // « Discussion »: the chat on the phone's screen, and nothing else (the agent reads and writes there).
+  if (method === "POST" && pathName === "/api/agent/usb/chat") {
+    const lead = mine(body.leadId, who);
+    if (!lead) return send(res, 404, { error: "Prospect introuvable." });
+    if (lead.doNotContact) return send(res, 409, { error: "Ce prospect ne veut plus être contacté." });
+    const number = numberOf(res, lead, "wa");
+    if (!number) return;
+    const result = await Adb.openChat(homeDir(), number);
+    log(`usb chat: ${result.ok ? "opened on the phone" : result.message}`);
     return send(res, 200, result);
   }
   // One-click WhatsApp call: the number comes from the local lead, never from the page.
@@ -898,8 +1421,10 @@ async function handleAgent(req, res, url, session) {
     if (lead.doNotContact) return send(res, 409, { error: "Ce prospect ne veut plus être contacté." });
     // A contact saved in WhatsApp under another name: the chat name seen when the
     // app first recognised it is kept on this laptop (never reported), for next time.
+    const number = numberOf(res, lead, "wa");
+    if (!number) return;
     state.waNames = state.waNames || {};
-    const { chat, ...result } = await WaCall.callWhatsApp({ phone: lead.phone, name: lead.name, known: state.waNames[lead.id] || "", dryRun: body.test === true });
+    const { chat, ...result } = await WaCall.callWhatsApp({ phone: number, name: lead.name, known: state.waNames[lead.id] || "", dryRun: body.test === true });
     if (chat && (result.called || result.confirmed) && state.waNames[lead.id] !== chat) { state.waNames[lead.id] = chat; save({ report: false }); }
     log(`wacall: ${result.called ? `called (${result.verified})` : `not called (${result.reason}${result.verified ? `, ${result.verified}` : ""})`}`);
     return send(res, 200, result);
@@ -911,8 +1436,9 @@ async function handleAgent(req, res, url, session) {
     const lead = mine(body.leadId, who);
     if (!lead) return send(res, 404, { error: "Prospect introuvable." });
     if (lead.adCode) return send(res, 200, { code: lead.adCode, applied: false, message: `Ce prospect a déjà le code pub ${lead.adCode}.` });
+    if (!Desk.phoneFor(lead, "wa")) return send(res, 200, { code: "", applied: false, message: Desk.NO_NUMBER });
     state.waNames = state.waNames || {};
-    const { chat, lines, ...result } = await WaCall.readChat({ phone: lead.phone, name: lead.name, known: state.waNames[lead.id] || "" });
+    const { chat, lines, ...result } = await WaCall.readChat({ phone: Desk.phoneFor(lead, "wa"), name: lead.name, known: state.waNames[lead.id] || "" });
     const code = result.read ? Capture.refCode(lines.join("\n"), codes(), { ocr: true }) : "";
     const applied = Boolean(code) && Desk.setAdCode(state, lead, code, who, { capture: "chat" });
     const learned = result.read && chat && state.waNames[lead.id] !== chat;
@@ -926,18 +1452,40 @@ async function handleAgent(req, res, url, session) {
   // The RDV confirmation, sent by the app itself in WhatsApp: the text, then the
   // centre's files. The number comes from the local lead; the chat is verified on
   // screen before any key is pressed (wacall.ps1 -Send).
-  if (method === "POST" && pathName === "/api/agent/wasend") {
+  // A message (text, files of the media folder, location video) through WhatsApp on this PC
+  // (/wasend) or through the phone on the USB cable (/usb/message): same checks, same history.
+  if (method === "POST" && (pathName === "/api/agent/wasend" || pathName === "/api/agent/usb/message")) {
+    const byPhone = pathName === "/api/agent/usb/message";
     const lead = mine(body.leadId, who);
     if (!lead) return send(res, 404, { error: "Prospect introuvable." });
     if (lead.doNotContact) return send(res, 409, { error: "Ce prospect ne veut plus être contacté." });
+    const number = numberOf(res, lead, "wa");
+    if (!number) return;
     const ids = Array.isArray(body.fileIds) ? body.fileIds.slice(0, 5).map(String) : [];
     const items = ids.length ? Media.resolve(mediaDir(), ids) : [];
     const big = items.find((item) => item.tooBig);
     if (big) return send(res, 413, { error: `« ${big.name} » dépasse 100 Mo : WhatsApp le refusera.` });
+    // « Vidéo de localisation »: the file linked on this PC, after the others. Not linked
+    // or gone: nothing leaves at all (a text that announces a video without it is worse).
+    const paths = items.map((item) => item.path);
+    if (body.locationVideo === true) {
+      const video = Media.videoToSend(state.locationVideo);
+      if (!paths.some((file) => file.toLowerCase() === video.path.toLowerCase())) paths.push(video.path);
+    }
+    if (byPhone) {
+      // The files stay on this PC: each is copied to the phone over the cable and shared to
+      // this prospect's chat by WhatsApp itself. Nothing is picked in the phone's gallery.
+      if (!String(body.text || "").trim() && !paths.length) return send(res, 400, { error: "Rien à envoyer." });
+      const result = await Adb.sendMessage(homeDir(), number, { text: String(body.text || ""), files: paths });
+      if (result.sent) Desk.logTap(state, lead, "whatsapp", who, { template: String(body.template || ""), label: String(body.label || ""), auto: { text: result.text, files: result.files, filesSeen: result.filesSeen, via: "phone" } });
+      save({ report: result.sent === true });
+      log(`usb message: ${result.sent ? `sent by the phone (text ${result.text}, files ${result.files}/${paths.length})${result.message ? `, then stopped at ${result.stage || "?"}` : ""}` : `not sent (${result.message || "?"})`}`);
+      return send(res, 200, { ...result, verified: "phone", ...(result.sent ? Desk.leadDetail(state, lead, who) : {}) });
+    }
     state.waNames = state.waNames || {};
     const { chat, ...result } = await WaCall.sendWhatsApp({
-      phone: lead.phone, name: lead.name, known: state.waNames[lead.id] || "", text: String(body.text || ""),
-      files: items.map((item) => item.path), dryRun: body.test === true,
+      phone: number, name: lead.name, known: state.waNames[lead.id] || "", text: String(body.text || ""),
+      files: paths, dryRun: body.test === true,
     });
     if (chat && (result.sent || result.confirmed)) state.waNames[lead.id] = chat;
     if (result.sent) Desk.logTap(state, lead, "whatsapp", who, { template: String(body.template || ""), label: String(body.label || ""), auto: { text: result.text, files: result.files, filesSeen: result.filesSeen } });
@@ -962,6 +1510,9 @@ async function handleAgent(req, res, url, session) {
       return send(res, 409, { error: `Cette clé appartient à ${fresh.agent.name}, mais ce PC contient les prospects de ${config.agent.name}. Utilisez la clé de ${config.agent.name}.` });
     }
     await connectTo(crmUrl, key, fresh, firstAdmin ? await Auth.hashPassword(body.adminPassword) : null);
+    // Another CRM or key: its ranking, asked now.
+    Object.assign(rankingStatus, { rows: [], day: "", at: "", error: "", crm: null, retryAt: 0 });
+    scheduleRanking(0);
     const payload = { ok: true, agent: config.agent, report: reportStatus };
     // Whoever connected this PC is its admin in this window.
     if (!session) return startSession(res, { role: "admin", username: Auth.ADMIN, name: "Admin", agentId: activeAgentId() }, 200, payload);
@@ -969,6 +1520,8 @@ async function handleAgent(req, res, url, session) {
   }
   if (method === "POST" && pathName === "/api/agent/sync") {
     await refreshConfig();
+    rankingStatus.retryAt = 0; // asked by hand: the ranking too, even from a CRM that did not have it a moment ago
+    scheduleRanking(0);
     const report = await sendReport();
     return send(res, 200, { report, sync: await runSync() });
   }
@@ -1101,7 +1654,7 @@ server.listen(PORT, HOST, () => {
   // The listener starts once the app is connected: before that there is no agent
   // to give prospects to, and its first run picks up the last 12 hours anyway.
   if (!listenerPaused && configured()) listener.start();
-  if (configured()) refreshConfig().then(() => sendReport()).catch(() => {});
+  if (configured()) refreshConfig().then(() => sendReport()).then(() => sendRanking()).catch(() => {});
   // The day's backup files: now, then every hour (rewritten only after a change).
   writeDailyBackup();
   setInterval(() => writeDailyBackup(), 60 * 60 * 1000).unref();
@@ -1113,6 +1666,9 @@ server.listen(PORT, HOST, () => {
   scheduleSync(30 * 1000);
   // Both do nothing until the app is connected to the CRM.
   setInterval(() => { sendReport().catch(() => {}); }, Math.max(1, Number(config.reportEveryMinutes || 5)) * 60 * 1000).unref();
+  setInterval(() => { sendRanking().catch(() => {}); }, RANKING_EVERY_MS).unref();
+  setTimeout(() => { scanCallbacks(); setInterval(scanCallbacks, CALLBACK_SCAN_MS).unref(); }, CALLBACK_START_MS).unref();
+  setInterval(() => { scanRing().catch(() => {}); }, RING_SCAN_MS).unref();
   setInterval(() => { refreshConfig().catch(() => {}); }, 60 * 60 * 1000).unref();
 });
 

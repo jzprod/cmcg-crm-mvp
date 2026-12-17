@@ -1540,7 +1540,7 @@ async function handleDeskApi(req, res, url, state, context) {
       else if (method === "POST" && sub === "registration") result = Desk.verifyRegistration(state, lead, body, actor);
       if (!result) return json(res, 404, { error: "Route inconnue" });
       await save();
-      return json(res, 200, { ...view(lead), info: result.info || "", suggestion: result.suggestion || null, fitCheck: result.fit || null, changed: result.changed || [] });
+      return json(res, 200, { ...view(result.joined ? result.lead : lead), info: result.info || "", suggestion: result.suggestion || null, fitCheck: result.fit || null, changed: result.changed || [], ...(result.joined ? { removedId: result.removedId } : {}) });
     }
     const taskMatch = path.match(/^\/tasks\/([\w-]{1,80})$/);
     if (taskMatch && method === "POST") {
@@ -1608,6 +1608,21 @@ async function handleAgentAppApi(req, res, url) {
         if (target !== agent) agent.appKeyLastUsedAt = target.appKeyLastUsedAt;
         await storage.write(state);
         return json(res, 200, { ok: true, ...result });
+      } finally {
+        release();
+      }
+    }
+    // « Appeler maintenant » : the laptop's counts for its agents; the day's rows of every agent come back.
+    if (method === "POST" && url.pathname === "/api/agent-app/ranking") {
+      const body = await parseBody(req);
+      const release = await acquireMutationLock();
+      try {
+        const state = await storage.read();
+        const agent = AgentReports.agentForKey(state, key);
+        if (!agent) return json(res, 401, { error: "Clé de l'application invalide ou révoquée." });
+        const { changed, ...result } = AgentReports.applyCallNow(state, agent, body);
+        if (changed) await storage.write(state);
+        return json(res, 200, result);
       } finally {
         release();
       }

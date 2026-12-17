@@ -120,11 +120,17 @@
   // the USB cable (laptop app). It never appears in the text.
   const POSITION = /\{position\}/;
   const hasPosition = (text) => POSITION.test(String(text || ""));
+  // {video_localisation}: a thing to send too, the video file linked on the agent's laptop
+  // (⚙ > Location video). It leaves from the laptop, never from the phone's gallery.
+  // ({video} is something else: the link written in the text.)
+  const VIDEO_FILE = /\{video_localisation\}/;
+  const hasVideo = (text) => VIDEO_FILE.test(String(text || ""));
+  const ATTACHED = /[ \t]*\{(?:position|video_localisation)\}[ \t]*/g;
   function render(text, vars = {}) {
     const lines = [];
     String(text || "").split("\n").forEach((raw) => {
-      const line = raw.replace(/[ \t]*\{position\}[ \t]*/g, " ");
-      if (hasPosition(raw) && !line.trim()) return;
+      const line = raw.replace(ATTACHED, " ");
+      if ((hasPosition(raw) || hasVideo(raw)) && !line.trim()) return;
       let missing = false;
       const filled = line.replace(/\{(\w+)\}/g, (all, key) => {
         if (!VARIABLES.includes(key)) return all;
@@ -168,5 +174,5 @@
     return key ? (messages || []).find((item) => item.when === key) || null : null;
   }
 
-  return { SITUATIONS, VARIABLES, DEFAULT_MESSAGES, MAX_FILES, normalizeCenter, normalizeMessages, normalizeFiles, matchFiles, rdvParts, rdvLabel, varsFor, render, hasPosition, situation, suggest };
+  return { SITUATIONS, VARIABLES, DEFAULT_MESSAGES, MAX_FILES, normalizeCenter, normalizeMessages, normalizeFiles, matchFiles, rdvParts, rdvLabel, varsFor, render, hasPosition, hasVideo, situation, suggest };
 }));

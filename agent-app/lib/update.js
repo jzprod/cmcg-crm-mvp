@@ -37,19 +37,36 @@ function verified(note) {
     || !Number.isInteger(note.size) || note.size <= 0 || note.size > MAX_ZIP || typeof note.sig !== "string") return false;
   try { return crypto.verify(null, Buffer.from(signedText(note)), publicKey(), Buffer.from(note.sig, "base64")); } catch { return false; }
 }
-async function get(url, ms) {
-  const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(ms), headers: { "User-Agent": "cmcg-agent-updater" } });
-  return response;
+// A slow first connection, or one dropped on the way, is not « no Internet »: three
+// tries, each with its own time limit, and what was read is part of the try.
+// { status, ok, body } — or throws the last failure, whose reason goes to the log.
+const TRIES = 3;
+async function get(url, ms, binary = false) {
+  let last;
+  for (let attempt = 1; attempt <= TRIES; attempt += 1) {
+    try {
+      const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(ms), headers: { "User-Agent": "cmcg-agent-updater" } });
+      if (response.status >= 500 && attempt < TRIES) throw new Error(`answered ${response.status}`); // the site stumbles: once more
+      const body = response.ok ? (binary ? Buffer.from(await response.arrayBuffer()) : await response.text()) : null;
+      return { status: response.status, ok: response.ok, body };
+    } catch (error) {
+      last = error;
+      if (attempt < TRIES) await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+    }
+  }
+  throw last;
 }
+// Why it failed, in a word for the log and the screen (ENOTFOUND, ETIMEDOUT, TimeoutError…).
+const why = (error) => String((error && error.cause && (error.cause.code || error.cause.name)) || (error && (error.code || error.name)) || "unknown").replace(/[^\w .-]/g, "").slice(0, 40);
 // { current, latest, newer, notes, publishedAt, size } — or { current, error }.
 async function check() {
   const now = current();
   let response;
-  try { response = await get(`${base()}/latest/download/${NOTE}`, 15000); } catch { return { current: now, error: "No connection to the update site. Check the Internet connection and try again." }; }
+  try { response = await get(`${base()}/latest/download/${NOTE}`, 20000); } catch (error) { return { current: now, error: `No connection to the update site after ${TRIES} tries (${why(error)}). Check the Internet connection and try again.` }; }
   if (response.status === 404) return { current: now, latest: now, newer: false, none: true };
   if (!response.ok) return { current: now, error: `The update site answered ${response.status}. Try again later.` };
   let note = null;
-  try { note = JSON.parse((await response.text()).slice(0, 20000)); } catch { /* refused below */ }
+  try { note = JSON.parse(String(response.body).slice(0, 20000)); } catch { /* refused below */ }
   if (!verified(note)) return { current: now, error: "The update note is not signed by CMCG: nothing was downloaded." };
   return { current: now, latest: note.version, newer: compare(note.version, now) > 0, notes: String(note.notes || "").slice(0, 600), publishedAt: String(note.publishedAt || "").slice(0, 30), size: note.size, note };
 }
@@ -65,10 +82,10 @@ async function install(home, { dryRun = process.env.CMCG_AGENT_UPDATE_DRYRUN ===
   fs.mkdirSync(dir, { recursive: true });
   let bytes;
   try {
-    const response = await get(`${base()}/download/agent-v${note.version}/${ZIP}`, 180000);
+    const response = await get(`${base()}/download/agent-v${note.version}/${ZIP}`, 180000, true);
     if (!response.ok) return { ok: false, error: `The download failed (${response.status}). Try again later.` };
-    bytes = Buffer.from(await response.arrayBuffer());
-  } catch { return { ok: false, error: "The download was interrupted. Check the Internet connection and try again." }; }
+    bytes = response.body;
+  } catch (error) { return { ok: false, error: `The download was interrupted after ${TRIES} tries (${why(error)}). Check the Internet connection and try again.` }; }
   if (bytes.length !== note.size || crypto.createHash("sha256").update(bytes).digest("hex") !== note.sha256) {
     return { ok: false, error: "The downloaded file does not match the signed version: nothing was installed." };
   }

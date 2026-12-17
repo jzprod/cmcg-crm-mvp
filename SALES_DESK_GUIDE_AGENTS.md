@@ -16,6 +16,10 @@ Si le numéro existe déjà, un cadre s'affiche : **pas de doublon**.
 - S'il est suivi par une collègue, prévenez le responsable.
 - Si la personne est déjà étudiante, vous pouvez quand même l'ajouter pour une autre formation.
 
+**Pas de numéro ?** Si la personne vous écrit sur WhatsApp sous un nom, sans montrer son numéro, tapez son **nom WhatsApp** à la place du téléphone. Dans l'application CMCG Agent, ces personnes sont ajoutées toutes seules : leur nom s'affiche en vert dans la colonne Téléphone, avec le bouton **N° à demander**. Demandez-lui son numéro dans WhatsApp, puis tapez-le dans cette case.
+
+**Deux numéros ?** Le petit bouton rond dans la case du téléphone ouvre **Ses numéros** : ajoutez le deuxième numéro, puis cliquez sur **WhatsApp** ou **Appel normal** sur la bonne ligne. L'application appelle et écrit ensuite au bon numéro.
+
 Pour corriger une case, cliquez dessus et tapez : c'est enregistré automatiquement. **Ctrl+Z** ou le bouton **Annuler** défait votre dernière modification.
 
 ### Les cartes en haut, le mode focus et la flamme
@@ -27,6 +31,7 @@ Pour corriger une case, cliquez dessus et tapez : c'est enregistré automatiquem
 - **Intro envoyée** (pastille verte avec une bulle cochée) : vous avez déjà envoyé votre message ou votre vocal de présentation à ce prospect sur WhatsApp, et vous attendez sa réponse. **Ne lui écrivez pas une deuxième fois.** Le prospect quitte « À contacter » et se range dans la carte **Intro WhatsApp** ; un petit ✓ vert apparaît aussi sur son bouton WhatsApp. Après 24 h sans réponse, la pastille devient orange (« Intro sans réponse ») et le prospect revient dans « À contacter » : appelez-le.
 - **A répondu sur WhatsApp** (pastille verte foncée) : dans l'application CMCG Agent, quand sa réponse arrive sur WhatsApp, la pastille change et un rappel « appeler » est créé. Si la réponse n'a pas été vue par l'application (pas de notification), changez le statut vous-même.
 - Le tableau est trié du **plus récent au plus ancien**.
+- **Anciennes discussions** (application CMCG Agent) : les personnes avec qui vous avez discuté avant l'application, importées de WhatsApp. Elles n'ont ni « Nouveau » ni flamme. Si l'une d'elles vous réécrit, elle devient un nouveau prospect à ce moment-là.
 
 ## 2. Changer le statut après l'appel
 
@@ -50,13 +55,19 @@ En dessous, la rangée **Ne se qualifie pas**. Une seule de ces raisons suffit :
 | **Clic par erreur** | « Bel ghalat » : elle a touché la publicité sans le vouloir. | E |
 | **Pas le niveau** | Son niveau d'études ne suffit pas pour la formation. Écrivez ce qu'elle vous a dit, jamais une supposition. | N |
 
+Sous cette rangée viennent **Mes statuts** (vos propres statuts, dans l'application CMCG Agent), puis une ligne de petits boutons qui finit par **Rien n'a changé · Échap**. Tout tient à l'écran : rien à faire défiler pour choisir un statut.
+
+**Rien n'a changé ?** Vous rappelez quelqu'un qui était « Sans réponse » et elle ne répond toujours pas : fermez simplement la fenêtre (**Rien n'a changé**, la touche **Échap** ou la croix). Rien n'est noté, le statut reste le même.
+
 **Venu au centre** et **Inscrit** ne sont pas dans cette fenêtre : personne ne s'inscrit au téléphone. Ces deux étapes se notent dans la fenêtre du prospect, partie **Au centre** (section 5).
 
 Classé par erreur ? Cliquez **Annuler** juste après, ou ouvrez le prospect et cliquez la tuile **Rouvrir** : il reprend le statut qu'il avait.
 
 Après un **BV** ou un **Sans réponse**, le CRM vous **propose** un rappel. Il ne programme rien sans votre accord.
 
-Trois boutons par prospect : 📞 **Appeler** (carte SIM), 📞 **WA** (**Appel WhatsApp** : dans l'application CMCG Agent, un seul clic, elle ouvre la discussion, vérifie que c'est le bon contact et lance l'appel ; si elle a un doute, elle ne clique pas et vous dit de cliquer sur l'icône d'appel ; ne touchez pas la souris pendant 3 à 5 secondes) et 💬 **WhatsApp** (la discussion). Le CRM note le clic, pas le résultat : choisissez toujours le statut après l'appel (la fenêtre du résultat s'ouvre toute seule après un appel).
+**C'est l'heure de rappeler** (application CMCG Agent). À l'heure d'un rappel que vous avez programmé, une grande fenêtre passe devant tout : **Rappeler maintenant** (ou la touche Espace), **Dans 5 min**, **Dans 10 min**, **Autre durée** (le nombre de minutes que vous voulez) ou **Fermer**. Reporter déplace le rappel dans votre liste ; **Fermer** le laisse dans « À rappeler ».
+
+Trois boutons par prospect : 📞 **Appeler** (carte SIM), 📞 **WA** (**Appel WhatsApp** : dans l'application CMCG Agent, un seul clic, elle ouvre la discussion, vérifie que c'est le bon contact et lance l'appel ; si elle a un doute, elle ne clique pas et vous dit de cliquer sur l'icône d'appel ; ne touchez pas la souris pendant 3 à 5 secondes) et 💬 **WhatsApp** (la discussion ; avec le téléphone branché en USB, elle s'ouvre sur le téléphone). Le CRM note le clic, pas le résultat : choisissez toujours le statut après l'appel (la fenêtre du résultat s'ouvre toute seule après un appel).
 
 - **Pendant l'appel** (application CMCG Agent, téléphone branché en USB) : la fenêtre du résultat s'ouvre dès que le téléphone compose. En haut, une barre : **Raccrocher** (appel normal ou appel WhatsApp), **Vocal** (le téléphone enregistre un message vocal WhatsApp : vous parlez, **Pause** / **Reprendre**, puis **Envoyer**, ou la corbeille pour l'effacer), **Localisation** (le téléphone envoie sa position actuelle dans WhatsApp) et un bouton pour chacun de vos messages rapides. Rien n'est noté comme envoyé tant que WhatsApp ne l'a pas pris. Si le téléphone pose une question (autorisation, GPS), répondez-y sur le téléphone puis recliquez. **Un seul appel à la fois** : tant qu'un appel est en cours, l'application refuse d'en lancer un autre, raccrochez d'abord. La **Localisation** et vos messages peuvent partir pendant l'appel ; le **Vocal** s'enregistre après avoir raccroché (WhatsApp n'enregistre pas pendant un appel), et pendant qu'un vocal est en cours la Localisation attend que vous l'ayez envoyé ou effacé. Comptez environ 5 secondes pour raccrocher un appel WhatsApp, 10 secondes pour démarrer un vocal, 15 secondes pour la localisation.
 - **Vos messages rapides** (« Tous les messages » → **＋ Nouveau message**) : donnez un nom au bouton, écrivez le texte, puis cliquez (ou glissez) les éléments à ajouter : prénom, nom, formation, date et heure du RDV, adresse, lien Maps, vidéo… Chaque élément est remplacé pour le prospect ; s'il manque (pas de RDV, pas d'adresse), sa ligne est laissée de côté. **Localisation actuelle** ajoute la position du téléphone, et les cases « Médias du dossier » joignent des fichiers du dossier « CMCG Médias ». L'aperçu montre ce que le prospect recevra.
@@ -65,7 +76,7 @@ Trois boutons par prospect : 📞 **Appeler** (carte SIM), 📞 **WA** (**Appel 
 
 - vous avez seulement envoyé votre présentation : cliquez **Intro WhatsApp** (la case est marquée « Suggéré » pour un nouveau prospect) ;
 - vous avez discuté avec la personne : choisissez le vrai résultat (RDV, À rappeler, Intéressé, Pas intéressé…) ;
-- rien n'a changé : cliquez **Rien à noter**.
+- rien n'a changé : cliquez **Rien n'a changé** (ou la touche Échap).
 
 ## 3. Savoir qui appeler : « Aujourd'hui » et PROSPECT SUIVANT
 
@@ -81,6 +92,7 @@ Trois boutons par prospect : 📞 **Appeler** (carte SIM), 📞 **WA** (**Appel 
 
 ## 4. Les RDV
 
+- **Choisissez d'abord la formation** : la fenêtre du RDV commence par la formation qui intéresse le prospect, puis le jour, puis l'heure. Le message proposé est celui de cette formation quand il existe (un message nommé « RDV » suivi du nom de la formation).
 - L'onglet **Calendrier RDV** affiche le jour, la semaine ou une liste.
 - La veille d'un RDV, une tâche **Confirmer le RDV** apparaît.
 - Chaque RDV fixé est fêté 🎉 : la date du RDV, votre nombre de RDV du jour et où vous en êtes de l'objectif de la semaine. La fenêtre se ferme seule (ou d'un clic).

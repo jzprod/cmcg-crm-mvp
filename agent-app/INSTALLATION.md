@@ -97,7 +97,7 @@ CMCG Agent travaille avec l'application **WhatsApp pour Windows** (pas WhatsApp 
 
 ### Appeler
 
-Trois boutons sur chaque prospect : 📞 **Appeler** (carte SIM), 📞 **WA** / **Appel WhatsApp**, et 💬 **WhatsApp** (discussion).
+Trois boutons sur chaque prospect : 📞 **Appeler** (carte SIM), 📞 **WA** / **Appel WhatsApp**, et 💬 **WhatsApp** (discussion). Avec le téléphone branché en USB, la discussion s'ouvre **sur le téléphone**, pas dans WhatsApp sur le PC.
 
 - **Pendant l'appel** (application CMCG Agent, téléphone branché en USB) : la fenêtre du résultat s'ouvre dès que le téléphone compose. En haut, une barre : **Raccrocher** (appel normal ou appel WhatsApp), **Vocal** (le téléphone enregistre un message vocal WhatsApp : vous parlez, **Pause** / **Reprendre**, puis **Envoyer**, ou la corbeille pour l'effacer), **Localisation** (le téléphone envoie sa position actuelle dans WhatsApp) et un bouton pour chacun de vos messages rapides. Rien n'est noté comme envoyé tant que WhatsApp ne l'a pas pris. Si le téléphone pose une question (autorisation, GPS), répondez-y sur le téléphone puis recliquez. **Un seul appel à la fois** : tant qu'un appel est en cours, l'application refuse d'en lancer un autre, raccrochez d'abord. La **Localisation** et vos messages peuvent partir pendant l'appel ; le **Vocal** s'enregistre après avoir raccroché (WhatsApp n'enregistre pas pendant un appel), et pendant qu'un vocal est en cours la Localisation attend que vous l'ayez envoyé ou effacé. Comptez environ 5 secondes pour raccrocher un appel WhatsApp, 10 secondes pour démarrer un vocal, 15 secondes pour la localisation.
 - **Vos messages rapides** (« Tous les messages » → **＋ Nouveau message**) : donnez un nom au bouton, écrivez le texte, puis cliquez (ou glissez) les éléments à ajouter : prénom, nom, formation, date et heure du RDV, adresse, lien Maps, vidéo… Chaque élément est remplacé pour le prospect ; s'il manque (pas de RDV, pas d'adresse), sa ligne est laissée de côté. **Localisation actuelle** ajoute la position du téléphone, et les cases « Médias du dossier » joignent des fichiers du dossier « CMCG Médias ». L'aperçu montre ce que le prospect recevra.
@@ -119,12 +119,82 @@ Trois boutons sur chaque prospect : 📞 **Appeler** (carte SIM), 📞 **WA** / 
 
 Cliquer sur un bouton d'appel **ne prouve pas** que l'appel a eu lieu : notez toujours le résultat de l'appel dans la fiche. Seuls les résultats notés comptent dans les chiffres envoyés au CRM.
 
+### Nouveau prospect : la fenêtre « Appeler maintenant »
+
+Dès qu'un nouveau prospect écrit sur WhatsApp et que vous êtes libre, une grande fenêtre passe **devant tous les autres programmes**, avec un son : qui a écrit, depuis combien de temps (l'horloge tourne), et trois réponses.
+
+- **Appeler maintenant** (le grand bouton, ou la touche **Espace**, même si vous êtes dans un autre programme) : l'appel WhatsApp part, par le téléphone branché en USB quand il est activé, sinon par WhatsApp sur le PC. La fenêtre du résultat s'ouvre dans CMCG Agent. Avec le téléphone, comptez 7 à 15 secondes avant la sonnerie.
+- **Dans 5 min** : la fenêtre revient dans 5 minutes.
+- **Fermer** (ou Échap) : plus de fenêtre pour ce prospect. Il reste dans **Aujourd'hui**.
+
+À savoir :
+- Seulement pour un prospect que **personne n'a encore contacté**, arrivé depuis moins de 2 heures. Rien n'est appelé sans votre clic ou votre touche Espace.
+- La fenêtre attend si vous êtes en appel sur le téléphone, en train d'enregistrer un vocal, ou dans une fenêtre de l'application (statut, RDV, message). Elle attend aussi une pause quand vous tapez au clavier, pour qu'un Espace destiné à un autre programme ne lance pas d'appel.
+- Sans réponse, elle se ferme après 45 secondes et revient 5 minutes plus tard, 3 fois au plus.
+- **Votre série** : vos réponses « Appeler maintenant » à la suite. « Dans 5 min » et « Fermer » la remettent à zéro ; une fenêtre restée sans réponse, non. Après un appel, un écran « bravo » dit en combien de temps vous avez appelé.
+- L'appel lancé **ne prouve pas** que la personne a répondu : notez le résultat, comme toujours.
+
+**Le classement du jour.** Les agentes sont classées par la **part** de leurs nouveaux prospects appelés tout de suite (pas par le nombre : toutes ne reçoivent pas autant de prospects). C'est votre **première** réponse à la fenêtre d'un prospect qui compte ; une fenêtre restée sans réponse ne compte ni pour ni contre. À égalité de part, celle qui a le plus d'appels immédiats est devant. Le classement repart de zéro chaque jour.
+- En haut de l'application, la pastille **Classement : 2e sur 3 · 83 %** ; un clic montre toute la liste.
+- Dans la fenêtre : votre place et ce qu'il faut pour monter (« Encore 2 appels immédiats pour prendre la 1re place »).
+- L'administrateur voit le même classement dans le CRM : **Agent reports** → **"Call now" ranking**.
+
+**Réglages** (⚙ → *New lead: "call now" window*, en anglais) : *Turn off* / *Turn on* pour ce PC ; *Show the window (test: no call)* pour la voir sans appeler personne ; *Sound of a new lead* pour choisir un autre son (un fichier wav, mp3, m4a, wma ou aac de ce PC, 5 Mo au plus), revenir au son de l'application, ou couper le son.
+
+### Rappel programmé : la fenêtre « C'est l'heure de rappeler »
+
+Quand vous choisissez **À rappeler** avec une heure (dans 30 min, demain 15h00, une date…), l'application s'en souvient pour vous. À l'heure dite, la même grande fenêtre que pour un nouveau prospect passe **devant tous les autres programmes**, avec un son : qui rappeler, l'heure prévue, votre note.
+
+- **Rappeler maintenant** (le grand bouton, ou la touche **Espace**) : l'appel part comme votre dernier appel à ce prospect (WhatsApp, ou appel normal par le téléphone). Avec le téléphone branché, un petit bouton propose l'autre façon d'appeler. La fenêtre du résultat s'ouvre dans CMCG Agent.
+- **Dans 5 min** ou **Dans 10 min** : le rappel est déplacé, la fenêtre revient à ce moment-là.
+- **Autre durée** : 15 min, 30 min, 1 h, ou le nombre de minutes que vous tapez (24 h au plus), puis **OK**.
+- **Fermer** (ou Échap) : plus de fenêtre pour cette heure. Le rappel **reste** dans votre liste « À rappeler ».
+
+À savoir :
+- Reporter depuis la fenêtre déplace vraiment le rappel : la liste « À rappeler » montre la nouvelle heure.
+- La fenêtre attend si vous êtes en appel, en train d'enregistrer un vocal, ou dans une fenêtre de l'application. Sans réponse, elle se ferme après 45 secondes et revient 5 minutes plus tard, 3 fois au plus.
+- Un rappel en retard de plus de 2 heures n'ouvre plus de fenêtre : il est dans « Rappels en retard ».
+- Ces réponses ne comptent ni dans votre série ni dans le classement.
+- **Réglages** (⚙ → *Callback: "time to call back" window*, en anglais) : *Turn off* / *Turn on* pour ce PC ; *Show the window (test: no call)* pour la voir sans appeler personne.
+
+### Appel entrant : la fenêtre « Le téléphone sonne »
+
+Avec le téléphone branché en USB, quand il **sonne** (appel normal ou appel WhatsApp), une grande fenêtre bleue passe **devant tous les autres programmes** : le nom du prospect, son numéro, son statut et sa formation s'il est dans votre liste ; sinon le numéro seul.
+
+- **Répondre** (le grand bouton, ou la touche **Espace**) : le téléphone décroche. Vous parlez dans le casque du téléphone, comme d'habitude.
+- **Refuser** : le téléphone coupe l'appel.
+- La **croix** (ou Échap) : la fenêtre part, le téléphone continue de sonner.
+
+Ensuite :
+- **Appel décroché** (depuis le PC ou sur le téléphone lui-même) : la fenêtre du résultat du prospect s'ouvre dans CMCG Agent. Notez le résultat après l'appel.
+- **Appel manqué** : c'est écrit dans l'historique du prospect, et il passe dans « À rappeler » tout de suite (la fenêtre « C'est l'heure de rappeler » arrive).
+- **Appel refusé** : pareil, mais le rappel est prévu 10 minutes plus tard.
+- **Quelqu'un qui n'est pas dans votre liste** : il est ajouté à vos prospects (« Appel entrant »). S'il a été manqué, c'est un nouveau prospect, avec sa fenêtre « Appeler maintenant ».
+
+À savoir :
+- Un RDV ou une inscription garde son statut : seul le rappel est ajouté.
+- Pendant que le téléphone sonne, les autres fenêtres (nouveau prospect, rappel) laissent la place ; elles reviennent après.
+- Le son de l'appel reste sur le téléphone et son casque : le PC ne sonne pas.
+- **Réglages** (⚙ → *Incoming calls: "the phone rings" window*, en anglais) : *Turn off* / *Turn on* pour ce PC ; *Show the window (test: no call)* pour la voir sans appel.
+
+### Téléphone branché en USB : tout part par le téléphone
+
+Quand ⚙ → *Calls through the phone* est activé, les **messages** partent eux aussi par le téléphone : le message d'un RDV, vos messages rapides, les messages et les fichiers du centre, « Infos du RDV », la localisation. **WhatsApp ne s'ouvre plus sur le PC** et rien ne bouge à l'écran : vous continuez à travailler.
+
+- **Un clic envoie.** Dans la fenêtre d'un prospect, sur les cartes d'Aujourd'hui et dans les messages rapides, un clic sur un message ou un fichier suffit. Un message vert le confirme : *envoyé sur WhatsApp par le téléphone ✓*.
+- **Ne touchez pas le téléphone** pendant les quelques secondes de l'envoi (plus longtemps pour une vidéo).
+- **Les fichiers restent sur le PC** : ils sont copiés vers le téléphone par le câble, jamais pris dans la galerie.
+- **Un texte déjà écrit dans la discussion** sur le téléphone (un brouillon) ? Rien ne part, et l'application le dit : envoyez-le ou effacez-le sur le téléphone, puis recliquez.
+- **Un fichier n'est noté « envoyé » que si l'application le voit arriver dans la discussion.** Sinon elle vous dit de regarder sur le téléphone : s'il manque, envoyez-le de là.
+- Téléphone verrouillé, débranché, ou une question à l'écran du téléphone : rien ne part, le message dit quoi faire.
+- Pour revenir à WhatsApp sur le PC : ⚙ → *Calls through the phone* → *Messages* → *Send with WhatsApp on this PC instead*.
+
 ### Messages prêts (WhatsApp)
 
 Dans la fenêtre d'un prospect (bouton rose **Options** au bout de sa ligne), partie **Envoyer sur WhatsApp** :
 
 - **Le bouton vert** est le message qui convient maintenant à ce prospect : premier message, appel sans réponse, confirmation du RDV, rappel du RDV (la veille ou le jour même), RDV manqué, relance. Il change tout seul selon la situation et n'est plus proposé une fois ouvert. Le même bouton apparaît sur les cartes d'**Aujourd'hui** et sur **PROSPECT SUIVANT**.
-- Un clic ouvre la discussion dans WhatsApp avec le texte **déjà écrit** : prénom, jour et heure exacts du RDV (« demain, samedi 12 décembre à 15h00 »), adresse, liens. Relisez, modifiez si besoin, puis appuyez sur **Entrée**. Un seul message part tout seul : la confirmation d'un RDV (voir plus bas).
+- Un clic ouvre la discussion dans WhatsApp avec le texte **déjà écrit** : prénom, jour et heure exacts du RDV (« demain, samedi 12 décembre à 15h00 »), adresse, liens. Relisez, modifiez si besoin, puis appuyez sur **Entrée**. Un seul message part tout seul : le message d'un RDV (voir plus bas). **Avec le téléphone branché en USB**, c'est différent : un clic envoie le message par le téléphone (voir au-dessus).
 - **Si le message a des fichiers joints** (ligne « + 2 fichier(s) joint(s) » sous le texte) : au même clic, les fichiers sont copiés. Dans WhatsApp : **Entrée** (le texte part), puis **Ctrl + V** (les fichiers apparaissent) et **Entrée**.
 - **Autres messages** : tous les messages. **📍 Localisation** : adresse, lien Google Maps et lien de la vidéo d'accès en un seul message. Les boutons 🖼️ 🎬 📎 envoient un seul fichier du centre (Ctrl + V puis Entrée). **Copier le numéro** : pour le coller ailleurs.
 - La première fois, la fenêtre CMCG Agent demande **« Ouvrir WhatsApp ? »** : cochez **Toujours autoriser** puis cliquez sur **Ouvrir**.
@@ -137,35 +207,62 @@ Niveau, Formation et Ville se choisissent dans une liste : un clic pour choisir,
 ### Mes statuts (fenêtre des statuts → « Mes statuts »)
 Chacun peut créer ses propres statuts (ex. « Vient avec une amie ») : fenêtre des statuts → *Nouveau statut* / *Modifier*, ou ⚙ → *Edit my statuses*. Un nom et une relance (aucune, 1 jour… 1 mois). Un clic sur ce statut met l'étiquette sur le prospect, qui reste « En discussion » dans la liste, et crée la relance. Les vrais statuts du CRM (RDV, BV, Inscrit…) et les envois à Meta ne changent pas. Tout autre résultat (RDV, sans réponse…) enlève l'étiquette.
 
+**L'ordre dans la fenêtre du statut** : les résultats de l'appel, puis **Ne se qualifie pas**, puis **Mes statuts**, puis une ligne de petits boutons. Tout tient à l'écran, sans faire défiler. **Rien n'a changé ?** (elle était « Sans réponse » et ne répond toujours pas) : fermez la fenêtre, avec **Rien n'a changé**, la touche **Échap** ou la croix. Rien n'est noté, le statut reste le même.
+
 ### Mes messages rapides (bouton ✈ sur la ligne)
 
 Chaque agente crée **ses propres messages** : ceux qu'elle envoie souvent (localisation, horaires, prix, documents à apporter…).
 
-- Bouton bleu **✈** au bout de la ligne d'un prospect (ou **Messages** sur les cartes d'Aujourd'hui) : la liste de **ses messages** puis des **messages du centre**, avec le texte tel qu'il partira (prénom, RDV, adresse déjà remplis).
-- **＋ Nouveau message** : un nom, un texte (mêmes mots remplacés que les messages du centre : `{prenom}`, `{adresse}`, `{maps}`, `{video}`…) et jusqu'à 5 fichiers du dossier CMCG Médias à joindre. **Modifier** / **Supprimer** à côté de chaque message.
-- **Envoyer** : l'application ouvre la discussion du prospect, vérifie que c'est bien lui, colle le texte et les fichiers puis envoie, comme la confirmation du RDV. Ne touchez ni la souris ni le clavier pendant ce temps. Rien ne part sans ce clic.
+- Bouton bleu **✈** au bout de la ligne d'un prospect (ou **Messages** sur les cartes d'Aujourd'hui) : **un bouton par message**, les vôtres puis ceux du centre, tous sur un seul écran, avec le début du texte tel qu'il partira (prénom, RDV, adresse déjà remplis).
+- **Un clic sur un message l'envoie.** Téléphone branché en USB : le téléphone l'envoie sur WhatsApp (le texte, puis les fichiers copiés depuis ce PC). Sans téléphone : l'application ouvre la discussion du prospect dans WhatsApp sur le PC, vérifie que c'est bien lui, colle le texte et les fichiers puis envoie ; ne touchez ni la souris ni le clavier pendant ce temps. Rien ne part sans ce clic.
+- **＋ Nouveau message** : un nom, un texte (mêmes mots remplacés que les messages du centre : `{prenom}`, `{adresse}`, `{maps}`, `{video}`…) et jusqu'à 5 fichiers du dossier CMCG Médias à joindre.
+- **Modifier mes messages** : l'écran pour **modifier**, **supprimer** ou **changer l'ordre**. Les flèches montent ou descendent un message d'une place, et la poignée le fait glisser où vous voulez. Vos messages et ceux du centre ont chacun leur ordre. Les boutons de la fenêtre du statut suivent le même ordre.
 - L'historique du prospect note le nom du message envoyé. Les messages sont gardés sur le PC, par agente.
+- **Vidéo de localisation** (dans un message, sous « À joindre ») : joint la vidéo d'accès de ce PC, après le texte. Elle se relie une fois par PC : ⚙ → **Location video** → *Choose video…* (ou *Paste a path*). Fichier mp4, mov, m4v ou 3gp, 100 Mo au plus. Si la vidéo n'est pas reliée, ou si le fichier a été déplacé, **rien ne part** et l'application le dit : reliez-la à nouveau.
 
-### Confirmation du RDV : envoyée toute seule
+### Message du RDV : choisi, modifié, envoyé tout seul
 
-Quand l'agente fixe ou reporte un RDV, la fenêtre du RDV a une case verte **Envoyer tout de suite sur WhatsApp**, cochée d'avance (son choix est retenu sur ce PC). Elle montre ce qui va partir. Dès le clic sur **Fixer le RDV** :
+**D'abord la formation.** La fenêtre **Fixer un RDV** commence par **1 La formation** : cliquez sur celle qui intéresse le prospect (celle de sa fiche est déjà choisie). Tant qu'aucune formation n'est choisie, le bouton du bas affiche **Choisissez la formation**. Puis le jour, puis l'heure.
 
-1. l'application ouvre la discussion du prospect dans WhatsApp et vérifie à l'écran que c'est bien lui, comme pour l'appel en un clic ;
-2. elle colle le texte du message « RDV fixé » (jour et heure exacts, adresse, lien Google Maps, lien de la vidéo) et appuie sur Entrée ;
-3. elle colle les fichiers du dossier des médias dont le nom commence par `localisation` (photo du plan, vidéo d'accès, message vocal), attend l'aperçu de WhatsApp, puis appuie sur Entrée.
+**Le bon message tout seul.** Pour qu'une formation ait son propre message, créez un message rapide dont le **nom contient le nom de la formation** : « RDV RH », « RDV Compta complète ». Il est alors proposé d'office pour les RDV de cette formation. Sinon l'application propose ce que vous avez envoyé la dernière fois pour cette formation, puis la **Confirmation du RDV**.
 
-Une petite fête (confettis, date du RDV, nombre de RDV du jour) s'affiche d'abord pendant deux secondes, puis l'envoi commence. Comptez ensuite 10 à 20 secondes. **Ne touchez ni la souris ni le clavier pendant ce temps** : les touches vont à la fenêtre qui est devant. Un message vert confirme ensuite : « Confirmation du RDV envoyée sur WhatsApp : texte + 3 fichier(s) ✓ ».
+Sous la note, le cadre vert **Message envoyé une fois le RDV fixé** :
 
-- **Au moindre doute, rien ne part** (contact non vérifié, WhatsApp pas prêt, autre fenêtre restée devant) : une petite fenêtre « RDV fixé ✓ » propose alors le bouton vert **Confirmation du RDV** pour l'envoyer vous-même (Entrée, puis Ctrl + V et Entrée pour les fichiers).
+- **La liste** choisit le message : celui de la formation (voir ci-dessus), **Confirmation du RDV**, un autre message du centre, un de **vos messages rapides**, ou **Ne rien envoyer**. Votre choix est retenu sur ce PC, pour cette formation.
+- **Sous la liste** : le texte tel que le prospect le lira, avec le jour et l'heure choisis, et ce qui part avec (fichiers, vidéo de localisation).
+- **Modifier le texte** : changez le texte pour ce RDV seulement. Les mots entre accolades (`{rdv}`, `{prenom}`, `{adresse}`, `{maps}`) sont toujours remplacés. Le message d'origine ne change pas.
+- Le bouton **Fixer le RDV** reste toujours visible en bas de la fenêtre : rien à faire défiler.
+
+Dès le clic sur **Fixer le RDV**, une petite fête (confettis, date du RDV, nombre de RDV du jour) s'affiche deux secondes, puis le message part.
+
+**Téléphone branché en USB** : c'est le **téléphone** qui envoie. WhatsApp ne s'ouvre pas sur le PC.
+
+1. le téléphone ouvre la discussion du prospect avec le texte ; l'application vérifie que c'est bien ce texte qui attend, puis touche « envoyer » ;
+2. chaque fichier (ceux du dossier des médias dont le nom commence par `localisation`, la vidéo de localisation) est copié du PC vers le téléphone par le câble, puis partagé dans cette discussion.
+
+Un message vert confirme, par exemple : *« Confirmation du RDV » envoyé sur WhatsApp par le téléphone : texte + 2 fichier(s) ✓*. Si le téléphone n'a pas pu envoyer, une petite fenêtre « RDV fixé ✓ » dit pourquoi et propose **Réessayer par le téléphone** ou **Ouvrir WhatsApp sur ce PC**. Le RDV, lui, est toujours enregistré.
+
+**Sans téléphone branché** : l'application envoie par WhatsApp sur le PC.
+
+1. elle ouvre la discussion du prospect dans WhatsApp et vérifie à l'écran que c'est bien lui, comme pour l'appel en un clic ;
+2. elle colle le texte du message et appuie sur Entrée ;
+3. elle colle les fichiers, attend l'aperçu de WhatsApp, puis appuie sur Entrée.
+
+Comptez 10 à 20 secondes. **Ne touchez ni la souris ni le clavier pendant ce temps** : les touches vont à la fenêtre qui est devant.
+
+- **Au moindre doute, rien ne part** (contact non vérifié, WhatsApp pas prêt, autre fenêtre restée devant) : la petite fenêtre « RDV fixé ✓ » propose alors d'ouvrir WhatsApp avec le message pour l'envoyer vous-même (Entrée, puis Ctrl + V et Entrée pour les fichiers).
 - Si une autre fenêtre passe devant WhatsApp en cours d'envoi, l'application ramène WhatsApp devant, relit le nom de la discussion et continue. Si elle n'y arrive pas, elle s'arrête et dit exactement ce qu'il reste à faire (par exemple « Le texte est parti ; les fichiers attendent dans WhatsApp : appuyez sur Entrée »).
+
+Dans les deux cas :
+
 - **Renvoyer plus tard** : fenêtre du prospect (bouton rose **Options**) → tuile **Infos du RDV**.
-- L'historique note « Message « Confirmation du RDV » envoyé dans WhatsApp par l'application (texte + 3 fichier(s)) ». Cela veut dire **envoyé depuis ce PC**, pas « reçu » ni « lu ». La mention « à vérifier » apparaît quand l'application n'a pas vu l'envoi à l'écran : regardez la discussion.
+- L'historique note le message qui est parti, par exemple « Message « Confirmation du RDV » envoyé dans WhatsApp par l'application (texte + 3 fichier(s)) ». Cela veut dire **envoyé par l'application**, pas « reçu » ni « lu ». La mention « à vérifier » apparaît quand l'application n'a pas vu l'envoi à l'écran : regardez la discussion.
 - Le **message vocal** est un fichier audio enregistré une fois (`localisation-3-vocal.mp3`, ou m4a, ogg, opus, wav, aac). WhatsApp l'envoie comme un fichier audio à écouter, pas comme une note vocale enregistrée à l'instant.
-- Aucun fichier `localisation…` dans le dossier : seul le texte part, et la case le dit avant l'envoi.
-- Pour ne pas envoyer cette fois : décochez la case avant de fixer le RDV.
+- Aucun fichier `localisation…` dans le dossier : seul le texte part.
+- Pour ne rien envoyer cette fois : choisissez **Ne rien envoyer** dans la liste avant de fixer le RDV.
 - Rien d'autre n'est envoyé automatiquement, et jamais à un prospect marqué « Ne plus contacter ».
 
-Dans le CRM ouvert dans un navigateur (sans l'application), rien ne part seul : après le RDV, la même petite fenêtre propose le bouton **Confirmation du RDV**.
+Dans le CRM ouvert dans un navigateur (sans l'application), rien ne part seul : la liste choisit le message, et après le RDV la petite fenêtre propose le bouton qui ouvre WhatsApp avec ce texte.
 
 ### Créer ses propres messages (administrateur, dans le CRM)
 
@@ -197,9 +294,12 @@ Fichiers joints : `localisation`
 
 ## 5. L'écran de l'application
 
-En haut à droite :
+**La liste des prospects prend l'écran.** Pendant le travail, la barre de l'application est cachée. Il reste, dans la barre du Sales Desk : le **classement** du jour, et le petit bouton **☰** tout à droite qui ouvre le reste (Capture WhatsApp, Importer une liste, Comptes, Réglages, Se déconnecter, l'état de l'écoute et du CRM). Une pastille de couleur n'apparaît à côté du classement que si quelque chose ne va pas : écoute arrêtée ou en pause, CRM injoignable. Les cartes des listes tiennent sur **une seule ligne**.
+
+Dans le menu ☰ :
 - **WhatsApp : à l'écoute · n message(s) entendu(s)** (vert) : la capture automatique fonctionne. Un clic ouvre **Écoute WhatsApp** : chaque message entendu depuis le démarrage (heure, de qui, message, code pub, résultat), le formulaire pour ajouter un contact enregistré avec son numéro, la liste de réglages et le bouton **Mettre l'écoute en pause** (déconseillé). En rouge : voir section 8.
 - **CRM synchronisé il y a … min** : la dernière copie envoyée au CRM (automatique toutes les 10 minutes ; les chiffres, toutes les 5 minutes). Un clic montre ce qui part, avec **Synchroniser maintenant**.
+- **Classement : 2e sur 3 · 83 %** : votre place du jour pour les nouveaux prospects appelés tout de suite (section 4, « Appeler maintenant »). Un clic montre le classement de toutes les agentes.
 - **📷 Capture WhatsApp** : lit la liste des discussions de WhatsApp en un clic, pour rattraper les messages manqués.
 - **Importer une liste** : ajoute vos anciennes listes WhatsApp Business (étiquettes « RDV » et « Paid »), voir plus bas.
 - **⚙** : réglages (dossier des médias du centre, rappels Windows ; sauvegarde et clé pour l'administrateur).
@@ -251,7 +351,29 @@ Les captures sont lues **sur le PC** puis effacées. Rien n'est envoyé au CRM.
 
 La capture lit la fenêtre de l'application WhatsApp (elle peut être derrière d'autres fenêtres ou réduite).
 
-### Importer ses anciennes listes WhatsApp (étiquettes « RDV » et « Paid »)
+### Un prospect sans numéro (nom WhatsApp)
+
+Certaines personnes écrivent sur WhatsApp sous un **nom**, sans montrer leur numéro. L'application les ajoute quand même à votre liste :
+
+- Dans la colonne **Téléphone**, leur nom s'affiche en vert (« @ Meryem K ») à la place du numéro. À droite de la ligne, le bouton **N° à demander** remplace les boutons d'appel.
+- **Répondez-lui dans WhatsApp sur le téléphone** et demandez son numéro. L'application ne peut ni l'appeler ni lui écrire tant qu'elle n'a pas de numéro : WhatsApp ne permet pas d'ouvrir une discussion à partir d'un nom.
+- Dès que vous avez le numéro, **tapez-le dans la colonne Téléphone** de sa ligne. Les boutons d'appel reviennent.
+- Si ce numéro est déjà celui d'un de vos prospects, c'est la même personne : l'application **réunit les deux fiches** et vous le dit.
+- Pas de fenêtre « Appeler maintenant » pour ces prospects : il n'y a rien à composer.
+- Pour en ajouter un à la main : tapez son nom WhatsApp dans la case téléphone de la première ligne.
+
+### Deux numéros pour un prospect (un pour WhatsApp, un pour les appels)
+
+1. Passez la souris sur son téléphone : un petit bouton rond **+** apparaît dans la case. Cliquez dessus (ou, dans la fenêtre du prospect, **+ 2ᵉ numéro**).
+2. Tapez le deuxième numéro sur la ligne **N° 2**.
+3. Sur chaque ligne, deux boutons : **WhatsApp** et **Appel normal**. Cliquez sur celui qui correspond : par exemple **WhatsApp** sur le n° 2 et **Appel normal** sur le n° 1. La phrase en dessous résume ce que fera l'application.
+4. **Enregistrer**. La case téléphone affiche un petit **2** vert.
+
+Ensuite, tout suit : l'appel WhatsApp, la discussion, les messages, la localisation et le vocal partent vers le numéro WhatsApp ; l'appel normal compose l'autre. Si vous n'attribuez rien, le premier numéro sert à tout.
+
+### Importer ses anciennes listes WhatsApp (étiquettes « RDV » et « Paid », et toutes les anciennes discussions)
+
+**Toutes vos anciennes discussions** : dans **Importer une liste**, choisissez **Anciennes discussions**. Dans WhatsApp, affichez la liste de toutes vos discussions (sans filtre) ; la suite est la même que ci-dessous (lire l'écran, faire défiler, lire la suite). Ces personnes vont dans la carte **Anciennes discussions** : ni « Nouveau » ni flamme. **Seul un message reçu pendant que l'application écoute crée un nouveau prospect** : si une de ces personnes vous réécrit, elle devient « Nouveau » à ce moment-là, avec la flamme et la fenêtre « Appeler maintenant ». L'application importe la liste des personnes (nom ou numéro, date du dernier message), pas le contenu des conversations.
 
 À faire une fois, au moment où vous reliez votre WhatsApp. Les personnes importées vont dans **leurs propres listes** : elles ne se mélangent pas avec les nouveaux prospects.
 
@@ -275,6 +397,8 @@ Ensuite :
 
 **Toutes les 5 minutes, les chiffres**, par jour et par code pub : nouveaux contacts (automatiques, par capture, manuels), contacts qui ont réécrit, premiers contacts, appels notés et joints, clics d'appel et WhatsApp, RDV, visites, absences, inscriptions déclarées, motifs de perte, délai moyen de première réponse (heures d'ouverture). S'y ajoutent l'état de l'écoute et la liste du moment (prospects ouverts, rappels en retard).
 
+**Toutes les 2 minutes, le classement « Appeler maintenant »** : pour chaque agente du PC, ses réponses du jour à la fenêtre du nouveau prospect (appelé tout de suite, dans 5 min, fermé, sans réponse) et sa série. Des nombres seulement, rien des prospects. Le CRM renvoie ceux des autres agentes pour le classement. Tant que le CRM n'a pas été mis à jour, le classement ne montre que les comptes de ce PC, et le dit.
+
 Jamais : les mots de passe, les captures d'écran, les fichiers du centre, le texte des messages envoyés par l'application. Les anciennes listes WhatsApp importées ne comptent pas comme nouveaux contacts.
 
 Dans le CRM, l'administrateur voit ces chiffres dans **Agent reports**. Les RDV, visites et inscriptions s'ajoutent aussi aux **Outcomes** (sans nom ni téléphone), au score qualité de chaque pub et au score de closing de l'agente. Une inscription déclarée par l'agente **n'est pas un paiement** : le paiement reste enregistré dans Groupes & paiements.
@@ -294,6 +418,13 @@ Plus besoin de porter un fichier d'un PC à l'autre. Dans ⚙, **Check for updat
 
 | Ce que vous voyez | Solution |
 |---|---|
+| Le téléphone sonne, **pas de fenêtre** sur le PC | Vérifiez que le téléphone est branché et que les appels par le téléphone sont activés (⚙), et que la fenêtre des appels entrants est sur *On*. La fenêtre arrive 2 à 4 secondes après la première sonnerie. |
+| « **Le téléphone n'a pas obéi : répondez sur le téléphone** » | Le PC n'a pas réussi à décrocher (ou refuser) : faites-le sur le téléphone. La suite est la même : la fenêtre du résultat s'ouvre si l'appel est pris. |
+| Dans la colonne Téléphone, un **nom en vert** à la place du numéro | Cette personne a écrit sans montrer son numéro. Demandez-le-lui dans WhatsApp sur le téléphone, puis tapez-le dans cette case. |
+| « **Pas encore de numéro** » quand vous cliquez sur appeler ou envoyer | Même cas : tapez d'abord son numéro dans la colonne Téléphone. |
+| L'appel part vers le **mauvais numéro** d'un prospect qui en a deux | Ouvrez le petit **2** dans sa case téléphone et cliquez sur **WhatsApp** / **Appel normal** sur la bonne ligne. |
+| Le bouton du RDV affiche **Choisissez la formation** | Cliquez sur la formation en haut de la fenêtre du RDV. |
+| Je ne trouve plus **Capture WhatsApp**, **Importer une liste**, **Réglages** | Ils sont dans le bouton **☰**, tout à droite de la barre. |
 | **WhatsApp : écoute arrêtée** (rouge) | Revoir la section 3 (notifications WhatsApp et Windows), puis fermer et rouvrir CMCG Agent. En attendant, faites des captures. |
 | Pastille verte mais **rien n'apparaît** dans Écoute WhatsApp après un message test | Lisez la ligne « n notification(s) WhatsApp » : 0 = activez les notifications et les aperçus dans WhatsApp, et WhatsApp dans les notifications Windows (section 3). Vérifiez aussi que la fenêtre WhatsApp n'était pas au premier plan au moment du test. |
 | **Écoute indisponible sur ce PC** | Ce Windows ne donne pas accès aux notifications : travaillez avec les captures (3 fois par jour minimum) et prévenez l'administrateur. |
@@ -312,6 +443,14 @@ Plus besoin de porter un fichier d'un PC à l'autre. Dans ⚙, **Check for updat
 | Le fichier ne se colle pas dans WhatsApp | Cliquez dans la zone de saisie de la discussion, puis **Ctrl + V**. Sinon : ⚙ → **Ouvrir le dossier** et faites glisser le fichier dans la discussion. |
 | « Aucun fichier … dans le dossier des médias » | Le message attend des fichiers dont le nom commence par ce mot : renommez-les ou corrigez « Fichiers joints » dans le CRM. |
 | Le message suggéré n'a pas les bons liens ou la bonne adresse | L'administrateur corrige **Messages WhatsApp et centre** dans le CRM, puis **CRM synchronisé** → **Synchroniser maintenant** sur le PC. |
+| La fenêtre « Appeler maintenant » **n'apparaît pas** | Elle ne vient que pour un prospect jamais contacté, entendu par l'écoute WhatsApp (pastille verte), et quand vous êtes libre : fermez la fenêtre ouverte dans l'application, raccrochez l'appel en cours. Vérifiez ⚙ → *New lead: "call now" window* : **On**. Essai sans appel : *Show the window (test: no call)*. |
+| La fenêtre « C'est l'heure de rappeler » **n'apparaît pas** | Elle vient à l'heure du rappel, quand vous êtes libre, et pas pour un rappel en retard de plus de 2 heures. Vérifiez ⚙ → *Callback: "time to call back" window* : **On**. Essai sans appel : *Show the window (test: no call)*. |
+| **« Un texte est déjà écrit dans cette discussion sur le téléphone »** | Un brouillon attend dans WhatsApp sur le téléphone : envoyez-le ou effacez-le, puis recliquez. Rien n'était parti. |
+| **« WhatsApp est revenu à la discussion sans que le fichier y apparaisse »** | Regardez la discussion sur le téléphone. Si le fichier manque, envoyez-le depuis le téléphone, ou recliquez. |
+| Un message part encore **par WhatsApp sur le PC** alors que le téléphone est branché | ⚙ → *Calls through the phone* doit être **On**, et sous *Messages* : *Sent by the phone*. Sinon cliquez *Send through the phone*. |
+| La fenêtre apparaît **sans son** | ⚙ → *Sound of a new lead* : le son n'est pas coupé (*No sound*) et le fichier choisi existe encore. Vérifiez aussi le volume du PC. |
+| Le classement ne montre **que les comptes de ce PC** | Le CRM n'a pas encore la version qui reçoit le classement, ou le PC n'a pas Internet. Le classement entre PC reprend seul dès que le CRM répond. |
+| « La vidéo de localisation n'est reliée à aucun fichier sur ce PC » | ⚙ → **Location video** → *Choose video…*, puis renvoyez le message. Rien n'était parti. |
 | L'administrateur voit « Silent since … » | Le PC est éteint, en veille, l'application est fermée ou il n'y a pas Internet. |
 
 Journal technique (pour l'administrateur) : `%LOCALAPPDATA%\CMCG-Agent\agent.log`.

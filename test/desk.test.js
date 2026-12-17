@@ -971,3 +971,123 @@ test("Qualified, no date yet: « Localisation envoyée » and « Va réfléchir 
   Desk.applyAction(state, lead, { action: "not_interested", rev: lead.rev }, wiam);
   assert.equal(lead.waiting, undefined);
 });
+
+test("Two numbers: WhatsApp and normal calls each go to the number assigned to them, else to the first there is", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612000101", name: "Hind" }, wiam);
+  assert.deepEqual([Desk.phoneFor(lead, "wa"), Desk.phoneFor(lead, "call")], ["212612000101", "212612000101"], "one number serves both");
+  // A second number, nothing assigned yet: the first still serves both.
+  Desk.editProspect(state, lead, { phone2: "07 00 11 22 33", rev: lead.rev }, wiam);
+  assert.equal(lead.phone2, "212700112233");
+  assert.deepEqual([Desk.phoneFor(lead, "wa"), Desk.phoneFor(lead, "call")], ["212612000101", "212612000101"]);
+  // WhatsApp on the second, calls on the first.
+  Desk.editProspect(state, lead, { phoneUse: { wa: 2, call: 1 }, rev: lead.rev }, wiam);
+  assert.deepEqual(lead.phoneUse, { wa: 2, call: 1 });
+  assert.deepEqual([Desk.phoneFor(lead, "wa"), Desk.phoneFor(lead, "call")], ["212700112233", "212612000101"]);
+  const said = lead.history.filter((item) => item.type === "edited" && item.field === "phoneUse").at(-1);
+  assert.match(said.to, /WhatsApp : n° 2 · Appel : n° 1/);
+  const view = Desk.leadDetail(state, lead, wiam).lead;
+  assert.deepEqual([view.waPhone, view.callPhone, view.phone2, view.phoneUse], ["212700112233", "212612000101", "212700112233", { wa: 2, call: 1 }]);
+  assert.ok(view.phone2Display, "shown like the first");
+  // Only one use said: the other takes the first number there is. Nonsense is dropped.
+  Desk.editProspect(state, lead, { phoneUse: { call: 2, wa: 7, sms: 1 }, rev: lead.rev }, wiam);
+  assert.deepEqual(lead.phoneUse, { call: 2 });
+  assert.deepEqual([Desk.phoneFor(lead, "wa"), Desk.phoneFor(lead, "call")], ["212612000101", "212700112233"]);
+  // She is found by either number, and neither can be given to someone else.
+  assert.equal(Desk.findDuplicates(state, "212700112233", { actor: wiam }).filter((item) => item.kind === "lead")[0].id, lead.id);
+  expectDeskError(() => Desk.createProspect(state, { phone: "0700112233" }, souad), 409);
+  const other = Desk.createProspect(state, { phone: "0612000102" }, wiam).lead;
+  expectDeskError(() => Desk.editProspect(state, other, { phone2: "0612000101", rev: other.rev }, wiam), 409);
+  expectDeskError(() => Desk.editProspect(state, other, { phone2: "0612000102", rev: other.rev }, wiam), 400);
+  expectDeskError(() => Desk.editProspect(state, other, { phone2: "12", rev: other.rev }, wiam), 400);
+  expectDeskError(() => Desk.editProspect(state, lead, { phone: "0700112233", rev: lead.rev }, wiam), 400);
+  // The second number goes away: everything is back on the first.
+  Desk.editProspect(state, lead, { phone2: "", rev: lead.rev }, wiam);
+  assert.equal(lead.phone2, "");
+  assert.equal(lead.phoneUse, undefined);
+  assert.deepEqual([Desk.phoneFor(lead, "wa"), Desk.phoneFor(lead, "call")], ["212612000101", "212612000101"]);
+});
+
+test("WhatsApp name without a number: a prospect under that name; her number later; the same person twice becomes one file", () => {
+  const state = makeState();
+  const named = Desk.createProspect(state, { waName: "Salma Ben", name: "Salma Ben", channel: "WhatsApp", firstMessage: "Bonjour", adCode: "a7", capture: "listener" }, wiam).lead;
+  assert.deepEqual([named.phone, named.waName, named.status, named.adCode], ["", "Salma Ben", "new", "A7"]);
+  assert.equal(named.history[0].noNumber, true);
+  assert.deepEqual([Desk.phoneFor(named, "wa"), Desk.phoneFor(named, "call"), Desk.phoneLabel(named)], ["", "", "WhatsApp : Salma Ben"]);
+  assert.ok(Desk.flagsFor(state, named).includes("nouveaux"), "a new prospect like any other");
+  expectDeskError(() => Desk.createProspect(state, { waName: "salma  BEN" }, wiam), 409);
+  expectDeskError(() => Desk.createProspect(state, { waName: "Salma Ben" }, souad), 409);
+  expectDeskError(() => Desk.createProspect(state, { name: "Ni numéro ni nom WhatsApp" }, wiam), 400);
+  expectDeskError(() => Desk.editProspect(state, named, { phone2: "0612000209", rev: named.rev }, wiam), 400);
+  // She gives her number: typed where her name stood.
+  const typed = Desk.editProspect(state, named, { phone: "06 12 00 02 02", rev: named.rev }, wiam);
+  assert.equal(typed.joined, undefined);
+  assert.deepEqual([named.phone, named.waName, Desk.phoneFor(named, "wa")], ["212612000202", "Salma Ben", "212612000202"]);
+
+  // The same person twice: a name-only file whose number is the one of a prospect she already follows.
+  const known = Desk.createProspect(state, { phone: "0612000303", name: "Aya" }, wiam).lead;
+  known.createdAt = new Date(Date.now() - 5 * 24 * HOUR).toISOString();
+  known.history.forEach((item) => { item.at = known.createdAt; });
+  const again = Desk.createProspect(state, { waName: "Aya Compta", name: "Aya Compta", channel: "WhatsApp", firstMessage: "Je veux m'inscrire", adCode: "B3", capture: "listener" }, wiam).lead;
+  const joined = Desk.editProspect(state, again, { phone: "0612000303", rev: again.rev }, wiam);
+  assert.deepEqual([joined.joined, joined.lead.id, joined.removedId], [true, known.id, again.id]);
+  assert.match(joined.info, /Même personne que Aya/);
+  assert.equal(state.crmLeads.some((lead) => lead.id === again.id), false, "one file left");
+  assert.deepEqual([known.waName, known.adCode, known.phone], ["Aya Compta", "B3", "212612000303"]);
+  assert.ok(known.history.some((item) => item.type === "joined" && item.waName === "Aya Compta"));
+  assert.ok(known.history.some((item) => item.type === "recontact" && item.message === "Je veux m'inscrire"), "her message came with her");
+  assert.ok(state.deskRemoved.some((item) => item.id === again.id), "the CRM's copy goes with the next sync");
+
+  // Never with another agent's prospect, and never when work was done on the name-only file.
+  Desk.createProspect(state, { phone: "0612000404", name: "À Souad" }, souad);
+  const third = Desk.createProspect(state, { waName: "Inconnue" }, wiam).lead;
+  expectDeskError(() => Desk.editProspect(state, third, { phone: "0612000404", rev: third.rev }, wiam), 409);
+  assert.ok(state.crmLeads.some((lead) => lead.id === third.id));
+  Desk.createProspect(state, { phone: "0612000505", name: "Rim" }, wiam);
+  Desk.applyAction(state, third, { action: "note", note: "Elle rappelle demain", rev: third.rev }, wiam);
+  assert.throws(() => Desk.editProspect(state, third, { phone: "0612000505", rev: third.rev }, wiam), /même personne/);
+  assert.ok(state.crmLeads.some((lead) => lead.id === third.id), "kept: the agent continues on the other file");
+});
+
+test("Old discussions: the whole WhatsApp list comes in apart, never as new prospects; one who writes again is a new prospect", () => {
+  const state = makeState();
+  const followed = Desk.createProspect(state, { phone: "0612000601", name: "Déjà suivie" }, wiam).lead;
+  const rows = [
+    { phone: "0612000601", name: "Déjà suivie" },
+    { phone: "0612000602", name: "Ancienne", lastAt: new Date(Date.now() - 60 * 24 * HOUR).toISOString() },
+    { phone: "", name: "Meryem K" }, { name: "meryem k" },
+    { phone: "0612000603", name: "Autre" },
+    { phone: "12", name: "Illisible" },
+  ];
+  const dry = Desk.importWhatsAppList(state, { kind: "old_chat", rows }, wiam, { dryRun: true });
+  assert.deepEqual([dry.created, dry.tagged, dry.already, dry.skipped.length, dry.label], [3, 0, 1, 1, "Discussions"]);
+  assert.equal(Desk.deskLeads(state).length, 1, "the check creates nothing");
+  const report = Desk.importWhatsAppList(state, { kind: "old_chat", rows }, wiam);
+  assert.deepEqual([report.created, report.tagged, report.already, report.skipped.length], [3, 0, 1, 1]);
+  assert.deepEqual([followed.archived, followed.importTags, followed.status], [undefined, undefined, "new"], "someone she follows does not change");
+  const old = Desk.deskLeads(state).find((lead) => lead.phone === "212612000602");
+  assert.deepEqual([old.status, old.archived, old.imported.kind, old.nextAction.type], ["contacted", true, "old_chat", "ancien"]);
+  assert.deepEqual(Desk.flagsFor(state, old), ["tous", "anciennes_discussions"], "its own list only: not « Nouveaux »");
+  const meryem = Desk.deskLeads(state).find((lead) => lead.waName === "Meryem K");
+  assert.deepEqual([meryem.phone, meryem.archived, meryem.imported.kind], ["", true, "old_chat"], "a name without a number comes in under that name");
+  assert.deepEqual(Desk.importWhatsAppList(state, { kind: "old_chat", rows }, wiam, { dryRun: true }).created, 0, "a second reading adds nobody");
+  // The lists of a label still need the number.
+  assert.equal(Desk.importWhatsAppList(state, { kind: "old_client", label: "Paid", rows: [{ name: "Sans numéro" }] }, wiam, { dryRun: true }).skipped.length, 1);
+
+  // She writes, the very day of the import: a new prospect, received now.
+  const back = Desk.recordRecontact(state, old, { message: "Bonjour, c'est toujours possible ?", capture: "listener" }, wiam);
+  assert.deepEqual([back.recorded, back.fresh], [true, true]);
+  assert.deepEqual([old.status, old.archived, old.firstMessage, old.nextAction.type], ["new", false, "Bonjour, c'est toujours possible ?", "appeler"]);
+  assert.ok(Date.now() - Date.parse(old.createdAt) < 5000, "received now: the flame and the first-contact clock start here");
+  assert.ok(Desk.flagsFor(state, old).includes("nouveaux"));
+  assert.equal(old.history.at(-1).why, "new_message");
+  // An old discussion she worked on since comes back as a contact who writes again, not as new.
+  const worked = Desk.deskLeads(state).find((lead) => lead.phone === "212612000603");
+  Desk.applyAction(state, worked, { action: "note", note: "Ancienne élève", rev: worked.rev }, wiam);
+  const woken = Desk.recordRecontact(state, worked, { message: "Bonjour" }, wiam);
+  assert.deepEqual([woken.recorded, woken.fresh, worked.status, worked.archived], [true, undefined, "contacted", false]);
+  // Undo: the untouched ones go, the others stay.
+  const undone = Desk.undoImport(state, report.batchId, wiam);
+  assert.deepEqual([undone.removed, undone.kept], [1, 2]);
+  assert.equal(Desk.deskLeads(state).some((lead) => lead.waName === "Meryem K"), false);
+});

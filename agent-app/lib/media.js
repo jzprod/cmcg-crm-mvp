@@ -143,9 +143,77 @@ function toClipboard(dir, ids) {
   });
 }
 
+// ---- The location video -------------------------------------------------------------
+// One video file of this PC, linked once by its full path (⚙ > Location video). The
+// message component « Vidéo de localisation » sends that file through WhatsApp on this
+// PC: nothing is picked in the phone's gallery, and the page never names a path to send.
+const VIDEO_EXTS = Object.keys(TYPES).filter((ext) => TYPES[ext] === "video");
+// The path typed or chosen in ⚙ (settings page, in English): the full path kept, "" to unlink.
+function linkVideo(file) {
+  const raw = String(file || "").trim().replace(/^"+|"+$/g, "").trim(); // « Copy as path » adds quotes
+  if (!raw) return "";
+  if (!path.isAbsolute(raw)) throw new MediaError(400, "Give the full path of the video (e.g. C:\\Users\\…\\Videos\\acces-centre.mp4).");
+  const full = path.resolve(raw);
+  let stat = null;
+  try { stat = fs.statSync(full); } catch { /* refused below */ }
+  if (!stat || !stat.isFile()) throw new MediaError(400, "This file does not exist on this PC.");
+  if (TYPES[extOf(full)] !== "video") throw new MediaError(400, `Not a video file: choose a ${VIDEO_EXTS.join(", ")} file.`);
+  if (stat.size > MAX_BYTES) throw new MediaError(413, "This video is larger than 100 MB: WhatsApp would refuse it.");
+  return full;
+}
+// What the screens show: null when nothing is linked.
+function videoInfo(file) {
+  if (!file) return null;
+  let size = 0;
+  let missing = false;
+  try { const stat = fs.statSync(file); if (stat.isFile()) size = stat.size; else missing = true; } catch { missing = true; }
+  return { path: file, name: path.basename(file), size, missing, tooBig: size > MAX_BYTES };
+}
+// At the moment of sending (agents' screens, in French): the file, or why it cannot leave.
+function videoToSend(file) {
+  const info = videoInfo(file);
+  if (!info) throw new MediaError(409, "La vidéo de localisation n'est reliée à aucun fichier sur ce PC : ⚙ > Location video. Rien n'a été envoyé.");
+  if (info.missing) throw new MediaError(409, `La vidéo de localisation est introuvable sur ce PC (« ${info.name} » déplacé ou supprimé) : ⚙ > Location video. Rien n'a été envoyé.`);
+  if (info.tooBig) throw new MediaError(413, `« ${info.name} » dépasse 100 Mo : WhatsApp le refusera. Rien n'a été envoyé.`);
+  return info;
+}
+// Windows' own « Open » window, on this PC's screen: the chosen path, or "" when closed.
+// An invisible window kept on top owns it, so it does not open behind the browser.
+const PICKER = [
+  "Add-Type -AssemblyName System.Windows.Forms",
+  "[System.Windows.Forms.Application]::EnableVisualStyles()",
+  "$owner = New-Object System.Windows.Forms.Form",
+  "$owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.FormBorderStyle = 'None'; $owner.Opacity = 0; $owner.Width = 1; $owner.Height = 1; $owner.StartPosition = 'CenterScreen'",
+  "$owner.Show(); $owner.Activate()",
+  "$dialog = New-Object System.Windows.Forms.OpenFileDialog",
+  "$dialog.Title = $env:CMCG_PICK_TITLE",
+  "$dialog.Filter = $env:CMCG_PICK_FILTER",
+  "if ($env:CMCG_PICK_DIR -and (Test-Path -LiteralPath $env:CMCG_PICK_DIR)) { $dialog.InitialDirectory = $env:CMCG_PICK_DIR }",
+  "$answer = $dialog.ShowDialog($owner)",
+  "$owner.Close()",
+  "if ($answer -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::Out.Write($dialog.FileName) }",
+].join("; ");
+let picking = false;
+function pickFile({ startDir = "", title = "CMCG Agent", label = "Files", exts = [] } = {}) {
+  if (process.env.CMCG_AGENT_FAKE_PICK !== undefined) return Promise.resolve(process.env.CMCG_AGENT_FAKE_PICK); // tests: the path "chosen"
+  if (process.platform !== "win32") return Promise.reject(new MediaError(501, "The file window works on Windows: paste the path instead."));
+  if (picking) return Promise.reject(new MediaError(409, "The file window is already open on this PC (look behind the other windows)."));
+  picking = true;
+  const pattern = exts.map((ext) => `*.${ext}`).join(";");
+  return new Promise((resolvePromise, reject) => {
+    execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", PICKER],
+      { env: { ...process.env, CMCG_PICK_DIR: String(startDir || ""), CMCG_PICK_TITLE: title, CMCG_PICK_FILTER: `${label} (${pattern})|${pattern}` }, timeout: 300000, windowsHide: true, encoding: "utf8" }, (error, stdout) => {
+        picking = false;
+        if (error) return reject(new MediaError(500, "The file window could not be opened: paste the path instead."));
+        resolvePromise(String(stdout || "").trim());
+      });
+  });
+}
+const pickVideo = (startDir) => pickFile({ startDir, title: "CMCG Agent - choose the location video", label: "Videos", exts: VIDEO_EXTS });
+
 function openFolder(dir) {
   if (process.env.CMCG_AGENT_FAKE_CLIPBOARD || process.platform !== "win32") return;
   execFile("explorer.exe", [dir], { windowsHide: false }, () => {}); // explorer exits with 1 even on success
 }
 
-module.exports = { TYPES, MAX_BYTES, FOLDER_NAME, MediaError, extOf, defaultFolder, ensureFolder, list, resolve, addFromRequest, remove, toClipboard, openFolder };
+module.exports = { TYPES, MAX_BYTES, FOLDER_NAME, MediaError, extOf, defaultFolder, ensureFolder, list, resolve, addFromRequest, remove, toClipboard, openFolder, VIDEO_EXTS, linkVideo, videoInfo, videoToSend, pickFile, pickVideo };

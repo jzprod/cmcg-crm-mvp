@@ -2073,6 +2073,11 @@ tr.la-ad-wait .la-ad-decision, tr.la-ad-import .la-ad-decision { color: #64748b;
 .ar-bar-track { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ar-bar { display: block; height: 12px; max-width: calc(100% - 40px); border-radius: 0 4px 4px 0; background: #64748b; }
 .ar-bar-value { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--navy-900); }
+/* "Call now" ranking: the share of prospects called at once, one bar per agent. */
+.ar-rate { display: flex; align-items: center; gap: 8px; }
+.ar-rate-bar { flex: 0 0 96px; height: 8px; border-radius: 4px; background: #e2e8f0; overflow: hidden; }
+.ar-rate-bar i { display: block; height: 100%; border-radius: 4px; background: #0b7a3e; }
+.ar-table td.ar-rank { font-weight: 700; color: var(--navy-900); }
 .ar-statuses { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding-top: 8px; border-top: 1px solid var(--slate-200); font-size: .8rem; color: var(--slate-600); }
 .ar-statuses strong { color: var(--navy-900); }
 

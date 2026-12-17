@@ -436,6 +436,32 @@ function phoneDisplay(phone) {
   if (/^212\d{9}$/.test(digits)) return `0${digits.slice(3, 4)} ${digits.slice(4, 6)} ${digits.slice(6, 8)} ${digits.slice(8, 10)} ${digits.slice(10, 12)}`;
   return digits ? `+${digits}` : "";
 }
+// ---- Two numbers, and a WhatsApp name without a number --------------------------------
+// phone is the first number, phone2 a second one. phoneUse says which serves what:
+// { wa: 1 | 2, call: 1 | 2 } (WhatsApp, normal call). What is not assigned takes the first
+// number there is. A prospect who wrote on WhatsApp without showing a number has
+// phone "" and waName, until the agent asks for the number and types it.
+const PHONE_CHANNELS = ["wa", "call"];
+function phoneUseOf(lead) {
+  const out = {};
+  PHONE_CHANNELS.forEach((channel) => {
+    const pick = Number(lead?.phoneUse?.[channel]) || 0;
+    if ((pick === 1 && lead.phone) || (pick === 2 && lead.phone2)) out[channel] = pick;
+  });
+  return out;
+}
+// The number to use for "wa" (WhatsApp call, message, discussion) or "call" (SIM call); "" when she has none.
+function phoneFor(lead, channel) {
+  if (!lead) return "";
+  const pick = phoneUseOf(lead)[channel === "wa" ? "wa" : "call"];
+  if (pick === 2) return lead.phone2;
+  if (pick === 1) return lead.phone;
+  return lead.phone || lead.phone2 || "";
+}
+const numbersOf = (lead) => [lead?.phone, lead?.phone2].filter(Boolean);
+// How she is named where a number is shown: her number, else her WhatsApp name.
+const phoneLabel = (lead) => phoneDisplay(lead?.phone) || (lead?.waName ? `WhatsApp : ${lead.waName}` : "");
+const NO_NUMBER = "Pas encore de numéro pour ce prospect : demandez-le-lui dans WhatsApp, puis saisissez-le dans la colonne Téléphone.";
 function agentName(state, agentId) { return (state.agents || []).find((agent) => agent.id === agentId)?.name || ""; }
 // Every lead (Desk or form/WhatsApp) and every student with this phone. Agents see
 // who owns the record and its stage, not other agents' notes or history.
@@ -444,7 +470,7 @@ function findDuplicates(state, rawPhone, { excludeId = "", actor = null } = {}) 
   if (!phone || phone.length < 8) return [];
   const out = [];
   (state.crmLeads || []).forEach((lead) => {
-    if (lead.demo || lead.id === excludeId || lead.phone !== phone) return;
+    if (lead.demo || lead.id === excludeId || (lead.phone !== phone && lead.phone2 !== phone)) return;
     const mine = actor ? (isSupervisor(actor) || lead.agentId === actor.agentId) : true;
     out.push({
       kind: "lead", id: lead.id, desk: Boolean(lead.desk), source: lead.origin === "laptop" ? "CMCG Agent (PC de l'agent)" : lead.desk ? "Sales Desk" : lead.source === "whatsapp" ? "WhatsApp" : "Formulaire Meta",
@@ -1059,9 +1085,17 @@ function createProspect(state, body, actor) {
     const already = deskLeads(state).find((lead) => lead.clientRef === clientRef && canSeeLead(lead, actor));
     if (already) return { lead: already, replay: true };
   }
-  const check = phoneCheck(body.phone);
+  // She wrote on WhatsApp without showing a number: her WhatsApp name stands for it until
+  // the agent has the number. The same name twice is the same person.
+  const waName = clean(body.waName, 80);
+  const nameOnly = Boolean(waName) && !String(body.phone || "").trim();
+  const check = nameOnly ? { phone: "" } : phoneCheck(body.phone);
   if (check.error) throw new DeskError(400, check.error, { field: "phone" });
-  const duplicates = findDuplicates(state, check.phone, { actor });
+  if (nameOnly) {
+    const twin = deskLeads(state).find((lead) => !lead.phone && fold(lead.waName) === fold(waName));
+    if (twin) throw new DeskError(409, canSeeLead(twin, actor) ? "Ce nom WhatsApp est déjà dans votre liste." : "Ce nom WhatsApp est déjà suivi par un autre agent.", { field: "phone", leadId: canSeeLead(twin, actor) ? twin.id : "" });
+  }
+  const duplicates = nameOnly ? [] : findDuplicates(state, check.phone, { actor });
   const leadDupes = duplicates.filter((item) => item.kind === "lead");
   if (leadDupes.length && !(isSupervisor(actor) && body.force === true)) {
     throw new DeskError(409, "Ce numéro existe déjà dans le CRM.", { duplicates });
@@ -1088,7 +1122,7 @@ function createProspect(state, body, actor) {
   const capture = ["listener", "sweep", "manual"].includes(body.capture) ? body.capture : "";
   const lead = {
     id: newId("lea"), desk: true, source: "desk", channel, externalId: "", clientRef,
-    phone: check.phone, phoneRaw: clean(body.phone, 40), name: clean(body.name, 80), email: "",
+    phone: check.phone, phoneRaw: clean(body.phone, 40), ...(waName ? { waName } : {}), name: clean(body.name, 80), email: "",
     city: clean(body.city, 60), level: clean(body.level, 60), formationId, formation,
     interests: formation ? [{ formationId, formation, at, by: actor.by }] : [],
     createdAt: received, firstReceivedAt: received, status: "new", statusAt: received, agentId, assignedAt: agentId ? received : "",
@@ -1100,7 +1134,7 @@ function createProspect(state, body, actor) {
     outcome: null, qualification: null, nextAction: { type: "appeler", dueAt: "" }, doNotContact: false, registration: null,
     history: [], rev: 0, updatedAt: at, lastEditBy: actor.by,
   };
-  pushEvent(lead, "created", { channel, agentId, phoneWarning: check.warning || "", ...(capture ? { capture } : {}), ...(adCode ? { adCode } : {}) }, actor, capture === "listener" ? "listener" : "human");
+  pushEvent(lead, "created", { channel, agentId, phoneWarning: check.warning || "", ...(nameOnly ? { noNumber: true } : {}), ...(capture ? { capture } : {}), ...(adCode ? { adCode } : {}) }, actor, capture === "listener" ? "listener" : "human");
   if (agentId && agentId !== actor.agentId) pushEvent(lead, "assigned", { to: agentId, toName: agentName(state, agentId) }, actor);
   state.crmLeads.push(lead);
   const note = cleanNote(body.note, 1000);
@@ -1126,6 +1160,28 @@ function createProspect(state, body, actor) {
   return { ...result, lead, warning: check.warning || "", duplicates: studentDupes };
 }
 
+// A call that came in on the agent's phone (laptop app, phone on the USB cable): what the
+// phone itself said, nothing more. answered: the call was taken (its result is still hers to
+// note). Otherwise it was missed, or refused from the laptop, and the prospect goes to
+// « À rappeler »: now for a missed call, in 10 minutes for one she refused. callback: false
+// leaves that to the caller (someone unknown who has just been added as a new prospect).
+const REFUSED_CALLBACK_MIN = 10;
+function logIncoming(state, lead, { channel = "call", answered = false, refused = false, callback = true } = {}, actor, nowMs = Date.now()) {
+  const taken = answered === true;
+  const declined = refused === true && !taken;
+  const whatsapp = channel === "wacall";
+  if (lead.archived) wakeUp(lead, actor, "incoming_call");
+  if (taken) lead.lastTapAt = nowIso(nowMs);
+  pushEvent(lead, "incoming", { channel: "call", ...(whatsapp ? { via: "whatsapp" } : {}), answered: taken, ...(declined ? { refused: true } : {}) }, actor, "phone");
+  let task = null;
+  if (!taken && callback !== false && !lead.doNotContact) {
+    const due = nowMs + (declined ? REFUSED_CALLBACK_MIN * MINUTE : 0);
+    task = scheduleCallback(state, lead, { at: casaLocal(due), note: `Appel ${whatsapp ? "WhatsApp " : ""}${declined ? "refusé" : "manqué"} à ${casaTime(nowMs)}` }, actor, { talked: false });
+  }
+  touch(lead, actor);
+  return { task };
+}
+
 // A known prospect writes again (WhatsApp). Counted once per quiet period: while
 // the agent is already talking with the person (activity in the last 24 h),
 // new messages are normal conversation, not a recontact. Puts the lead back in the
@@ -1142,7 +1198,23 @@ function recordRecontact(state, lead, { at = "", message = "", capture = "" } = 
   // delay (the 24 h rule is for a conversation already under way).
   const intro = introOf(lead);
   const answersIntro = Boolean(intro) && !lead.introReplyAt && atMs > Date.parse(intro.at);
-  if (!answersIntro && atMs - lastActivity < DAY) return { recorded: false };
+  // An old discussion (the whole WhatsApp list, imported: nothing is known of it, and nothing
+  // was done on it here) who writes now is a new prospect, received now: « Nouveau », with
+  // its flame and its first-contact clock. Only a message received by the app does that.
+  const untouched = (lead.history || []).every((item) => ["created", "imported"].includes(item.type))
+    && !(state.deskTasks || []).some((task) => task.leadId === lead.id) && !(state.deskAppointments || []).some((appt) => appt.leadId === lead.id);
+  if (lead.archived && lead.imported?.kind === "old_chat" && untouched && !lead.doNotContact) {
+    const iso = new Date(atMs).toISOString();
+    lead.archived = false;
+    Object.assign(lead, { status: "new", statusAt: iso, createdAt: iso, firstReceivedAt: iso, assignedAt: lead.agentId ? iso : "", lastRecontactAt: iso, firstMessage: cleanNote(message, 500), nextAction: { type: "appeler", dueAt: "" } });
+    if (["listener", "sweep", "manual"].includes(capture)) lead.capture = capture;
+    pushEvent(lead, "reactivated", { why: "new_message", message: cleanNote(message, 300) }, actor, capture === "listener" ? "listener" : "human");
+    touch(lead, actor);
+    return { recorded: true, task: null, fresh: true };
+  }
+  // (an old contact, out of the work lists, always comes back when she writes: the 24 h
+  // rule is for a conversation under way)
+  if (!answersIntro && !lead.archived && atMs - lastActivity < DAY) return { recorded: false };
   lead.lastRecontactAt = new Date(atMs).toISOString();
   if (answersIntro) lead.introReplyAt = lead.lastRecontactAt;
   pushEvent(lead, "recontact", { channel: "WhatsApp", capture: ["listener", "sweep", "manual"].includes(capture) ? capture : "", message: cleanNote(message, 300), ...(answersIntro ? { reply: "intro" } : {}) }, actor, capture === "listener" ? "listener" : "human");
@@ -1172,6 +1244,28 @@ function setAdCode(state, lead, code, actor, { capture = "" } = {}) {
 }
 
 const EDITABLE = ["phone", "name", "level", "formation", "city", "channel", "notes"];
+// A prospect known by her WhatsApp name only gives her number, and it is the number of a
+// prospect already followed: the same person. What the name-only file holds (the WhatsApp
+// name, her message, the ad code) goes to the file that has the number, and the name-only
+// file is removed. Only when nothing was done on it: no RDV, no reminder, no result noted.
+function nameOnlyUntouched(state, lead) {
+  return !lead.phone && Boolean(lead.waName) && !lead.registration && !lead.studentId
+    && (lead.history || []).every((item) => ["created", "recontact", "edited"].includes(item.type))
+    && !(state.deskTasks || []).some((task) => task.leadId === lead.id) && !(state.deskAppointments || []).some((appt) => appt.leadId === lead.id);
+}
+function joinNameOnly(state, lead, other, actor) {
+  other.waName = lead.waName;
+  // Her message first (it brings her back to « Aujourd'hui » unless a conversation is under way), then the rest.
+  recordRecontact(state, other, { at: lead.lastRecontactAt || lead.firstReceivedAt || lead.createdAt, message: lead.firstMessage || "", capture: lead.capture || "" }, actor);
+  if (!other.adCode && lead.adCode) setAdCode(state, other, lead.adCode, actor, { capture: lead.capture || "" });
+  if (lead.notes && !other.notes) other.notes = lead.notes;
+  pushEvent(other, "joined", { waName: lead.waName, from: lead.id, message: cleanNote(lead.firstMessage, 300) }, actor);
+  touch(other, actor);
+  state.crmLeads = (state.crmLeads || []).filter((item) => item.id !== lead.id);
+  // Remembered so the laptop's sync removes the CRM's copy too.
+  state.deskRemoved = [...(Array.isArray(state.deskRemoved) ? state.deskRemoved : []), { id: lead.id, at: nowIso() }].slice(-5000);
+  return { lead: other, joined: true, removedId: lead.id, info: `Même personne que ${other.name || phoneDisplay(other.phone)} : les deux fiches sont réunies.` };
+}
 function editProspect(state, lead, body, actor) {
   checkRev(lead, body.rev);
   // « Ne plus contacter » cancels the RDV she has: the agent says why first.
@@ -1183,15 +1277,51 @@ function editProspect(state, lead, body, actor) {
     lead[field] = value;
     changes.push({ field, from: field === "notes" ? "" : from, to: field === "notes" ? "" : value });
   };
+  const useBefore = phoneUseOf(lead);
   if (body.phone !== undefined) {
     const check = phoneCheck(body.phone);
     if (check.error) throw new DeskError(400, check.error, { field: "phone" });
     if (check.phone !== lead.phone) {
       const dupes = findDuplicates(state, check.phone, { excludeId: lead.id, actor }).filter((item) => item.kind === "lead");
+      if (dupes.length && !lead.phone && lead.waName) {
+        const other = deskLeads(state).find((item) => item.id === dupes[0].id);
+        if (other && canSeeLead(other, actor)) {
+          if (nameOnlyUntouched(state, lead)) return joinNameOnly(state, lead, other, actor);
+          throw new DeskError(409, `Ce numéro est déjà celui de ${other.name || "un prospect"} dans votre liste : c'est la même personne. Continuez sur sa fiche.`, { duplicates: dupes, field: "phone" });
+        }
+      }
       if (dupes.length) throw new DeskError(409, "Ce numéro existe déjà dans le CRM.", { duplicates: dupes, field: "phone" });
       lead.phoneRaw = clean(body.phone, 40);
     }
+    if (check.phone === lead.phone2) throw new DeskError(400, "C'est déjà son deuxième numéro.", { field: "phone" });
     set("phone", check.phone);
+  }
+  if (body.phone2 !== undefined) {
+    if (!String(body.phone2 || "").trim()) {
+      if (lead.phone2) { set("phone2", ""); lead.phone2Raw = ""; }
+    } else {
+      const check = phoneCheck(body.phone2);
+      if (check.error) throw new DeskError(400, check.error, { field: "phone2" });
+      if (check.phone === lead.phone) throw new DeskError(400, "Le deuxième numéro est le même que le premier.", { field: "phone2" });
+      if (!lead.phone) throw new DeskError(400, "Saisissez d'abord le premier numéro.", { field: "phone" });
+      if (check.phone !== lead.phone2) {
+        const dupes = findDuplicates(state, check.phone, { excludeId: lead.id, actor }).filter((item) => item.kind === "lead");
+        if (dupes.length) throw new DeskError(409, "Ce numéro existe déjà dans le CRM.", { duplicates: dupes, field: "phone2" });
+        lead.phone2Raw = clean(body.phone2, 40);
+      }
+      set("phone2", check.phone);
+    }
+  }
+  if (body.phoneUse !== undefined || body.phone2 !== undefined || body.phone !== undefined) {
+    // Which number for WhatsApp, which for a normal call: 1, 2, or not said (the first there is).
+    const asked = body.phoneUse && typeof body.phoneUse === "object" && !Array.isArray(body.phoneUse) ? body.phoneUse : lead.phoneUse || {};
+    const before = useBefore;
+    const next = phoneUseOf({ phone: lead.phone, phone2: lead.phone2, phoneUse: asked });
+    const said = (use) => PHONE_CHANNELS.map((channel) => `${channel === "wa" ? "WhatsApp" : "Appel"} : ${use[channel] ? `n° ${use[channel]}` : "au choix"}`).join(" · ");
+    if (JSON.stringify(next) !== JSON.stringify(lead.phoneUse || {})) {
+      if (said(before) !== said(next)) changes.push({ field: "phoneUse", from: said(before), to: said(next) });
+      if (Object.keys(next).length) lead.phoneUse = next; else delete lead.phoneUse;
+    }
   }
   if (body.name !== undefined) set("name", clean(body.name, 80));
   if (body.level !== undefined) set("level", clean(body.level, 60));
@@ -1278,7 +1408,9 @@ function logTap(state, lead, channel, actor, { template = "", label = "", auto =
   // Laptop app only: it pasted the message and pressed Enter itself in the verified
   // chat. Still "sent from this PC", never "received" or "read".
   if (auto && kind === "whatsapp" && details.template && details.template !== "file") {
-    details.auto = { text: auto.text === true, files: Math.max(0, Math.min(5, Math.round(Number(auto.files) || 0))), filesSeen: auto.filesSeen === true };
+    details.auto = { text: auto.text === true, files: Math.max(0, Math.min(6, Math.round(Number(auto.files) || 0))), filesSeen: auto.filesSeen === true };
+    // Sent by the phone on the USB cable (its WhatsApp), not by WhatsApp on the PC.
+    if (auto.via === "phone") details.via = "phone";
   }
   pushEvent(lead, "tap", details, actor);
   return { lead };
@@ -1405,13 +1537,13 @@ const FILTERS = [
   ["rappels_retard", "Rappels en retard"], ["rdv_aujourdhui", "RDV aujourd'hui"], ["rdv_a_venir", "RDV à venir"],
   ["rdv_manques", "RDV manqués"], ["visites", "Venus, pas inscrits"], ["inscrits", "Inscrits"], ["sans_reponse", "Sans réponse / BV"],
   ["non_interesses", "Non intéressés"], ["non_qualifies", "Non qualifiés"], ["hors_zone", "Hors zone"],
-  ["anciens_rdv", "Anciens RDV"], ["anciens_clients", "Anciens clients"],
+  ["anciens_rdv", "Anciens RDV"], ["anciens_clients", "Anciens clients"], ["anciennes_discussions", "Anciennes discussions"],
 ];
 function flagsFor(state, lead, nowMs = Date.now(), cache = null) {
   const today = casaDay(nowMs);
   const tasks = cache?.tasks.get(lead.id) || tasksOf(state, lead.id, { open: true });
   const appts = cache?.appts.get(lead.id) || appointmentsOf(state, lead.id);
-  const pastKey = (kind) => (kind === "old_client" ? "anciens_clients" : "anciens_rdv");
+  const pastKey = (kind) => (kind === "old_client" ? "anciens_clients" : kind === "old_chat" ? "anciennes_discussions" : "anciens_rdv");
   // An old contact: only in its own list(s), e.g. both an old RDV and an old client.
   if (lead.archived) return ["tous", ...new Set([lead.imported, ...(lead.importTags || [])].filter(Boolean).map((item) => pastKey(item.kind)))];
   const flags = ["tous"];
@@ -1517,25 +1649,52 @@ function buildQueue(state, actor, nowMs = Date.now()) {
 // - a number already known is never duplicated: it only gets the mark;
 // - one batch per import, which can be undone.
 // The first real action (or a message from the person) brings an old contact back to work.
-const IMPORT_KINDS = { old_rdv: "Ancien RDV (liste WhatsApp)", old_client: "Ancien client (déclaré, liste WhatsApp)" };
+// old_chat: every discussion she had before the app, whatever came of it (unknown). They are
+// not new prospects: no flame, no "Nouveau"; a message heard later brings one back to work.
+const IMPORT_KINDS = { old_rdv: "Ancien RDV (liste WhatsApp)", old_client: "Ancien client (déclaré, liste WhatsApp)", old_chat: "Ancienne discussion (liste WhatsApp)" };
 function wakeUp(lead, actor, why) {
   lead.archived = false;
   pushEvent(lead, "reactivated", { why }, actor);
 }
 function importWhatsAppList(state, body, actor, { dryRun = false } = {}) {
   const kind = IMPORT_KINDS[body.kind] ? body.kind : "";
-  if (!kind) throw new DeskError(400, "Choisissez la liste : anciens RDV ou anciens clients.");
+  if (!kind) throw new DeskError(400, "Choisissez la liste : anciens RDV, anciens clients ou anciennes discussions.");
   if (!actor.agentId) throw new DeskError(403, "Ce compte n'est relié à aucun agent.");
-  const label = clean(body.label, 40) || (kind === "old_rdv" ? "RDV" : "Paid");
+  const label = clean(body.label, 40) || (kind === "old_rdv" ? "RDV" : kind === "old_chat" ? "Discussions" : "Paid");
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 2000) : [];
   if (!rows.length) throw new DeskError(400, "Aucun contact à importer.");
   const batchId = newId("imp");
   const at = nowIso();
   const report = { batchId, kind, label, total: rows.length, created: 0, tagged: 0, already: 0, skipped: [] };
-  const byPhone = new Map(deskLeads(state).map((lead) => [lead.phone, lead]));
+  const byPhone = new Map(deskLeads(state).flatMap((lead) => numbersOf(lead).map((number) => [number, lead])));
   const seen = new Set();
+  // Old discussions only: someone WhatsApp shows by a name, without a number, comes in under
+  // that name (her number is typed later). The marked lists (RDV, Paid) need the number.
+  const byWaName = new Map(deskLeads(state).filter((lead) => !lead.phone && lead.waName).map((lead) => [fold(lead.waName), lead]));
+  const pastOf = (lead, lastAt) => {
+    // Not a new lead: no "Nouveau", no first-contact clock.
+    lead.status = "contacted";
+    lead.imported = { batchId, kind, label, at, lastAt };
+    lead.archived = true;
+    lead.nextAction = { type: "ancien", dueAt: "" };
+    pushEvent(lead, "imported", { kind, label, batchId, lastAt }, actor);
+  };
   rows.forEach((row) => {
     const name = clean(row?.name, 80);
+    if (kind === "old_chat" && name && !String(row?.phone || "").trim()) {
+      const key = fold(name);
+      if (!key || seen.has(`name:${key}`)) return;
+      seen.add(`name:${key}`);
+      const known = byWaName.get(key) || deskLeads(state).find((lead) => fold(lead.name) === key);
+      if (known) { if (canSeeLead(known, actor)) report.already += 1; else report.skipped.push({ phone: "", name, reason: "Déjà suivi par un autre agent" }); return; }
+      report.created += 1;
+      if (dryRun) return;
+      const lastMs = Date.parse(row?.lastAt || "");
+      const { lead } = createProspect(state, { waName: name, name, channel: "WhatsApp", clientRef: `import:${batchId}:name:${key}`.slice(0, 120), confirmStudent: true, skipZone: true }, actor);
+      pastOf(lead, Number.isFinite(lastMs) && lastMs <= Date.now() + 60 * 1000 ? new Date(Math.min(lastMs, Date.now())).toISOString() : "");
+      byWaName.set(key, lead);
+      return;
+    }
     const check = phoneCheck(row?.phone);
     if (check.error) { report.skipped.push({ phone: clean(row?.phone, 40), name, reason: check.error }); return; }
     if (seen.has(check.phone)) return;
@@ -1545,7 +1704,8 @@ function importWhatsAppList(state, body, actor, { dryRun = false } = {}) {
     const existing = byPhone.get(check.phone);
     if (existing) {
       if (!canSeeLead(existing, actor)) { report.skipped.push({ phone: check.phone, name, reason: "Déjà suivi par un autre agent" }); return; }
-      if (existing.imported?.kind === kind || (existing.importTags || []).some((tag) => tag.kind === kind)) { report.already += 1; return; }
+      // Someone she already follows needs no « old discussion » mark: nothing changes for her.
+      if (kind === "old_chat" || existing.imported?.kind === kind || (existing.importTags || []).some((tag) => tag.kind === kind)) { report.already += 1; return; }
       report.tagged += 1;
       if (dryRun) return;
       existing.importTags = [...(existing.importTags || []), { batchId, kind, label, at }];
@@ -1556,12 +1716,7 @@ function importWhatsAppList(state, body, actor, { dryRun = false } = {}) {
     report.created += 1;
     if (dryRun) return;
     const { lead } = createProspect(state, { phone: check.phone, name, channel: "WhatsApp", clientRef: `import:${batchId}:${check.phone}`, confirmStudent: true, skipZone: true }, actor);
-    // Not a new lead: no "Nouveau", no first-contact clock.
-    lead.status = "contacted";
-    lead.imported = { batchId, kind, label, at, lastAt };
-    lead.archived = true;
-    lead.nextAction = { type: "ancien", dueAt: "" };
-    pushEvent(lead, "imported", { kind, label, batchId, lastAt }, actor);
+    pastOf(lead, lastAt);
     byPhone.set(lead.phone, lead);
   });
   if (!dryRun && (report.created || report.tagged)) {
@@ -1701,7 +1856,7 @@ function teamDashboard(state, { from, to } = {}, nowMs = Date.now()) {
     .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
   const pending = leads.filter((lead) => lead.registration?.status === "pending").map((lead) => ({
     leadId: lead.id, name: lead.name, phone: lead.phone, agentName: agentName(state, lead.agentId), requestedAt: lead.registration.requestedAt, requestedBy: lead.registration.requestedBy, formation: lead.formation,
-    candidates: (state.students || []).filter((student) => Leads.normalizePhone(student.phone) === lead.phone && !student.crmLeadId).map((student) => ({ id: student.id, name: student.name, registeredAt: student.registeredAt })),
+    candidates: (state.students || []).filter((student) => numbersOf(lead).includes(Leads.normalizePhone(student.phone)) && !student.crmLeadId).map((student) => ({ id: student.id, name: student.name, registeredAt: student.registeredAt })),
   }));
   return {
     from: start, to: end, rows,
@@ -1946,7 +2101,7 @@ function rdvChanges(state, { from = "", to = "" } = {}, nowMs = Date.now()) {
       const moved = item.type === "rdv_rescheduled";
       const closed = !moved && !early && Boolean(item.via) && item.via !== "cancel";
       rows.push({
-        at: item.at, leadId: lead.id, name: lead.name || "", phone: phoneDisplay(lead.phone), agentId: lead.agentId || "", agentName: agentName(state, lead.agentId), by: item.by || "",
+        at: item.at, leadId: lead.id, name: lead.name || "", phone: phoneLabel(lead), agentId: lead.agentId || "", agentName: agentName(state, lead.agentId), by: item.by || "",
         effect: early ? "early" : moved ? "move" : closed ? "close" : "cancel", via: closed ? String(item.via).slice(0, 60) : "",
         was: casaLocal(moved ? item.from : item.startAt), now: moved ? casaLocal(item.startAt) : "", bookedAt: item.bookedAt || "",
         reason: String(item.reason || "").slice(0, 300), note: String(item.note || "").slice(0, 300),
@@ -1964,7 +2119,7 @@ function rdvChanges(state, { from = "", to = "" } = {}, nowMs = Date.now()) {
     if (!lead || appt.status !== "annule" || told.has(appt.id)) return;
     const step = [...(appt.history || [])].reverse().find((item) => item.to === "annule");
     if (!step || !within(step.at)) return;
-    rows.push({ at: step.at, leadId: lead.id, name: lead.name || "", phone: phoneDisplay(lead.phone), agentId: lead.agentId || "", agentName: agentName(state, lead.agentId), by: step.by || "", effect: "cancel", via: "", was: casaLocal(appt.startAt), now: "", bookedAt: firstBookedAt(state, appt), reason: String(step.reason || "").slice(0, 300), note: String(step.note || "").slice(0, 300), asked: null });
+    rows.push({ at: step.at, leadId: lead.id, name: lead.name || "", phone: phoneLabel(lead), agentId: lead.agentId || "", agentName: agentName(state, lead.agentId), by: step.by || "", effect: "cancel", via: "", was: casaLocal(appt.startAt), now: "", bookedAt: firstBookedAt(state, appt), reason: String(step.reason || "").slice(0, 300), note: String(step.note || "").slice(0, 300), asked: null });
   });
   rows.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const agents = new Map();
@@ -2073,6 +2228,8 @@ function importPaperRows(state, text, actor, { dryRun = false } = {}) {
 function leadView(state, lead, nowMs, cache) {
   const view = {
     id: lead.id, rev: lead.rev || 0, phone: lead.phone, phoneDisplay: phoneDisplay(lead.phone), phoneRaw: lead.phoneRaw || "",
+    phone2: lead.phone2 || "", phone2Display: phoneDisplay(lead.phone2), waName: lead.waName || "", phoneUse: phoneUseOf(lead),
+    waPhone: phoneFor(lead, "wa"), callPhone: phoneFor(lead, "call"),
     name: lead.name || "", level: lead.level || "", formationId: lead.formationId || "", formation: lead.formation || "", city: lead.city || "",
     channel: lead.channel || "", notes: lead.notes || "", interests: lead.interests || [],
     adCode: lead.adCode || "", capture: lead.capture || "", firstMessage: lead.firstMessage || "", lastRecontactAt: lead.lastRecontactAt || "",
@@ -2139,7 +2296,7 @@ function leadDetail(state, lead, actor) {
     fit: fitFor(state, lead),
     payment: lead.studentId && isSupervisor(actor) ? paymentsFor(state, lead.studentId) : lead.studentId ? { linked: true } : null,
     studentCandidates: isSupervisor(actor) && lead.registration?.status === "pending"
-      ? (state.students || []).filter((student) => !student.crmLeadId && (Leads.normalizePhone(student.phone) === lead.phone || fold(student.name) === fold(lead.name))).map((student) => ({ id: student.id, name: student.name, registeredAt: student.registeredAt, phone: student.phone }))
+      ? (state.students || []).filter((student) => !student.crmLeadId && (numbersOf(lead).includes(Leads.normalizePhone(student.phone)) || (fold(lead.name) && fold(student.name) === fold(lead.name)))).map((student) => ({ id: student.id, name: student.name, registeredAt: student.registeredAt, phone: student.phone }))
       : [],
   };
 }
@@ -2148,7 +2305,7 @@ function leadDetail(state, lead, actor) {
 // Excel in French: « ; » between cells, UTF-8 with BOM so accents show. A cell that
 // would start a formula (= + - @) is written as text.
 const CSV_COLUMNS = [
-  ["Agente", (l, s) => agentName(s, l.agentId)], ["Nom", (l) => l.name], ["Téléphone", (l) => phoneDisplay(l.phone)],
+  ["Agente", (l, s) => agentName(s, l.agentId)], ["Nom", (l) => l.name], ["Téléphone", (l) => phoneDisplay(l.phone)], ["Téléphone 2", (l) => phoneDisplay(l.phone2)], ["Nom WhatsApp", (l) => l.waName],
   ["Ville", (l) => l.city], ["Formation", (l) => l.formation], ["Niveau", (l) => l.level], ["Canal", (l) => l.channel],
   ["Code pub", (l) => l.adCode], ["Étape", (l) => STAGES[stageOf(l)] || ""], ["Statut", (l) => l.status], ["Attente", (l) => WAITING[l.waiting?.code]?.label || (l.waiting?.code === "perso" ? l.waiting.label || "" : "")],
   ["Dernier résultat", (l) => OUTCOMES[l.outcome?.code] || ""], ["Raison perdu", (l) => l.lostReason],
@@ -2174,9 +2331,9 @@ module.exports = {
   DeskError, DEFAULT_CONFIG, NO_LEVEL, STAGES, OUTCOMES, QUALIFICATIONS, NEXT_ACTIONS, APPT_STATUSES, TASK_TYPES, FILTERS, ACTIONS,
   casaLocal, casaDay, casaTime, casaToUtc, addDays, weekStart,
   normalizeConfig, normalizeDesk, configOf, formationsOf, deskEnabledFor, actorOf, canSeeLead, visibleLeads, leadForActor, deskLeads,
-  phoneCheck, phoneDisplay, findDuplicates, stageOf, computeNextAction, fitFor,
+  phoneCheck, phoneDisplay, phoneFor, phoneUseOf, phoneLabel, numbersOf, NO_NUMBER, findDuplicates, stageOf, computeNextAction, fitFor,
   importWhatsAppList, undoImport, importsFor, IMPORT_KINDS,
-  createProspect, recordRecontact, setAdCode, editProspect, addInterest, logTap, applyAction, scheduleCallback, bookAppointment, updateAppointment, updateTask, conflictsFor, slotError, resolveDue,
+  createProspect, recordRecontact, logIncoming, setAdCode, editProspect, addInterest, logTap, applyAction, scheduleCallback, bookAppointment, updateAppointment, updateTask, conflictsFor, slotError, resolveDue,
   assignLead, verifyRegistration, paymentsFor, addNotice, noticesFor, collectReminders,
   flagsFor, buildQueue, agentDashboard, teamDashboard, marketingReport, spendInRange, updateConfig, parsePaperRows, importPaperRows,
   ADS_RULE, adsReport, adsNumbers, rdvChanges, rdvChains, rdvChangeGuard,

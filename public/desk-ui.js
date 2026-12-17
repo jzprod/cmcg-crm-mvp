@@ -31,14 +31,14 @@
     // Qualified, no date yet: a follow-up (Relance) is set two days later.
     ["location_wait", "Localisation", "teal", "l", "Envoyée : il dira quand il vient"],
     ["thinking", "Va réfléchir", "teal", "f", "Relance dans 2 jours"],
-    ["wa_intro", "Intro WhatsApp", "wa", "w", "Message envoyé, j'attends sa réponse"],
+    ["wa_intro", "Intro WhatsApp", "wa", "w", "Envoyée : j'attends sa réponse"],
   ];
   // One of these and the prospect does not qualify: it leaves the work list (focus mode).
   const OUT_PICKS = [
     ["not_interested", "Pas intéressé", "rose", "p", "Raison facultative"],
     ["other_city", "Autre ville", "slate", "v", "Pas à Tanger : hors zone"],
-    ["ad_mistake", "Clic par erreur", "plum", "e", "« Bel ghalat » : a touché la pub"],
-    ["low_level", "Pas le niveau", "sand", "n", "Niveau d'études insuffisant"],
+    ["ad_mistake", "Clic par erreur", "plum", "e", "« Bel ghalat » sur la pub"],
+    ["low_level", "Pas le niveau", "sand", "n", "Niveau d'études trop bas"],
   ];
   const ALL_PICKS = [...PICKS, ...OUT_PICKS];
   // "Venu au centre" and "Inscrit" are not results of a call: they are the last steps,
@@ -53,7 +53,7 @@
     qualification: "Qualification", edited: "Modifié", interest_added: "Nouvelle formation d'intérêt", do_not_contact: "Ne plus contacter",
     task_done: "Tâche terminée", task_cancelled: "Tâche annulée", task_rescheduled: "Tâche reprogrammée", updated: "Statut", reminded: "Rappel",
   };
-  const FIELD_LABEL = { phone: "Téléphone", name: "Nom", level: "Niveau", formation: "Formation", formationId: "Formation", city: "Ville", channel: "Canal", notes: "Remarque" };
+  const FIELD_LABEL = { phone: "Téléphone", phone2: "2ᵉ téléphone", phoneUse: "Numéros", name: "Nom", level: "Niveau", formation: "Formation", formationId: "Formation", city: "Ville", channel: "Canal", notes: "Remarque" };
   const AGENT_COLORS = ["#0f766e", "#1d4ed8", "#9333ea", "#b45309", "#be123c", "#0369a1", "#4d7c0f", "#7c2d12"];
   const agentColor = (id) => AGENT_COLORS[[...String(id || "")].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % AGENT_COLORS.length];
 
@@ -151,6 +151,13 @@
     }
     if (!allowedViews().includes(D.view)) D.view = "table";
   }
+  function dropLead(id) {
+    if (!D.data) return;
+    D.data.leads = D.data.leads.filter((lead) => lead.id !== id);
+    D.byId.delete(id);
+    if (D.drawerId === id) { D.drawerId = ""; D.drawer = null; }
+    if (D.pop?.leadId === id) D.pop = null;
+  }
   function applyLead(view) {
     if (!view || !D.data) return;
     const list = D.data.leads;
@@ -161,7 +168,15 @@
   const activeAppt = (leadId) => (D.apptBy.get(leadId) || []).filter((appt) => ["fixe", "a_confirmer", "confirme"].includes(appt.status)).pop() || null;
   const openTasks = (leadId) => (D.tasksBy.get(leadId) || []).slice().sort((a, b) => (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
   const agentName = (id) => D.data?.agents.find((agent) => agent.id === id)?.name || (id ? "Agent" : "Non attribué");
-  const telHref = (lead) => `tel:+${lead.phone}`;
+  // Her number for a normal call and her number for WhatsApp: the one the agent assigned to
+  // it, else the first there is. None: she wrote on WhatsApp without showing a number.
+  const callNo = (lead) => lead.callPhone || lead.phone || lead.phone2 || "";
+  const waNo = (lead) => lead.waPhone || lead.phone || lead.phone2 || "";
+  const noNumber = (lead) => !lead.phone && !lead.phone2;
+  // Where a number is shown: her number, else the name WhatsApp gives her.
+  const phoneText = (lead) => lead.phoneDisplay || (lead.waName ? `@ ${lead.waName}` : "");
+  const NO_NUMBER = "Pas encore de numéro : demandez-le-lui dans WhatsApp, puis saisissez-le dans la colonne Téléphone.";
+  const telHref = (lead) => (callNo(lead) ? `tel:+${callNo(lead)}` : "#");
   // Where WhatsApp opens. "app" (laptop app): whatsapp://, straight into the WhatsApp
   // Desktop app, the chat opens in its one window. Otherwise (CRM in a browser,
   // phone): wa.me, which hands over to the WhatsApp app installed on the device.
@@ -170,8 +185,9 @@
   const waMode = () => (window.DESK_WA_MODE === "app" ? "app" : "link");
   const waHref = (lead, text = "") => {
     const message = text ? encodeURIComponent(text) : "";
-    if (waMode() === "app") return `whatsapp://send?phone=${lead.phone}${message ? `&text=${message}` : ""}`;
-    return `https://wa.me/${lead.phone}${message ? `?text=${message}` : ""}`;
+    if (!waNo(lead)) return "#";
+    if (waMode() === "app") return `whatsapp://send?phone=${waNo(lead)}${message ? `&text=${message}` : ""}`;
+    return `https://wa.me/${waNo(lead)}${message ? `?text=${message}` : ""}`;
   };
   // whatsapp:// is handed to the desktop app (a new tab would stay empty).
   const waTarget = () => (waMode() === "app" ? "" : ' target="_blank" rel="noopener"');
@@ -201,18 +217,25 @@
     const inner = cls === "dk-msg-item"
       ? "<b>" + fileIcon(file) + " " + esc(file.label) + "</b><small>" + esc(file.ext.toUpperCase()) + " · " + esc(sizeLabel(file.size)) + "</small>"
       : fileIcon(file) + " " + esc(file.label);
+    // Phone on the USB cable: one click, the phone sends the file (copied from this PC).
+    if (byPhone()) return '<button type="button" class="' + cls + '" data-dk-file-send="' + esc(file.id) + '" data-label="' + esc(file.label) + '" data-id="' + lead.id + '" title="Un clic : le téléphone envoie ce fichier sur WhatsApp">' + inner + "</button>";
     return '<a class="' + cls + '" href="' + esc(waHref(lead)) + '"' + waTarget() + ' data-dk-file="' + esc(file.id) + '" data-label="' + esc(file.label) + '" data-id="' + lead.id + '" title="Ouvre la discussion et copie le fichier : collez avec Ctrl+V">' + inner + "</a>";
   }
-  function msgLink(lead, message, { cls = "dk-btn", icon = ICON.wa, label = null, inner = "" } = {}) {
+  // link: always the link that opens WhatsApp on this PC with the text written (what is left
+  // when the phone could not send).
+  function msgLink(lead, message, { cls = "dk-btn", icon = ICON.wa, label = null, inner = "", link = false } = {}) {
     const text = MSG.render(message.text, msgVars(lead));
-    return `<a class="${cls}" href="${esc(waHref(lead, text))}"${waTarget()} data-dk-tap="whatsapp" data-template="${esc(message.id)}" data-id="${lead.id}" title="${esc(text)}">${inner || `${icon ? (icon.startsWith("<svg") ? icon : `<span aria-hidden="true">${icon}</span> `) : ""}${esc(label ?? message.label)}`}</a>`;
+    const content = inner || `${icon ? (icon.startsWith("<svg") ? icon : `<span aria-hidden="true">${icon}</span> `) : ""}${esc(label ?? message.label)}`;
+    if (byPhone() && !link) return `<button type="button" class="${cls}" data-dk-msg-send="${esc(message.id)}" data-id="${lead.id}" title="${esc(`Un clic : le téléphone l'envoie sur WhatsApp.\n\n${text}`)}">${content}</button>`;
+    return `<a class="${cls}" href="${esc(waHref(lead, text))}"${waTarget()} data-dk-tap="whatsapp" data-template="${esc(message.id)}" data-id="${lead.id}" title="${esc(text)}">${content}</a>`;
   }
   const suggestedLink = (lead, cls) => { const message = suggestedMsg(lead); return message ? msgLink(lead, message, { cls }) : ""; };
   function messageBar(lead) {
     if (!MSG || lead.doNotContact) return "";
     const suggested = suggestedMsg(lead);
     const place = locationMsg();
-    const others = msgList().filter((item) => item.id !== suggested?.id && item.id !== place?.id);
+    if (quickOn()) ensureQm();
+    const others = inMyOrder(msgList().filter((item) => item.id !== suggested?.id && item.id !== place?.id));
     const files = localFiles();
     const attached = suggested ? filesOf(suggested) : [];
     const firstLine = (item) => MSG.render(item.text, msgVars(lead)).split("\n")[0];
@@ -222,47 +245,137 @@
         ${place ? msgLink(lead, place, { icon: "📍", label: "Localisation" }) : ""}
         ${files.length <= 3 ? files.map((file) => fileLink(lead, file)).join("") : `<details class="dk-more-msgs"><summary>📎 Fichiers du centre (${files.length})</summary><div class="dk-msg-menu">${files.map((file) => fileLink(lead, file, "dk-msg-item")).join("")}</div></details>`}
         ${others.length ? `<details class="dk-more-msgs"><summary>${suggested ? "Autres messages" : "Messages"}</summary><div class="dk-msg-menu">${others.map((item) => msgLink(lead, item, { cls: "dk-msg-item", inner: `<b>${esc(item.label)}</b><small>${esc(firstLine(item))}</small>` })).join("")}</div></details>` : ""}
-        <button type="button" class="dk-link" data-dk-copy="+${esc(lead.phone)}">Copier le numéro</button>
+        ${waNo(lead) ? `<button type="button" class="dk-link" data-dk-copy="+${esc(waNo(lead))}">Copier le numéro</button>` : ""}
       </div>
       ${suggested ? `<p class="dk-msg-preview"><span>Suggéré :</span> ${esc(MSG.render(suggested.text, msgVars(lead)))}</p>` : ""}
       ${attached.length ? `<p class="dk-msg-files">+ ${attached.length} fichier(s) joint(s) : ${attached.map((file) => `${fileIcon(file)} ${esc(file.label)}`).join(", ")}</p>`
         : suggested?.files?.length && window.DESK_LOCAL ? `<p class="dk-muted">Aucun fichier « ${esc(suggested.files.join(", "))} » dans le dossier des médias de ce PC : seul le texte part.</p>` : ""}
-      <p class="dk-muted">WhatsApp s'ouvre avec le texte déjà écrit : relisez, puis appuyez sur Entrée.${window.DESK_LOCAL ? " S'il y a des fichiers : ensuite Ctrl + V, puis Entrée." : ""}${typeof window.deskWaSend === "function" ? " Seule la confirmation d'un RDV part toute seule, si la case est cochée au moment de fixer le RDV." : " Rien n'est envoyé automatiquement."}</p>
+      <p class="dk-muted">${byPhone() ? "Un clic sur un message ou un fichier : le téléphone branché en USB l'envoie sur WhatsApp. Rien à faire sur le téléphone."
+        : `WhatsApp s'ouvre avec le texte déjà écrit : relisez, puis appuyez sur Entrée.${window.DESK_LOCAL ? " S'il y a des fichiers : ensuite Ctrl + V, puis Entrée." : ""}${typeof window.deskWaSend === "function" ? " Seul le message d'un RDV part tout seul, au moment de fixer le RDV." : " Rien n'est envoyé automatiquement."}`}</p>
     </section>`;
   }
-  // What goes out on WhatsApp when an RDV is fixed: the admin's message for the
-  // "RDV fixé" situation (by default the confirmation: date, time, address, Maps link,
-  // access video) and its files from the centre's media folder.
+  // What goes out on WhatsApp when an RDV is fixed: by default the admin's message for the
+  // "RDV fixé" situation (the confirmation: date, time, address, Maps link, access video)
+  // and its files from the centre's media folder. In the RDV window she may choose another
+  // message (the centre's or one of hers), change its text for this RDV, or send nothing.
   const rdvMessage = () => (MSG ? msgList().find((item) => item.when === "rdv") || MSG.DEFAULT_MESSAGES.find((item) => item.id === "confirmation_rdv") || null : null);
-  const rdvSendOn = () => { try { return localStorage.getItem("cmcg-desk-rdv-send") !== "0"; } catch { return true; } };
-  function rdvSendHtml(lead) {
-    const message = rdvMessage();
-    if (!message || lead.doNotContact) return "";
-    const files = filesOf(message);
-    const auto = typeof window.deskWaSend === "function";
-    const missing = auto && message.files?.length && !files.length;
-    return `<label class="dk-check dk-rdv-send"><input type="checkbox" data-dk-rdv-send ${rdvSendOn() ? "checked" : ""}/><span><b>${auto ? "Envoyer tout de suite sur WhatsApp" : "Ouvrir WhatsApp avec la confirmation"}</b><small>${esc(message.label)} (date, heure, adresse, itinéraire)${files.length ? ` + ${files.map((file) => `${fileIcon(file)} ${esc(file.label)}`).join(", ")}` : ""}${missing ? `. Aucun fichier « ${esc(message.files.join(", "))} » dans le dossier des médias de ce PC : seul le texte partira.` : ""}</small></span></label>`;
+  const RDV_MSG_KEY = "cmcg-desk-rdv-msg";
+  const RDV_NONE = "none";
+  // [{ key, message, own, group }] : the confirmation first, then the centre's other messages, then hers.
+  function rdvChoices() {
+    if (!MSG) return [];
+    const main = rdvMessage();
+    const list = main ? [{ key: main.id, message: main, own: false, group: "" }] : [];
+    inMyOrder(msgList().filter((item) => item.text && item.id !== main?.id)).forEach((item) => list.push({ key: item.id, message: item, own: false, group: "Autres messages du centre" }));
+    if (quickOn()) inMyOrder(D.qm?.items || []).forEach((item) => list.push({ key: `own:${item.id}`, message: item, own: true, group: "Mes messages" }));
+    return list;
   }
-  // Laptop app: it pastes the text and the files in the chat it has verified on screen,
-  // and presses Enter itself. CRM in a browser, or any doubt: one button, the agent sends.
-  async function sendRdvInfo(leadId) {
+  // What she typed in the RDV window (note, text of the message) survives a refresh of it.
+  function keepRdvTyped() {
+    if (D.pop?.step !== "rdv") return;
+    const note = root()?.querySelector("[data-dk-pop-note]");
+    if (note) D.pop.note = note.value;
+    const typed = root()?.querySelector("[data-dk-rdv-text]");
+    if (typed) D.pop.rdvText = typed.value;
+  }
+  // The formation of this RDV: chosen in the window, else the prospect's.
+  const foldText = (text) => String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const rdvFormation = (lead) => (typeof D.pop?.formation === "string" ? D.pop.formation : lead?.formation || "");
+  const rdvKeyFor = (formation) => `${RDV_MSG_KEY}:${foldText(formation)}`;
+  // A message is the one of a formation when its name carries the formation's name:
+  // « RDV Compta » is for Compta, « RDV Compta complète » is not.
+  function namedFor(label, formation) {
+    const name = ` ${foldText(label)} `;
+    const wanted = foldText(formation);
+    if (!wanted || !name.includes(` ${wanted} `)) return false;
+    return !formationNames().some((other) => { const longer = foldText(other); return longer !== wanted && ` ${longer} `.includes(` ${wanted} `) && name.includes(` ${longer} `); });
+  }
+  // Which message is proposed: her choice in this window; else what she sent last time for this
+  // formation (kept on this PC); else a message that carries the formation's name (hers first);
+  // else her last choice, unless it is the message of another formation; else the confirmation.
+  function rdvChosenKey() {
+    if (D.pop && typeof D.pop.rdvMsg === "string") return D.pop.rdvMsg;
+    const read = (key) => { try { return localStorage.getItem(key) || ""; } catch { return ""; } }; // (private mode: the confirmation)
+    const list = rdvChoices();
+    const formation = rdvFormation(D.pop ? byId().get(D.pop.leadId) : null);
+    const known = (key) => key === RDV_NONE || list.some((item) => item.key === key);
+    const forIt = formation ? read(rdvKeyFor(formation)) : "";
+    if (forIt && known(forIt)) return forIt;
+    if (formation) {
+      const named = [...list.filter((item) => item.own), ...list.filter((item) => !item.own)].find((item) => namedFor(item.message.label, formation));
+      if (named) return named.key;
+    }
+    const saved = read(RDV_MSG_KEY) || (read("cmcg-desk-rdv-send") === "0" ? RDV_NONE : "");
+    if (saved === RDV_NONE) return RDV_NONE;
+    const last = list.find((item) => item.key === saved);
+    const ofAnother = last && formation && formationNames().some((other) => foldText(other) !== foldText(formation) && namedFor(last.message.label, other));
+    return (last && !ofAnother ? last : list[0])?.key || RDV_NONE;
+  }
+  // { message, own, text } to send for this RDV (text: hers when she changed it), or null for nothing.
+  function rdvPick() {
+    const choice = rdvChoices().find((item) => item.key === rdvChosenKey());
+    if (!choice) return null;
+    const changed = typeof D.pop?.rdvText === "string" && D.pop.rdvText !== choice.message.text;
+    return { message: changed ? { ...choice.message, text: D.pop.rdvText } : choice.message, own: choice.own, changed };
+  }
+  function rdvSendHtml(lead, day = "") {
+    if (!MSG || lead.doNotContact) return "";
+    if (quickOn()) ensureQm();
+    const list = rdvChoices();
+    if (!list.length) return "";
+    const key = rdvChosenKey();
+    const pick = rdvPick();
+    const auto = typeof window.deskWaSend === "function";
+    const option = (item) => `<option value="${esc(item.key)}" ${item.key === key ? "selected" : ""}>${esc(item.message.label)}</option>`;
+    const groups = [...new Set(list.map((item) => item.group))];
+    const options = groups.map((group) => { const items = list.filter((item) => item.group === group).map(option).join(""); return group ? `<optgroup label="${esc(group)}">${items}</optgroup>` : items; }).join("");
+    let view = "";
+    if (pick) {
+      // As the prospect will read it, with the day and the hour chosen so far.
+      const when = { ...(D.pop?.time ? { ...lead, nextRdv: { ...(lead.nextRdv || {}), local: `${day}T${D.pop.time}` } } : lead), formation: rdvFormation(lead) };
+      const shown = MSG.render(pick.message.text, msgVars(when));
+      const files = filesOf(pick.message);
+      const video = MSG.hasVideo(pick.message.text);
+      const extras = [MSG.hasPosition(pick.message.text) ? "📍 position du téléphone" : "", video ? `🎬 vidéo de localisation${videoReady() ? "" : " (pas reliée sur ce PC)"}` : "", ...files.map((file) => `${fileIcon(file)} ${file.label}`)].filter(Boolean);
+      const how = !auto ? "WhatsApp s'ouvre avec ce texte" : byPhone() ? "Part par le téléphone" : "Part par WhatsApp sur ce PC";
+      view = D.pop?.rdvEdit
+        ? `<textarea class="dk-in" data-dk-rdv-text rows="5" maxlength="2000" aria-label="Texte du message">${esc(pick.message.text)}</textarea><small class="dk-muted">Les mots entre { } sont remplacés : {rdv} date et heure, {prenom}, {adresse}, {maps}.</small>`
+        : `<p class="dk-rdv-msg-view" title="${esc(shown)}">${shown.trim() ? esc(shown) : "<i>Pas de texte pour ce prospect.</i>"}</p>`;
+      view += `<div class="dk-rdv-msg-foot"><small>${esc([how, ...extras].join(" · "))}</small><button type="button" class="dk-link" data-dk-rdv-edit>${D.pop?.rdvEdit ? "Voir le résultat" : "Modifier le texte"}</button></div>`;
+    }
+    return `<div class="dk-rdv-msg${pick ? "" : " is-none"}"><label class="dk-field"><span>${ICON.wa} Message envoyé une fois le RDV fixé</span><select data-dk-rdv-msg>${options}<option value="${RDV_NONE}" ${key === RDV_NONE ? "selected" : ""}>Ne rien envoyer</option></select></label>${view}</div>`;
+  }
+  // Laptop app: the message leaves by itself (through the phone on the USB cable, else
+  // WhatsApp on this PC, which pastes the text and the files in the chat it has verified
+  // on screen). CRM in a browser, or any doubt: one button, the agent sends.
+  async function sendRdvInfo(leadId, pick = null) {
     const lead = byId().get(leadId);
-    const message = rdvMessage();
+    const message = pick?.message || rdvMessage();
     if (!lead || !message || lead.doNotContact) return;
-    const manual = (info = "") => { D.pop = { leadId, step: "rdv_send", rect: null, info }; render(); };
+    const chosen = { message, own: pick?.own === true };
+    const manual = (info = "") => { D.pop = { leadId, step: "rdv_send", rect: null, info, pick: chosen }; render(); };
     if (typeof window.deskWaSend !== "function") return manual();
     const files = filesOf(message);
-    toast("Envoi de la confirmation du RDV sur WhatsApp… ne touchez ni la souris ni le clavier quelques secondes.");
+    const text = MSG.render(message.text, msgVars(lead));
+    const position = MSG.hasPosition(message.text);
+    const video = MSG.hasVideo(message.text);
+    if (video && !videoReady()) return manual(`Pas envoyé : ${VIDEO_MISSING}.`);
+    const written = Boolean(text.trim() || files.length || video);
+    if (!written && !position) return manual(`« ${message.label} » n'a rien à envoyer à ce prospect (texte vide).`);
     try {
-      const res = await window.deskWaSend({ leadId, template: message.id, text: MSG.render(message.text, msgVars(lead)), fileIds: files.map((file) => file.id) });
-      // Stopped half-way (text written, or files waiting in WhatsApp's preview): the
-      // message says what is left to do there; sending again would make a duplicate.
-      const halfWay = ["enter", "files", "send-files"].includes(res.stage) && res.message;
-      if (res.sent) afterTap(leadId, res);
-      if (halfWay) return toast(res.message, "error");
-      if (!res.sent) return manual(res.message || "L'envoi automatique n'a pas pu se faire.");
-      const parts = [res.text ? `texte${res.textSeen ? "" : " (à vérifier dans WhatsApp)"}` : "", res.files ? `${res.files} fichier(s)${res.filesSeen ? "" : " (à vérifier dans WhatsApp)"}` : ""].filter(Boolean).join(" + ");
-      toast(`Confirmation du RDV envoyée sur WhatsApp : ${parts}${(res.text && !res.textSeen) || (res.files && !res.filesSeen) ? "" : " ✓"}`, "good");
+      if (written) {
+        toast(sendingNote(message.label));
+        const res = await waSend({ leadId, template: chosen.own ? "perso" : message.id, label: message.label, text, fileIds: files.map((file) => file.id), locationVideo: video });
+        // Stopped half-way (text written, or files waiting in WhatsApp's preview): the
+        // message says what is left to do there; sending again would make a duplicate.
+        const halfWay = ["enter", "files", "send-files"].includes(res.stage) && res.message;
+        if (res.sent) afterTap(leadId, res);
+        if (halfWay) return toast(res.message, "error");
+        if (!res.sent) return manual(res.message || "L'envoi automatique n'a pas pu se faire.");
+        const parts = [res.text ? `texte${res.textSeen ? "" : " (à vérifier dans WhatsApp)"}` : "", res.files ? `${res.files} fichier(s)${res.filesSeen ? "" : " (à vérifier dans WhatsApp)"}` : ""].filter(Boolean).join(" + ");
+        toast(`« ${message.label} » envoyé sur WhatsApp${byPhone() ? " par le téléphone" : ""} : ${parts}${(res.text && !res.textSeen) || (res.files && !res.filesSeen) ? "" : " ✓"}`, "good");
+      }
+      if (position) await sendPosition(leadId);
     } catch (error) {
       manual(error.message || "L'envoi automatique n'a pas pu se faire.");
     }
@@ -276,41 +389,74 @@
   const quickButton = (lead, cls = "dk-act is-quick") => (quickOn() && !lead.doNotContact && !lead.fromLaptop
     ? `<button type="button" class="${cls}" data-dk-quick="${lead.id}" aria-label="Messages rapides" title="Messages rapides : un clic sur Envoyer et le message part sur WhatsApp">${ICON.send}${cls.includes("dk-mini") ? " Messages" : ""}</button>` : "");
   // Her messages are also buttons in the status window: read once, then kept after each change.
+  const takeQm = (res) => { D.qm.items = res.messages || []; if (Array.isArray(res.order)) D.qm.order = res.order; };
+  // A list of messages in the order she chose in « Messages rapides »; those she has not
+  // placed keep their own order, after.
+  function inMyOrder(list) {
+    const order = D.qm?.order || [];
+    if (!order.length) return list;
+    const rank = new Map(order.map((id, index) => [id, index]));
+    const at = (item) => (rank.has(item.id) ? rank.get(item.id) : Number.MAX_SAFE_INTEGER);
+    return list.map((item, index) => ({ item, index })).sort((a, b) => (at(a.item) - at(b.item)) || a.index - b.index).map((entry) => entry.item);
+  }
   function ensureQm() {
     if (!quickOn() || D.qm) return;
-    D.qm = { items: [], loading: true, edit: null, error: "" };
-    window.deskQuick.list().then((res) => { D.qm.items = res.messages || []; }).catch((error) => { D.qm.error = error.message; })
-      .finally(() => { D.qm.loading = false; if (D.pop && ["pick", "quick"].includes(D.pop.step)) render(); });
+    D.qm = { items: [], order: [], loading: true, edit: null, error: "" };
+    window.deskQuick.list().then(takeQm).catch((error) => { D.qm.error = error.message; })
+      .finally(() => { D.qm.loading = false; if (D.pop && ["pick", "quick", "rdv"].includes(D.pop.step)) { keepRdvTyped(); render(); } });
   }
   async function openQuick(leadId, anchor, back = "") {
-    D.qm = { items: D.qm?.items || [], loading: true, edit: null, error: "" };
+    D.qm = { items: D.qm?.items || [], order: D.qm?.order || [], loading: true, edit: null, error: "", manage: false };
     // From the status window: same window, and a way back to the result of the call.
     if (back && D.pop?.leadId === leadId) { D.pop.step = "quick"; D.pop.back = back; D.pop.error = ""; render(); }
     else openPop(leadId, "quick", anchor);
-    try { D.qm.items = (await window.deskQuick.list()).messages || []; } catch (error) { D.qm.error = error.message; }
+    try { takeQm(await window.deskQuick.list()); } catch (error) { D.qm.error = error.message; }
     D.qm.loading = false;
     if (D.pop?.step === "quick") render();
   }
   // What leaves with the text: the phone's position, the files of the media folder.
-  const extrasOf = (message) => [MSG.hasPosition(message.text) ? "📍 Localisation actuelle (téléphone)" : "", ...filesOf(message).map((file) => `${fileIcon(file)} ${file.label || file.name}`)].filter(Boolean);
-  function quickItem(lead, message, own) {
+  // Laptop app: a message (text, files, location video) leaves through the phone on the USB
+  // cable when calls go through it (⚙ > Calls through the phone), unless messages were
+  // switched back to WhatsApp on this PC there. Without the phone: WhatsApp on this PC.
+  const byPhone = () => Boolean(window.deskUsbOn?.() && typeof window.deskUsbMessage === "function" && window.deskUsbMessagesOn?.() !== false);
+  const waSend = (payload) => (byPhone() ? window.deskUsbMessage(payload) : window.deskWaSend(payload));
+  const sendingNote = (label) => (byPhone() ? `Envoi de « ${label} » : le téléphone l'envoie sur WhatsApp… quelques secondes.` : `Envoi de « ${label} » sur WhatsApp… ne touchez ni la souris ni le clavier quelques secondes.`);
+  // The video file linked on this PC (⚙ > Location video), for « Vidéo de localisation ».
+  const videoReady = () => { const video = window.DESK_LOCAL && window.DESK_LOCAL_VIDEO; return Boolean(video && !video.missing && !video.tooBig); };
+  const VIDEO_MISSING = "Vidéo de localisation pas reliée à un fichier de ce PC (⚙ → Location video)";
+  const extrasOf = (message) => [MSG.hasPosition(message.text) ? "📍 Localisation actuelle (téléphone)" : "", MSG.hasVideo(message.text) ? `🎬 Vidéo de localisation${videoReady() ? "" : " (pas reliée sur ce PC)"}` : "", ...filesOf(message).map((file) => `${fileIcon(file)} ${file.label || file.name}`)].filter(Boolean);
+  // One message, one button: a click and it leaves. What would stop it is said on the button.
+  function quickTile(lead, message, own) {
+    const text = MSG.render(message.text, msgVars(lead));
+    const extras = extrasOf(message);
+    const noVideo = MSG.hasVideo(message.text) && !videoReady();
+    const empty = !text.trim() && !extras.length;
+    const sending = D.pop?.sending === message.id;
+    const note = noVideo ? "Vidéo de localisation pas reliée sur ce PC" : empty ? "Rien à envoyer à ce prospect" : extras.join(" · ");
+    return `<button type="button" class="dk-quick-tile${noVideo || empty ? " is-off" : ""}${sending ? " is-sending" : ""}" data-dk-quick-send="${esc(message.id)}" data-own="${own ? 1 : 0}" title="${esc([text, ...extras].filter(Boolean).join("\n"))}" ${noVideo || empty || D.pop?.sending ? "disabled" : ""}>
+      <span class="dk-quick-tile-ico">${ICON.send}</span><span class="dk-quick-tile-txt"><b>${esc(message.label)}</b><small>${esc(text.replace(/\s+/g, " ").trim() || note)}</small>${text.trim() && note ? `<i>${esc(note)}</i>` : ""}</span></button>`;
+  }
+  function quickItem(lead, message, own, at = 0, count = 1) {
     const missing = message.files?.length && !filesOf(message).length;
     const text = MSG.render(message.text, msgVars(lead));
     const extras = extrasOf(message);
-    return `<li class="dk-quick-item"><div class="dk-quick-txt"><b>${esc(message.label)}</b>${text.trim() ? `<p>${esc(text)}</p>` : ""}${!text.trim() && String(message.text || "").replace(/\{position\}/g, "").trim() ? `<small class="dk-quick-miss">Texte vide pour ce prospect : une ligne dont {adresse}, {maps}, {rdv}… est vide est retirée.</small>` : ""}${extras.length ? `<small>${extras.map(esc).join(" · ")}</small>` : ""}${missing ? `<small class="dk-quick-miss">Fichier « ${esc(message.files.join(", "))} » absent de ce PC : il ne partira pas.</small>` : ""}</div>
+    const sortable = count > 1 && typeof window.deskQuick?.order === "function";
+    const move = (way, label, off) => `<button type="button" class="dk-sort-btn" data-dk-quick-move="${way}" data-id="${esc(message.id)}" data-own="${own ? 1 : 0}" aria-label="${label} « ${esc(message.label)} »" title="${label}" ${off ? "disabled" : ""}>${ICON[way]}</button>`;
+    const sort = sortable ? `<div class="dk-quick-sort">${move("up", "Monter", at === 0)}<span class="dk-sort-grip" draggable="true" data-dk-quick-grip="${esc(message.id)}" data-own="${own ? 1 : 0}" title="Glisser pour changer l'ordre" aria-hidden="true">${ICON.grip}</span>${move("down", "Descendre", at === count - 1)}</div>` : "";
+    return `<li class="dk-quick-item" data-dk-quick-row="${esc(message.id)}" data-own="${own ? 1 : 0}">${sort}<div class="dk-quick-txt"><b>${esc(message.label)}</b>${text.trim() ? `<p>${esc(text)}</p>` : ""}${!text.trim() && String(message.text || "").replace(/\{(position|video_localisation)\}/g, "").trim() ? `<small class="dk-quick-miss">Texte vide pour ce prospect : une ligne dont {adresse}, {maps}, {rdv}… est vide est retirée.</small>` : ""}${extras.length ? `<small>${extras.map(esc).join(" · ")}</small>` : ""}${missing ? `<small class="dk-quick-miss">Fichier « ${esc(message.files.join(", "))} » absent de ce PC : il ne partira pas.</small>` : ""}${MSG.hasVideo(message.text) && !videoReady() ? `<small class="dk-quick-miss">${VIDEO_MISSING} : ce message ne partira pas.</small>` : ""}</div>
       <div class="dk-quick-act"><button type="button" class="dk-btn is-msg" data-dk-quick-send="${esc(message.id)}" data-own="${own ? 1 : 0}">${ICON.send} Envoyer</button>${own ? `<button type="button" class="dk-link" data-dk-quick-edit="${esc(message.id)}">Modifier</button><button type="button" class="dk-link" data-dk-quick-del="${esc(message.id)}">Supprimer</button>` : ""}</div></li>`;
   }
   // What she drops in a message: a click writes it where the cursor is, a drag where it is released.
   const COMPONENTS = [
     ["Client", [["{prenom}", "Prénom"], ["{nom}", "Nom complet"], ["{formation}", "Formation"]]],
     ["RDV", [["{rdv}", "Date et heure du RDV"], ["{date}", "Jour"], ["{heure}", "Heure"]]],
-    ["Centre", [["{adresse}", "Adresse"], ["{maps}", "Lien Google Maps"], ["{video}", "Vidéo d'accès"], ["{centre}", "Nom du centre"], ["{agent}", "Mon prénom"]]],
+    ["Centre", [["{adresse}", "Adresse"], ["{maps}", "Lien Google Maps"], ["{video}", "Lien de la vidéo"], ["{centre}", "Nom du centre"], ["{agent}", "Mon prénom"]]],
   ];
   function quickPreview(lead, edit) {
     const text = MSG.render(edit.text, msgVars(lead));
     const extras = extrasOf(edit);
     const empty = String(edit.text || "").trim() ? "Rien à écrire pour ce prospect : une ligne dont le RDV, l'adresse ou le lien manque est retirée." : "Pas de texte.";
-    return `<span>Aperçu pour ${esc(lead.name ? lead.name.split(/\s+/)[0] : lead.phoneDisplay)}</span>${text ? `<p>${esc(text)}</p>` : `<p class="dk-muted">${empty}</p>`}${extras.length ? `<small>+ ${extras.map(esc).join(" · ")}</small>` : ""}`;
+    return `<span>Aperçu pour ${esc(lead.name ? lead.name.split(/\s+/)[0] : phoneText(lead))}</span>${text ? `<p>${esc(text)}</p>` : `<p class="dk-muted">${empty}</p>`}${extras.length ? `<small>+ ${extras.map(esc).join(" · ")}</small>` : ""}`;
   }
   function refreshQuickForm() {
     const edit = D.qm?.edit;
@@ -318,17 +464,20 @@
     const box = root()?.querySelector("[data-dk-quick-preview]");
     if (!edit || !lead || !box) return;
     box.innerHTML = quickPreview(lead, edit);
-    const chip = root().querySelector('[data-dk-comp="{position}"]');
-    chip?.classList.toggle("is-on", MSG.hasPosition(edit.text));
-    chip?.setAttribute("aria-pressed", String(MSG.hasPosition(edit.text)));
+    for (const [token, on] of [["{position}", MSG.hasPosition(edit.text)], ["{video_localisation}", MSG.hasVideo(edit.text)]]) {
+      const chip = root().querySelector(`[data-dk-comp="${token}"]`);
+      chip?.classList.toggle("is-on", on);
+      chip?.setAttribute("aria-pressed", String(on));
+    }
   }
   function dropComponent(token) {
     const area = root()?.querySelector("[data-dk-quick-text]");
     const edit = D.qm?.edit;
     if (!area || !edit) return;
-    if (token === "{position}") {
+    if (token === "{position}" || token === "{video_localisation}") {
       // A thing to send, not a word: one click adds it (on its own line), another takes it away.
-      area.value = MSG.hasPosition(area.value) ? area.value.replace(/[ \t]*\{position\}[ \t]*\n?/g, "") : `${area.value.replace(/\s+$/, "")}${area.value.trim() ? "\n" : ""}{position}`;
+      const there = new RegExp(`[ \\t]*\\${token.slice(0, -1)}\\}[ \\t]*\\n?`, "g");
+      area.value = area.value.includes(token) ? area.value.replace(there, "") : `${area.value.replace(/\s+$/, "")}${area.value.trim() ? "\n" : ""}${token}`;
     } else {
       const at = area.selectionStart ?? area.value.length;
       const before = area.value.slice(0, at);
@@ -352,7 +501,7 @@
         <label class="dk-field"><span>Message</span><textarea class="dk-in" data-dk-quick-text rows="5" maxlength="2000" placeholder="Bonjour {prenom}, votre RDV : {rdv}">${esc(m.text || "")}</textarea></label>
         <div class="dk-comps"><p class="dk-comps-help">Cliquez (ou glissez dans le texte) pour ajouter. Chaque élément est remplacé pour le prospect ; s'il manque (pas de nom, pas de RDV), il est laissé de côté.</p>
           ${COMPONENTS.map(([group, items]) => `<div class="dk-comps-row"><b>${group}</b><div>${items.map(([token, label]) => `<button type="button" class="dk-comp" draggable="true" data-dk-comp="${token}" title="Ajoute ${token}">${esc(label)}</button>`).join("")}</div></div>`).join("")}
-          <div class="dk-comps-row"><b>À joindre</b><div><button type="button" class="dk-comp is-loc${MSG.hasPosition(m.text) ? " is-on" : ""}" data-dk-comp="{position}" aria-pressed="${MSG.hasPosition(m.text)}" title="La position du téléphone branché en USB, envoyée par le trombone de WhatsApp">${ICON.pin} Localisation actuelle</button></div></div>
+          <div class="dk-comps-row"><b>À joindre</b><div><button type="button" class="dk-comp is-loc${MSG.hasPosition(m.text) ? " is-on" : ""}" data-dk-comp="{position}" aria-pressed="${MSG.hasPosition(m.text)}" title="La position du téléphone branché en USB, envoyée par le trombone de WhatsApp">${ICON.pin} Localisation actuelle</button><button type="button" class="dk-comp is-loc${MSG.hasVideo(m.text) ? " is-on" : ""}" data-dk-comp="{video_localisation}" aria-pressed="${MSG.hasVideo(m.text)}" title="Le fichier vidéo relié sur ce PC (⚙ → Location video). Il reste sur ce PC : rien n'est pris dans la galerie du téléphone">${ICON.film} Vidéo de localisation</button>${videoReady() ? `<small class="dk-comps-note">Vidéo reliée : ${esc(window.DESK_LOCAL_VIDEO.name)}</small>` : `<small class="dk-comps-note is-miss">${VIDEO_MISSING}</small>`}</div></div>
         </div>
         <div class="dk-quick-preview" data-dk-quick-preview>${quickPreview(lead, m)}</div>
         ${files.length ? `<fieldset class="dk-quick-files"><legend>Médias du dossier « CMCG Médias » (5 au plus)</legend>${files.map((file) => `<label class="dk-check"><input type="checkbox" data-dk-quick-file value="${esc(file.name)}" ${(m.files || []).includes(file.name) ? "checked" : ""}/><span>${fileIcon(file)} ${esc(file.label || file.name)}</span></label>`).join("")}</fieldset>` : `<p class="dk-muted">Aucun fichier dans le dossier « CMCG Médias » de ce PC.</p>`}
@@ -360,12 +509,57 @@
         <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk-qm="cancel">Annuler</button><button type="button" class="dk-btn is-primary" data-dk-qm="save">Enregistrer</button></div></div>`;
     }
     const own = q.items || [];
-    const center = msgList().filter((m) => m.text);
-    return `${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}${backLink}
-      <div class="dk-quick-head"><h5>Mes messages</h5><button type="button" class="dk-btn" data-dk-qm="new">＋ Nouveau message</button></div>
-      ${q.loading ? `<p class="dk-muted">Chargement…</p>` : own.length ? `<ul class="dk-quick-list">${own.map((m) => quickItem(lead, m, true)).join("")}</ul>` : `<p class="dk-muted">Pas encore de message à vous. Créez ceux que vous envoyez souvent : localisation, horaires, prix… Chacun devient un bouton dans la fenêtre du statut.</p>`}
-      ${center.length ? `<h5 class="dk-quick-h">Messages du centre</h5><ul class="dk-quick-list">${center.map((m) => quickItem(lead, m, false)).join("")}</ul>` : ""}
-      <p class="dk-muted">« Envoyer » : l'application ouvre la discussion du prospect dans WhatsApp, vérifie que c'est bien lui, colle le texte et les fichiers puis envoie. Ne touchez ni la souris ni le clavier pendant quelques secondes.</p>`;
+    const center = centreShown();
+    const how = byPhone() ? "Un clic : le téléphone branché en USB envoie le message sur WhatsApp (texte, puis fichiers copiés depuis ce PC). Quelques secondes par fichier."
+      : "Un clic : l'application ouvre la discussion du prospect dans WhatsApp, vérifie que c'est bien lui, colle le texte et les fichiers puis envoie. Ne touchez ni la souris ni le clavier pendant quelques secondes.";
+    // To send: every message is a button, all on one screen.
+    if (!q.manage) {
+      return `${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}
+        <div class="dk-quick-head">${backLink || "<span></span>"}<div class="dk-quick-tools">${own.length ? `<button type="button" class="dk-btn" data-dk-qm="manage">${ICON.note} Modifier mes messages</button>` : ""}<button type="button" class="dk-btn" data-dk-qm="new">＋ Nouveau message</button></div></div>
+        ${q.loading ? `<p class="dk-muted">Chargement…</p>` : own.length ? `<h5 class="dk-quick-h">Mes messages</h5><div class="dk-quick-grid">${own.map((m) => quickTile(lead, m, true)).join("")}</div>`
+          : `<p class="dk-muted">Pas encore de message à vous. Créez ceux que vous envoyez souvent : localisation, horaires, prix… Chacun devient un bouton ici et dans la fenêtre du statut.</p>`}
+        ${center.length ? `<h5 class="dk-quick-h">Messages du centre</h5><div class="dk-quick-grid">${center.map((m) => quickTile(lead, m, false)).join("")}</div>` : ""}
+        <p class="dk-muted dk-quick-how">${how}</p>`;
+    }
+    // To change them: order, text, removal.
+    const sortNote = (own.length > 1 || center.length > 1) && typeof window.deskQuick?.order === "function" ? `<p class="dk-muted dk-quick-sortnote">Ordre : les flèches montent ou descendent un message ; la poignée ${ICON.grip} le glisse. La fenêtre du statut suit le même ordre.</p>` : "";
+    return `${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}
+      <div class="dk-quick-head"><button type="button" class="dk-link" data-dk-qm="manage">← Retour aux messages</button><div class="dk-quick-tools"><button type="button" class="dk-btn" data-dk-qm="new">＋ Nouveau message</button></div></div>
+      ${sortNote}
+      ${q.loading ? `<p class="dk-muted">Chargement…</p>` : own.length ? `<h5 class="dk-quick-h">Mes messages</h5><ul class="dk-quick-list">${own.map((m, i) => quickItem(lead, m, true, i, own.length)).join("")}</ul>` : ""}
+      ${center.length ? `<h5 class="dk-quick-h">Messages du centre</h5><ul class="dk-quick-list">${center.map((m, i) => quickItem(lead, m, false, i, center.length)).join("")}</ul>` : ""}`;
+  }
+  // Her order. An arrow moves a message one place; dragged by its handle, it takes the place
+  // of the message it is released on. Kept on this PC for her (hers and the centre's).
+  const centreShown = () => inMyOrder(msgList().filter((m) => m.text));
+  function focusMove(id, way) {
+    const find = (w) => [...(root()?.querySelectorAll(`[data-dk-quick-move="${w}"]`) || [])].find((node) => node.dataset.id === id && !node.disabled);
+    (find(way) || find(way === "up" ? "down" : "up"))?.focus();
+  }
+  async function moveQuick(id, own, to) {
+    const q = D.qm;
+    if (!q || typeof window.deskQuick?.order !== "function") return;
+    const list = own ? [...(q.items || [])] : centreShown();
+    const from = list.findIndex((m) => m.id === id);
+    const target = typeof to === "number" ? from + to : list.findIndex((m) => m.id === to);
+    if (from < 0 || target < 0 || target >= list.length || target === from) return;
+    list.splice(target, 0, list.splice(from, 1)[0]);
+    const ids = [...(own ? list : q.items || []), ...(own ? centreShown() : list)].map((m) => m.id);
+    if (own) q.items = list;
+    q.order = ids;
+    q.error = "";
+    const body = root()?.querySelector(".dk-win-body");
+    const scroll = body ? body.scrollTop : 0;
+    render();
+    const after = root()?.querySelector(".dk-win-body");
+    if (after) after.scrollTop = scroll;
+    focusMove(id, typeof to === "number" && to > 0 ? "down" : "up");
+    try { takeQm(await window.deskQuick.order(ids)); }
+    catch (error) {
+      q.error = `Ordre non enregistré : ${error.message || "erreur"}`;
+      try { takeQm(await window.deskQuick.list()); } catch { /* the error above says it */ }
+      render();
+    }
   }
   // The phone on the USB cable sends where it is, through WhatsApp's paperclip.
   async function sendPosition(leadId) {
@@ -378,14 +572,26 @@
     } catch (error) { toast(error.message || "Le téléphone n'a pas répondu.", "error"); }
     return false;
   }
+  async function sendFile(leadId, fileId, label) {
+    const lead = byId().get(leadId);
+    if (!lead || lead.doNotContact) return;
+    toast(sendingNote(label));
+    try {
+      const res = await waSend({ leadId, template: "file", label, text: "", fileIds: [fileId] });
+      if (res.sent) afterTap(leadId, res);
+      toast(res.sent && !res.message ? `« ${label} » envoyé sur WhatsApp${byPhone() ? " par le téléphone" : ""} ✓` : res.message || "Le fichier n'est pas parti.", res.sent && !res.message ? "good" : "error");
+    } catch (error) { toast(`Pas envoyé : ${error.message || "erreur"}`, "error"); }
+  }
   async function sendQuick(leadId, id, own) {
     const lead = byId().get(leadId);
-    const message = own ? (D.qm?.items || []).find((m) => m.id === id) : msgList().find((m) => m.id === id);
+    const message = own ? (D.qm?.items || []).find((m) => m.id === id) : messageById(id);
     if (!lead || !message || lead.doNotContact) return;
     const files = filesOf(message);
     const text = MSG.render(message.text, msgVars(lead));
     const position = MSG.hasPosition(message.text);
-    const written = Boolean(text.trim() || files.length);
+    const video = MSG.hasVideo(message.text);
+    if (video && !videoReady()) return toast(`Pas envoyé : ${VIDEO_MISSING}.`, "error");
+    const written = Boolean(text.trim() || files.length || video);
     if (!written && !position) return toast(`Rien à envoyer à ce prospect : « ${message.label} » a besoin d'un RDV, d'une adresse ou d'un lien qui manque.`, "error");
     // From the status window she comes back to it: the result of the call is still to note.
     const stay = D.pop && D.pop.leadId === leadId && (D.pop.step === "pick" || D.pop.back === "pick");
@@ -393,8 +599,8 @@
     const done = () => { if (D.pop?.leadId === leadId && D.pop.sending === id) { D.pop.sending = ""; render(); } };
     try {
       if (written) {
-        toast(`Envoi de « ${message.label} » sur WhatsApp… ne touchez ni la souris ni le clavier quelques secondes.`);
-        const res = await window.deskWaSend({ leadId, template: own ? "perso" : message.id, label: message.label, text, fileIds: files.map((file) => file.id) });
+        toast(sendingNote(message.label));
+        const res = await waSend({ leadId, template: own ? "perso" : message.id, label: message.label, text, fileIds: files.map((file) => file.id), locationVideo: video });
         const halfWay = ["enter", "files", "send-files"].includes(res.stage) && res.message;
         if (res.sent) afterTap(leadId, res);
         if (halfWay) return toast(res.message, "error");
@@ -411,17 +617,19 @@
     const q = D.qm;
     const comp = t.closest("[data-dk-comp]");
     if (comp && q?.edit) { dropComponent(comp.dataset.dkComp); return true; }
-    const node = t.closest("[data-dk-qm],[data-dk-quick-send],[data-dk-quick-edit],[data-dk-quick-del]");
+    const node = t.closest("[data-dk-qm],[data-dk-quick-send],[data-dk-quick-edit],[data-dk-quick-del],[data-dk-quick-move]");
     if (!node || !q || !D.pop) return false;
+    if (node.dataset.dkQuickMove) { await moveQuick(node.dataset.id, node.dataset.own === "1", node.dataset.dkQuickMove === "up" ? -1 : 1); return true; }
     if (node.dataset.dkQuickSend) { await sendQuick(D.pop.leadId, node.dataset.dkQuickSend, node.dataset.own === "1"); return true; }
     if (node.dataset.dkQuickEdit) { const m = q.items.find((item) => item.id === node.dataset.dkQuickEdit); if (m) { q.edit = { ...m, files: [...(m.files || [])] }; q.error = ""; render(); } return true; }
     if (node.dataset.dkQuickDel) {
       const m = q.items.find((item) => item.id === node.dataset.dkQuickDel);
       if (!m || !window.confirm(`Supprimer le message « ${m.label} » ?`)) return true;
-      try { q.items = (await window.deskQuick.remove(m.id)).messages || []; } catch (error) { q.error = error.message; }
+      try { takeQm(await window.deskQuick.remove(m.id)); } catch (error) { q.error = error.message; }
       render(); return true;
     }
     const act = node.dataset.dkQm;
+    if (act === "manage") { q.manage = !q.manage; q.error = ""; render(); return true; }
     if (act === "new") { q.edit = { label: "", text: "", files: [] }; q.error = ""; render(); return true; }
     if (act === "cancel") { q.edit = null; q.error = ""; render(); return true; }
     if (act === "save") {
@@ -429,13 +637,24 @@
       const edit = { ...q.edit, label: box.querySelector("[data-dk-quick-label]")?.value || "", text: box.querySelector("[data-dk-quick-text]")?.value || "",
         files: [...box.querySelectorAll("[data-dk-quick-file]:checked")].map((input) => input.value).slice(0, 5) };
       q.edit = edit;
-      try { q.items = (await window.deskQuick.save({ id: edit.id || "", label: edit.label, text: edit.text, files: edit.files })).messages || []; q.edit = null; q.error = ""; toast("Message enregistré ✓", "good"); }
+      try { takeQm(await window.deskQuick.save({ id: edit.id || "", label: edit.label, text: edit.text, files: edit.files })); q.edit = null; q.error = ""; toast("Message enregistré ✓", "good"); }
       catch (error) { q.error = error.message; }
       render(); return true;
     }
     return false;
   }
   // What is typed in the form survives a refresh of the screen.
+  document.addEventListener("input", (event) => { if (D.pop && event.target.matches?.("[data-dk-rdv-text]")) D.pop.rdvText = event.target.value; });
+  document.addEventListener("input", (event) => {
+    if (D.pop?.step !== "phones" || !event.target.matches?.("[data-dk-ph]")) return;
+    keepPhonesTyped();
+    const none = !D.pop.ph.two.trim();
+    root()?.querySelectorAll('[data-dk-use$=":2"]').forEach((button) => { button.disabled = none; if (none) { button.classList.remove("is-active"); button.setAttribute("aria-pressed", "false"); } });
+    if (none) root()?.querySelectorAll('[data-dk-use$=":1"]').forEach((button) => { button.classList.add("is-active"); button.setAttribute("aria-pressed", "true"); });
+    const say = root()?.querySelector("[data-dk-phones-say]");
+    if (say) say.textContent = phonesSay(D.pop.ph);
+  });
+  document.addEventListener("keydown", (event) => { if (event.key === "Enter" && D.pop?.step === "phones" && event.target.matches?.("[data-dk-ph]")) { event.preventDefault(); savePhones(); } });
   document.addEventListener("input", (event) => {
     const edit = D.qm?.edit;
     if (!edit) return;
@@ -455,6 +674,42 @@
     event.dataTransfer.setData("text/plain", comp.dataset.dkComp);
     event.dataTransfer.effectAllowed = "copy";
   });
+  // A message dragged by its handle: released on another message of the same list, it takes its place.
+  let dragRow = null;
+  const dropRow = (event) => {
+    const row = dragRow && event.target.closest?.("[data-dk-quick-row]");
+    return row && (row.dataset.own === "1") === dragRow.own && row.dataset.dkQuickRow !== dragRow.id ? row : null;
+  };
+  const dragMarks = (...names) => root()?.querySelectorAll(names.map((name) => `.dk-quick-item.${name}`).join(",")).forEach((node) => node.classList.remove(...names));
+  document.addEventListener("dragstart", (event) => {
+    const grip = event.target.closest?.("[data-dk-quick-grip]");
+    if (!grip || !event.dataTransfer) return;
+    const row = grip.closest("[data-dk-quick-row]");
+    dragRow = { id: grip.dataset.dkQuickGrip, own: grip.dataset.own === "1" };
+    event.dataTransfer.setData("application/x-cmcg-message", dragRow.id);
+    event.dataTransfer.effectAllowed = "move";
+    // Dimmed once the browser has taken its picture of the row, and only while it is still carried.
+    if (row) { event.dataTransfer.setDragImage(row, 20, 20); setTimeout(() => { if (dragRow) row.classList.add("is-drag"); }, 0); }
+  });
+  document.addEventListener("dragover", (event) => {
+    if (!dragRow) return;
+    const row = dropRow(event);
+    if (row?.classList.contains("is-over")) { event.preventDefault(); return; }
+    dragMarks("is-over");
+    if (!row) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    row.classList.add("is-over");
+  });
+  document.addEventListener("drop", (event) => {
+    const row = dropRow(event);
+    if (!row) return;
+    event.preventDefault();
+    const moved = dragRow;
+    dragRow = null;
+    moveQuick(moved.id, moved.own, row.dataset.dkQuickRow);
+  });
+  document.addEventListener("dragend", () => { dragRow = null; dragMarks("is-drag", "is-over"); });
   // ---------------------------------------------------------------- during the call (status window, laptop app)
   // Hang up the phone on the USB cable, record a voice message on it, send its position
   // or one of her own messages, without leaving the window where the result is noted.
@@ -500,7 +755,7 @@
     const lead = byId().get(v.leadId);
     const busy = D.voiceBusy ? "disabled" : "";
     const paused = v.state === "paused";
-    return `<div class="dk-voice${paused ? " is-paused" : ""}${extra}" role="group" aria-label="Message vocal en cours"><i class="dk-voice-dot" aria-hidden="true"></i><b>${paused ? "Vocal en pause" : "Le téléphone enregistre"}${lead && D.pop?.leadId !== v.leadId ? ` · ${esc(lead.name || lead.phoneDisplay)}` : ""}</b><time data-dk-voice-time>${clockLabel(voiceSeconds())}</time>
+    return `<div class="dk-voice${paused ? " is-paused" : ""}${extra}" role="group" aria-label="Message vocal en cours"><i class="dk-voice-dot" aria-hidden="true"></i><b>${paused ? "Vocal en pause" : "Le téléphone enregistre"}${lead && D.pop?.leadId !== v.leadId ? ` · ${esc(lead.name || phoneText(lead))}` : ""}</b><time data-dk-voice-time>${clockLabel(voiceSeconds())}</time>
       <button type="button" class="dk-cb" data-dk="${paused ? "voice-resume" : "voice-pause"}" ${busy}>${paused ? ICON.mic : ICON.pause}<span>${paused ? "Reprendre" : "Pause"}</span></button>
       <button type="button" class="dk-cb is-send" data-dk="voice-send" ${busy}>${ICON.send}<span>Envoyer</span></button>
       <button type="button" class="dk-cb is-drop" data-dk="voice-cancel" ${busy} aria-label="Supprimer l'enregistrement" title="Supprimer l'enregistrement">${ICON.trash}</button></div>`;
@@ -515,12 +770,13 @@
     const off = sending || D.voiceBusy ? "disabled" : "";
     const own = quick ? D.qm?.items || [] : [];
     const button = (cls, key, attrs, inner, title) => `<button type="button" class="dk-cb ${cls}${sending === key ? " is-busy" : ""}" ${attrs} title="${esc(title)}" ${off}>${inner}</button>`;
-    return `<div class="dk-callbar"><h5>Pendant l'appel <small>le téléphone et WhatsApp, sans quitter cette fenêtre</small></h5><div class="dk-callbar-row">
+    const more = quick ? `<button type="button" class="dk-cb is-more" data-dk-quick="${lead.id}" data-back="pick" ${off}>${ICON.note}<span>${own.length ? "Tous les messages" : "Créer un message"}</span></button>` : "";
+    return `<div class="dk-callbar"><h5 title="Le téléphone et WhatsApp, sans quitter cette fenêtre">Pendant l'appel</h5><div class="dk-callbar-row">
       ${usb ? button("is-hang", "hangup", `data-dk="usb-hangup"`, `${ICON.hangup}<span>Raccrocher</span>`, "Raccroche le téléphone branché en USB : appel normal ou appel WhatsApp") : ""}
       ${usb && typeof window.deskUsbVoice === "function" ? (D.voice ? voiceStrip() : button("is-voice", "voice", `data-dk="voice-start" data-id="${lead.id}"`, `${ICON.mic}<span>Vocal</span>`, "Le téléphone enregistre un message vocal WhatsApp : vous parlez, puis Envoyer")) : ""}
       ${usb && typeof window.deskUsbLocation === "function" ? button("is-loc", "location", `data-dk="usb-location" data-id="${lead.id}"`, `${ICON.pin}<span>Localisation</span>`, "Le téléphone envoie sa position actuelle dans WhatsApp (trombone > Localisation)") : ""}
+      ${more}
       ${own.map((m) => { const parts = [MSG.render(m.text, msgVars(lead)), ...extrasOf(m)].filter(Boolean); return button(`is-msg${parts.length ? "" : " is-empty"}`, m.id, `data-dk-quick-send="${esc(m.id)}" data-own="1"`, `${ICON.send}<span>${esc(m.label)}</span>`, parts.join("\n+ ") || "Rien à envoyer à ce prospect : il manque un RDV, une adresse ou un lien"); }).join("")}
-      ${quick ? `<button type="button" class="dk-cb is-more" data-dk-quick="${lead.id}" data-back="pick" ${off}>${ICON.note}<span>${own.length ? "Tous les messages" : "Créer un message"}</span></button>` : ""}
     </div></div>`;
   }
   async function copyText(text) {
@@ -560,7 +816,7 @@
 
   // ---------------------------------------------------------------- status label
   function statusLabel(lead) {
-    if (lead.archived) return lead.imported?.kind === "old_client" ? "Ancien client" : "Ancien RDV";
+    if (lead.archived) return lead.imported?.kind === "old_client" ? "Ancien client" : lead.imported?.kind === "old_chat" ? "Ancienne discussion" : "Ancien RDV";
     if (lead.registration?.status === "pending" && lead.status !== "registered") return "Inscription à vérifier";
     if (lead.status === "registered") return lead.studentId ? "Inscrit ✓" : "Inscrit";
     if (lead.waiting && lead.status === "contacted") return lead.waiting.label;
@@ -587,7 +843,7 @@
     if (lead.status === "not_interested" && lead.lostReason) bits.push(lead.lostReason);
     if (lead.doNotContact) bits.push("Ne plus contacter");
     if (lead.archived) bits.push(`WhatsApp « ${lead.imported?.label || ""} »${lead.imported?.kind === "old_client" ? " · payé (déclaré)" : ""}`);
-    (lead.importTags || []).forEach((tag) => bits.push(tag.kind === "old_client" ? `+ ancien client « ${tag.label} »` : `+ ancien RDV « ${tag.label} »`));
+    (lead.importTags || []).forEach((tag) => bits.push(tag.kind === "old_client" ? `+ ancien client « ${tag.label} »` : tag.kind === "old_chat" ? "+ ancienne discussion" : `+ ancien RDV « ${tag.label} »`));
     return bits.join(" · ");
   }
   function UNREACHED_OUTCOME(lead) { return ["no_answer", "voicemail", "busy"].includes(lead.outcome?.code); }
@@ -605,8 +861,11 @@
   const chip = (lead) => (lead.fromLaptop ? `<span class="dk-chipline">${statusChip(lead)}${pcBadge(lead)}</span>` : statusChip(lead));
   const statusChip = (lead) => {
     if (lead.archived) { // imported from an old WhatsApp list: kept apart from the work lists
-      const client = lead.imported?.kind === "old_client";
-      return `<span class="dk-chip is-past is-${client ? "client" : "rdv"}" title="${esc(client ? "Ancien client (payé, déclaré) importé d'une étiquette WhatsApp : hors de la liste de travail. Un statut le remet au travail." : "Ancien RDV importé d'une étiquette WhatsApp : hors de la liste de travail. Un statut le remet au travail.")}">${client ? ICON.school : ICON.cal}${esc(statusLabel(lead))}</span>`;
+      const [tone, icon, why] = {
+        old_client: ["client", ICON.school, "Ancien client (payé, déclaré) importé d'une étiquette WhatsApp : hors de la liste de travail. Un statut le remet au travail."],
+        old_chat: ["chat", ICON.wa, "Discussion WhatsApp d'avant l'application : ni « Nouveau » ni flamme, hors de la liste de travail. Un statut, ou un nouveau message de sa part, la remet au travail."],
+      }[lead.imported?.kind] || ["rdv", ICON.cal, "Ancien RDV importé d'une étiquette WhatsApp : hors de la liste de travail. Un statut le remet au travail."];
+      return `<span class="dk-chip is-past is-${tone}" title="${esc(why)}">${icon}${esc(statusLabel(lead))}</span>`;
     }
     const fire = fireOf(lead);
     if (fire) return `<span class="dk-chip is-fire is-${fire.heat}" title="${esc(fire.title)}">${ICON.fire}${esc(statusLabel(lead))}<i>${esc(fire.since)}</i></span>`;
@@ -637,7 +896,7 @@
   }
   // Old contacts imported from WhatsApp lists live only in their own two lists (and in
   // search results, after the others): never among the prospects being worked.
-  const ARCHIVE_FILTERS = ["anciens_rdv", "anciens_clients"];
+  const ARCHIVE_FILTERS = ["anciens_rdv", "anciens_clients", "anciennes_discussions"];
   const showArchive = () => ARCHIVE_FILTERS.includes(D.filter);
   const inFocus = (leads) => {
     const list = showArchive() ? leads : leads.filter((lead) => !lead.archived);
@@ -664,8 +923,8 @@
     return leads.filter((lead) => {
       if (D.filter !== "tous" && !lead.flags.includes(D.filter)) return false;
       if (!query) return true;
-      if (digits.length >= 3 && (lead.phone.includes(digits.replace(/^0/, "")) || lead.phoneRaw.replace(/\D/g, "").includes(digits))) return true;
-      const text = [lead.name, lead.formation, lead.city, lead.level, statusLabel(lead), lead.channel, sup() ? agentName(lead.agentId) : "", lead.notes].join(" ").toLocaleLowerCase("fr");
+      if (digits.length >= 3 && [lead.phone, lead.phone2 || ""].some((number) => number.includes(digits.replace(/^0/, ""))) || (digits.length >= 3 && lead.phoneRaw.replace(/\D/g, "").includes(digits))) return true;
+      const text = [lead.name, lead.waName, lead.formation, lead.city, lead.level, statusLabel(lead), lead.channel, sup() ? agentName(lead.agentId) : "", lead.notes].join(" ").toLocaleLowerCase("fr");
       return text.includes(query);
     });
   }
@@ -726,16 +985,21 @@
       <div class="dk-brand"><span class="dk-logo">C</span><div><strong>Sales Desk</strong><small>${esc(me.name)}${me.role === "manager" ? " · Responsable" : me.role === "admin" ? " · Admin" : ""}</small></div></div>
       <nav class="dk-tabs" aria-label="Sales Desk">${allowedViews().map((view) => `<button type="button" class="${D.view === view ? "is-active" : ""}" data-dk-view="${view}">${labels[view]}${view === "today" && dueNow ? ` <b class="dk-badge">${dueNow}</b>` : ""}</button>`).join("")}</nav>
       <div class="dk-head-actions">
+        ${typeof window.deskHeadExtra === "function" ? `<span class="dk-head-extra" data-dk-head-extra>${window.deskHeadExtra()}</span>` : ""}
         ${me.role === "sales" && !window.DESK_LOCAL ? `<button type="button" class="dk-link" data-dk="old-view" title="Revenir à l'écran Leads (formulaire)">Écran Leads</button>` : ""}
         ${themeSwitch()}
         <button type="button" class="dk-icon-btn" data-dk="notif" aria-label="Notifications">${ICON.bell}${notif.count ? `<b class="dk-badge is-red">${notif.count}</b>` : ""}</button>
         <button type="button" class="dk-next" data-dk="next" ${next ? "" : "disabled"} title="${esc(next ? next.reason : "Rien en attente")}">PROSPECT SUIVANT ${ICON.arrow}</button>
+        ${typeof window.deskHeadMenu === "function" ? window.deskHeadMenu() : ""}
       </div>
     </header>${D.data.config.enabled || me.role !== "admin" ? "" : `<div class="dk-flag">Le Sales Desk est <b>désactivé pour les agents</b> (vous le voyez en tant qu'admin). Activez-le dans Réglages, pour tous ou pour quelques agents.</div>`}`;
   }
   const ICON = {
     bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z"/></svg>',
     arrow: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11h11.2l-4.6-4.6L13 5l7 7-7 7-1.4-1.4 4.6-4.6H5v-2Z"/></svg>',
+    up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 8 6 6-1.4 1.4-4.6-4.6-4.6 4.6L6 14l6-6Z"/></svg>',
+    down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 16-6-6 1.4-1.4 4.6 4.6 4.6-4.6L18 10l-6 6Z"/></svg>',
+    grip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2Zm6 0a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2ZM9 10.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2Zm6 0a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2ZM9 16.3a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2Zm6 0a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2Z"/></svg>',
     call: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1L6.6 10.8Z"/></svg>',
     wa: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.15l-.3-.18-3 .78.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.25-.12-1.46-.72-1.69-.8-.23-.08-.39-.12-.56.12-.16.25-.64.8-.78.97-.14.16-.29.18-.54.06a6.7 6.7 0 0 1-3.3-2.9c-.25-.43.25-.4.71-1.33a.45.45 0 0 0-.02-.43c-.06-.12-.56-1.35-.77-1.85-.2-.48-.41-.42-.56-.42h-.48a.92.92 0 0 0-.66.31 2.8 2.8 0 0 0-.87 2.07 4.86 4.86 0 0 0 1.02 2.58 11.1 11.1 0 0 0 4.25 3.76c1.58.68 2.2.74 2.99.62.48-.07 1.46-.6 1.67-1.18.2-.58.2-1.07.14-1.18-.06-.1-.22-.16-.47-.28Z"/></svg>',
     open: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6 1.4-1.4 7.4 7.4-7.4 7.4L9 18Z"/></svg>',
@@ -756,6 +1020,7 @@
     heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 21.35-1.45-1.32C5.4 15.36 2 12.28 2 8.5A5.45 5.45 0 0 1 7.5 3c1.74 0 3.41.81 4.5 2.09A6.04 6.04 0 0 1 16.5 3 5.45 5.45 0 0 1 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35Z"/></svg>',
     thumbDown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2a2 2 0 0 0 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5a2 2 0 0 0-2-2Zm4 0v12h4V3h-4Z"/></svg>',
     pin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7Zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5Z"/></svg>',
+    film: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h11a2 2 0 0 1 2 2v2.4l4-2.6v10.4l-4-2.6V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/></svg>',
     school: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13.18v4L12 21l7-3.82v-4L12 17l-7-3.82ZM12 3 1 9l11 6 9-4.91V17h2V9L12 3Z"/></svg>',
     hourglass: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v6h.01L6 8.01 10 12l-4 4 .01.01H6V22h12v-5.99h-.01L18 16l-4-4 4-3.99-.01-.01H18V2H6Z"/></svg>',
     minus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm5 11H7v-2h10v2Z"/></svg>',
@@ -777,7 +1042,7 @@
     tous: ["users", "pink"], nouveaux: ["fire", "hot"], a_contacter: ["call", "sky"], intro: ["waSent", "wa"], a_rappeler: ["clock", "amber"], rappels_retard: ["alarm", "red"],
     rdv_aujourdhui: ["cal", "indigo"], rdv_a_venir: ["calNext", "violet"], rdv_manques: ["calOff", "orange"], visites: ["visit", "teal"], inscrits: ["school", "green"],
     sans_reponse: ["voicemail", "slate"], non_interesses: ["thumbDown", "grey"], non_qualifies: ["minus", "grey"], hors_zone: ["pin", "grey"],
-    anciens_rdv: ["cal", "slate"], anciens_clients: ["school", "violet"],
+    anciens_rdv: ["cal", "slate"], anciens_clients: ["school", "violet"], anciennes_discussions: ["wa", "slate"],
   };
   // One picture per status, in the status window and at the top of each of its steps.
   const PICK_ICON = { wa_intro: "waSent", rdv: "cal", bv: "voicemail", no_answer: "missed", callback: "clock", interested: "heart", location_wait: "pin", thinking: "hourglass", not_interested: "thumbDown", other_city: "pin", ad_mistake: "cursor", low_level: "book", registered: "school", busy: "hourglass", wrong_number: "block", not_qualified: "minus", note: "note" };
@@ -786,7 +1051,7 @@
     not_interested: ["thumbDown", "rose", "Pas intéressé"], other_city: ["pin", "slate", "Autre ville"], ad_mistake: ["cursor", "plum", "Clic par erreur"], low_level: ["book", "sand", "Pas le niveau"],
     not_qualified: ["minus", "muted", "Non qualifié"], visited: ["visit", "teal", "Venu au centre"], registered: ["school", "good", "Inscrit au centre"],
     note: ["note", "info", "Ajouter une note"], wrong_number: ["block", "bad", "Numéro incorrect"], rdv_send: ["send", "good", "RDV fixé"], suggest: ["clock", "warn", "Rappel proposé"],
-    rdv_reason: ["alarm", "bad", "RDV déjà fixé"],
+    rdv_reason: ["alarm", "bad", "RDV déjà fixé"], phones: ["call", "info", "Ses numéros"],
   };
   // Niveau, Formation, Ville, Canal: lists to click, never free text (a text box with
   // suggestions hides the other choices as soon as it holds a value). A value written
@@ -799,10 +1064,12 @@
   const markEmpty = (el) => { if (el?.matches?.("select.dk-choice")) el.classList.toggle("is-empty", !el.value); };
   function contactLinks(lead, { labels = false } = {}) {
     if (lead.doNotContact) return `<span class="dk-dnc" title="Le prospect a demandé à ne plus être contacté">Ne plus contacter</span>`;
+    // Known by her WhatsApp name only: nothing can be dialled, and WhatsApp has no link to a name.
+    if (noNumber(lead)) return `<button type="button" class="dk-need-no" data-dk-need-no="${lead.id}" title="Elle a écrit sur WhatsApp sans montrer son numéro. Répondez-lui dans WhatsApp sur le téléphone, demandez son numéro, puis saisissez-le ici.">${ICON.wa}<span>N° à demander</span></button>`;
     return `<a class="dk-act is-call" href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}" aria-label="Appeler ${esc(lead.name)}" title="Appel téléphonique (carte SIM)">${ICON.call}${labels ? "<span>Appeler</span>" : ""}</a>`
       // WhatsApp has no "call" link: the chat opens and the agent clicks its call icon.
       + `<a class="dk-act is-wacall" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="wacall" data-id="${lead.id}" aria-label="Appel WhatsApp ${esc(lead.name)}" title="${waMode() === "app" ? "Appel WhatsApp : l'application ouvre la discussion et lance l'appel" : "Appel WhatsApp : la discussion s'ouvre, cliquez sur l'icône d'appel"}">${ICON.call}${labels ? "<span>Appel WhatsApp</span>" : "<i>WA</i>"}</a>`
-      + `<a class="dk-act is-wa" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}" aria-label="WhatsApp ${esc(lead.name)}" title="Discussion WhatsApp">${ICON.wa}${labels ? "<span>WhatsApp</span>" : ""}</a>`;
+      + `<a class="dk-act is-wa" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}" aria-label="WhatsApp ${esc(lead.name)}" title="${byPhone() ? "Discussion WhatsApp, ouverte sur le téléphone" : "Discussion WhatsApp"}">${ICON.wa}${labels ? "<span>WhatsApp</span>" : ""}</a>`;
   }
 
   // ---------------------------------------------------------------- VIEW A: Tableau des prospects
@@ -844,7 +1111,7 @@
     const hiddenHits = hiddenMatches();
     const empty = D.search || D.filter !== "tous" ? "Aucun prospect pour ce filtre." : hiddenCount() ? "Aucun prospect à travailler pour l'instant. Les prospects non qualifiés sont masqués par le mode focus." : "Aucun prospect pour l'instant : saisissez le premier sur la ligne du haut.";
     return `${filterBar()}${bulk}${hiddenHits ? `<div class="dk-focus-note">${ICON.target}<span><b>${hiddenHits}</b> prospect${hiddenHits > 1 ? "s" : ""} non qualifié${hiddenHits > 1 ? "s" : ""} correspond${hiddenHits > 1 ? "ent" : ""} à cette recherche, masqué${hiddenHits > 1 ? "s" : ""} par le mode focus.</span><button type="button" class="dk-link" data-dk="focus">Tout afficher</button></div>` : ""}
-    <p class="dk-hint">Saisissez comme sur la fiche papier. <b>Entrée</b> enregistre la ligne et passe à la suivante. Cliquez le statut pour RDV, BV, À rappeler…</p>
+    ${D.data.leads.length < 3 ? `<p class="dk-hint">Saisissez comme sur la fiche papier. <b>Entrée</b> enregistre la ligne et passe à la suivante. Cliquez le statut pour RDV, BV, À rappeler…</p>` : ""}
     <div class="dk-sheet" role="region" aria-label="Tableau des prospects" tabindex="-1">
       <table class="dk-table">
         <thead><tr>${sup() && D.data.me.canReassign ? `<th class="c-sel"><span class="sr-only">Sélection</span></th>` : ""}<th class="c-no">N°</th><th class="c-phone">Téléphone</th><th class="c-name">Nom</th><th class="c-level">Niveau / Étude${window.deskLevels ? `<button type="button" class="dk-th-edit" data-dk-levels aria-label="Modifier la liste des niveaux" title="Modifier la liste des niveaux">${PENCIL}</button>` : ""}</th><th class="c-form">Formation${window.deskCourses ? `<button type="button" class="dk-th-edit" data-dk-courses aria-label="Modifier la liste des formations" title="Modifier la liste des formations">${PENCIL}</button>` : ""}</th><th class="c-city">Ville</th><th class="c-status">Statut</th>${extra.map((key) => `<th class="c-${key}">${head[key]}</th>`).join("")}<th class="c-act"><span class="sr-only">Actions</span></th></tr></thead>
@@ -857,7 +1124,7 @@
     const q = D.quick || (D.quick = { phone: "", name: "", level: "", formation: "", city: "", action: "", channel: "" });
     const dupe = D.dupe && D.dupeFor === q.phone ? dupeHtml(D.dupe) : "";
     return `<tr class="dk-quick">${sup() && D.data.me.canReassign ? "<td></td>" : ""}<td class="c-no"><span class="dk-plus">+</span></td>
-      <td class="c-phone"><input class="dk-in" data-q="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="06 …" value="${esc(q.phone)}" aria-label="Téléphone du nouveau prospect" /></td>
+      <td class="c-phone"><input class="dk-in" data-q="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="06 …" value="${esc(q.phone)}" aria-label="Téléphone du nouveau prospect" title="Son numéro. Pas de numéro (elle écrit sur WhatsApp sous un nom) ? Tapez son nom WhatsApp." /></td>
       <td class="c-name"><input class="dk-in" data-q="name" autocomplete="off" placeholder="Prénom" value="${esc(q.name)}" aria-label="Nom" /></td>
       <td class="c-level">${choiceSelect("dk-in", 'data-q="level"', q.level, D.data.config.levels, "Niveau…", "Niveau d'études")}</td>
       <td class="c-form">${choiceSelect("dk-in", 'data-q="formation"', q.formation, formationNames(), "Formation…", "Formation")}</td>
@@ -892,7 +1159,7 @@
     return `<tr data-row="${lead.id}" class="${D.drawerId === lead.id ? "is-open" : ""}${lead.doNotContact ? " is-dnc" : ""}${lead.lost ? " is-lost" : ""}${lead.intro?.waiting ? " is-intro" : ""}${lead.status === "booked" ? " is-rdv" : ""}${fire ? ` is-fresh is-${fire.heat}` : ""}">
       ${sup() && D.data.me.canReassign ? `<td class="c-sel"><input type="checkbox" data-dk-sel="${lead.id}" ${D.selected.has(lead.id) ? "checked" : ""} aria-label="Sélectionner" /></td>` : ""}
       <td class="c-no"><button type="button" class="dk-no" data-dk-open="${lead.id}" title="Ouvrir la fiche">${number}</button><span class="dk-save is-${state}" title="${state === "saving" ? "Enregistrement…" : state === "saved" ? "Enregistré" : state === "error" ? "Non enregistré" : state === "conflict" ? "Modifié par quelqu'un d'autre" : ""}"></span></td>
-      <td class="c-phone">${cell("phone", lead.phoneDisplay, 'type="tel" inputmode="tel" aria-label="Téléphone"')}</td>
+      <td class="${phoneTdClass(lead)}">${cell("phone", lead.phoneDisplay, `type="tel" inputmode="tel" aria-label="Téléphone"${phoneHint(lead)}`)}${phonesButton(lead)}</td>
       <td class="c-name">${cell("name", lead.name, 'placeholder="Prénom" aria-label="Nom"')}</td>
       <td class="c-level">${pick("level", lead.level, D.data.config.levels, "Niveau…", "Niveau")}</td>
       <td class="c-form">${pick("formation", lead.formation, formationNames(), "Formation…", "Formation")}${lead.interests.length > 1 ? `<span class="dk-more-int" title="${esc(lead.interests.map((item) => item.formation).join(", "))}">+${lead.interests.length - 1}</span>` : ""}</td>
@@ -901,6 +1168,17 @@
       ${extra}
       <td class="c-act">${contactLinks(lead)}${quickButton(lead)}<button type="button" class="dk-act is-more" data-dk-open="${lead.id}" aria-label="Options du prospect" title="Options : messages, RDV, rappel, note, historique…">${ICON.more}</button></td>
     </tr>`;
+  }
+  // The phone cell: her WhatsApp name stands where the number goes until she gives it, and a
+  // small button opens her numbers (a second one, and which serves WhatsApp, which serves calls).
+  const phoneTdClass = (lead) => `c-phone${lead.phone2 ? " has-two" : ""}${noNumber(lead) && lead.waName ? " is-waname" : ""}`;
+  const phoneHint = (lead) => (noNumber(lead) && lead.waName ? ` placeholder="@ ${esc(lead.waName)}" title="Nom WhatsApp : pas encore de numéro. Demandez-le-lui, puis saisissez-le ici."` : "");
+  const useLabel = (lead, channel) => { const number = channel === "wa" ? waNo(lead) : callNo(lead); return number && number === lead.phone2 ? "n° 2" : "n° 1"; };
+  const usageTitle = (lead) => `2ᵉ numéro : ${lead.phone2Display} · WhatsApp : ${useLabel(lead, "wa")} · Appel normal : ${useLabel(lead, "call")}`;
+  function phonesButton(lead) {
+    if (noNumber(lead)) return "";
+    if (lead.fromLaptop) return lead.phone2 ? `<span class="dk-two is-on" title="${esc(usageTitle(lead))}">2</span>` : "";
+    return `<button type="button" class="dk-two${lead.phone2 ? " is-on" : ""}" data-dk-phones="${lead.id}" title="${esc(lead.phone2 ? `${usageTitle(lead)}. Cliquez pour changer.` : "Ajouter un 2ᵉ numéro (un pour WhatsApp, un pour les appels)")}" aria-label="Numéros du prospect">${lead.phone2 ? "2" : "+"}</button>`;
   }
   // Updates only what changed: the saved cell and the status column. Never rebuilds
   // the row, so text being typed in the next cell is not lost.
@@ -911,6 +1189,13 @@
     const input = field ? tr.querySelector(`[data-field="${field}"]`) : null;
     if (input && input !== document.activeElement) input.value = field === "phone" ? lead.phoneDisplay : lead[field] || "";
     markEmpty(input);
+    if (field === "phone") { // a number where there was a WhatsApp name: the cell and the buttons of the row follow
+      const td = tr.querySelector("td.c-phone");
+      if (td) { td.className = phoneTdClass(lead); td.querySelector(".dk-two")?.remove(); td.insertAdjacentHTML("beforeend", phonesButton(lead)); }
+      if (input && !noNumber(lead)) { input.removeAttribute("placeholder"); input.removeAttribute("title"); }
+      const act = tr.querySelector("td.c-act");
+      if (act && act.querySelector("[data-dk-need-no]") && !noNumber(lead)) act.querySelector("[data-dk-need-no]").outerHTML = contactLinks(lead);
+    }
     const status = tr.querySelector(".c-status");
     if (status) status.innerHTML = `<button type="button" class="dk-status" data-dk-status="${lead.id}" aria-label="Changer le statut">${chip(lead)}<small>${esc(statusSub(lead))}</small>${lead.notes ? `<em>${esc(lead.notes)}</em>` : ""}</button>`;
   }
@@ -963,7 +1248,14 @@
     setSaving(id, "saving");
     try {
       const res = await deskApi(`/leads/${encodeURIComponent(id)}`, { method: "PATCH", body: { [field]: value, rev: lead.rev } });
-      if (!undoing) { D.undo.push({ id, field, from: field === "phone" ? lead.phoneRaw || before : before, to: value }); if (D.undo.length > 30) D.undo.shift(); }
+      if (res.removedId) { // her number was the one of a prospect already in the list: one file now
+        dropLead(res.removedId); applyLead(res.lead);
+        toast(res.info || "Même personne : les deux fiches sont réunies.");
+        await load({ quiet: true });
+        return;
+      }
+      // (a first number on a WhatsApp name is not undone: there is no number to go back to)
+      if (!undoing && !(field === "phone" && !before)) { D.undo.push({ id, field, from: field === "phone" ? lead.phoneRaw || before : before, to: value }); if (D.undo.length > 30) D.undo.shift(); }
       applyLead(res.lead);
       setSaving(id, "saved");
       refreshRow(id, last() ? field : "");
@@ -976,7 +1268,7 @@
       if (error.status === 409 && error.data?.duplicates) {
         const owner = error.data.duplicates[0];
         setSaving(id, "error");
-        toast(`Ce numéro existe déjà (${owner?.source || ""}, suivi par ${owner?.ownerName || "un autre agent"}).`, "error");
+        toast(/même personne/.test(error.message) ? error.message : `Ce numéro existe déjà (${owner?.source || ""}, suivi par ${owner?.ownerName || "un autre agent"}).`, "error");
         return;
       }
       setSaving(id, "error");
@@ -1007,8 +1299,11 @@
 
   // ---------------------------------------------------------------- quick add
   let dupeTimer = null;
+  // What is typed where the number goes is a WhatsApp name: letters, and not enough digits for a number.
+  const isWaName = (typed) => String(typed || "").replace(/\D/g, "").length < 6 && /\p{L}{2}/u.test(String(typed || ""));
   function checkDupe(phone) {
     clearTimeout(dupeTimer);
+    if (isWaName(phone)) { D.dupe = null; D.dupeFor = ""; renderDupe(); return; }
     const digits = phone.replace(/\D/g, "");
     if (digits.length < 9) { if (D.dupe) { D.dupe = null; D.dupeFor = ""; renderDupe(); } return; }
     dupeTimer = setTimeout(async () => {
@@ -1044,7 +1339,10 @@
     if (!q.phone.trim()) { toast("Saisissez le téléphone.", "error"); focusQuick("phone"); return; }
     if (D.dupe?.blocking && D.dupeFor === q.phone) { toast("Ce numéro existe déjà : ouvrez la fiche existante.", "error"); return; }
     const needsForm = ["rdv", "callback", "not_interested"].includes(q.action);
-    const body = { phone: q.phone, name: q.name, level: q.level, formation: q.formation, city: q.city, channel: q.channel, clientRef: q.ref || (q.ref = newRef()), confirmStudent: true };
+    // Letters and no number: her WhatsApp name, until she gives her number.
+    const asName = isWaName(q.phone);
+    const body = { ...(asName ? { waName: q.phone.trim().replace(/^@\s*/, ""), name: q.name || q.phone.trim().replace(/^@\s*/, "") } : { phone: q.phone }), level: q.level, formation: q.formation, city: q.city, channel: q.channel || (asName ? "WhatsApp" : ""), clientRef: q.ref || (q.ref = newRef()), confirmStudent: true };
+    if (!asName) body.name = q.name;
     if (q.action && !needsForm) {
       body.action = q.action;
       if (q.action === "low_level") { body.action = "not_qualified"; body.actionPayload = { qualification: "niveau" }; }
@@ -1091,20 +1389,54 @@
     pop.style.top = `${Math.max(10, top)}px`;
     pop.style.left = `${Math.max(10, left)}px`;
   }
-  const pickButton = ([key, label, tone, keyHint, hint]) => `<button type="button" class="dk-pick is-${tone}" data-dk-pick="${key}"><span class="dk-pick-ico">${ICON[PICK_ICON[key]]}</span><b>${label}</b><small>${hint}</small><kbd title="Raccourci clavier">${keyHint.toUpperCase()}</kbd></button>`;
+  const pickButton = ([key, label, tone, keyHint, hint]) => `<button type="button" class="dk-pick is-${tone}" data-dk-pick="${key}" title="${esc(`${label} : ${hint} (touche ${keyHint.toUpperCase()})`)}"><span class="dk-pick-ico">${ICON[PICK_ICON[key]]}</span><b>${label}</b><small>${hint}</small><kbd title="Raccourci clavier">${keyHint.toUpperCase()}</kbd></button>`;
   // The agents' own statuses (CMCG Agent app): a label + an optional follow-up.
   function minePicks() {
     const mine = D.data.config.customStatuses || [];
     if (!mine.length && !window.deskStatuses) return "";
-    const buttons = mine.map((item) => `<button type="button" class="dk-pick is-teal" data-dk-custom="${esc(item.id)}"><span class="dk-pick-ico">${ICON.tag}</span><b>${esc(item.label)}</b><small>${item.days ? `Relance dans ${item.days} j` : "Sans relance"}</small></button>`).join("");
+    const follow = (item) => (item.days ? `Relance dans ${item.days} j` : "Sans relance");
+    const buttons = mine.map((item) => `<button type="button" class="dk-pick is-teal" data-dk-custom="${esc(item.id)}" title="${esc(`${item.label} : ${follow(item).toLowerCase()}`)}"><span class="dk-pick-ico">${ICON.tag}</span><b>${esc(item.label)}</b><small>${follow(item)}</small></button>`).join("");
     const add = window.deskStatuses ? `<button type="button" class="dk-pick is-add" data-dk-statuses><span class="dk-pick-ico">${ICON.note}</span><b>${mine.length ? "Modifier" : "Nouveau statut"}</b><small>${mine.length ? "Ajouter, renommer, retirer" : "Créer votre statut"}</small></button>` : "";
-    return `<div class="dk-picks-out dk-picks-mine"><h5>Mes statuts <small>le prospect reste dans votre liste</small></h5><div class="dk-picks is-out is-mine">${buttons}${add}</div></div>`;
+    return `<div class="dk-picks-out dk-picks-mine"><h5>Mes statuts <small>reste dans votre liste</small></h5><div class="dk-picks is-out is-mine${mine.length > 6 ? " is-dense" : ""}">${buttons}${add}</div></div>`;
+  }
+  // What the window « Ses numéros » will do, in one line.
+  const phonesSay = (ph) => (ph.two.trim()
+    ? `WhatsApp (appel, messages, discussion) : n° ${ph.wa}. Appel normal (carte SIM) : n° ${ph.call}.`
+    : "Un seul numéro : il sert à WhatsApp et aux appels.");
+  function keepPhonesTyped() {
+    if (D.pop?.step !== "phones" || !D.pop.ph) return;
+    root()?.querySelectorAll("[data-dk-ph]").forEach((input) => { D.pop.ph[input.dataset.dkPh === "2" ? "two" : "one"] = input.value; });
+    if (!D.pop.ph.two.trim()) { D.pop.ph.wa = 1; D.pop.ph.call = 1; }
+  }
+  async function savePhones() {
+    const lead = byId().get(D.pop?.leadId);
+    if (!lead || D.pop.busy) return;
+    keepPhonesTyped();
+    const ph = D.pop.ph;
+    const digits = (text) => String(text || "").replace(/\D/g, "");
+    if (!ph.one.trim()) { D.pop.error = lead.phone ? "Le premier numéro est obligatoire." : "Saisissez son numéro."; render(); return; }
+    const body = { rev: lead.rev, phone2: ph.two.trim(), phoneUse: ph.two.trim() ? { wa: ph.wa, call: ph.call } : {} };
+    if (digits(ph.one) !== digits(lead.phoneDisplay)) body.phone = ph.one.trim();
+    D.pop.busy = true;
+    try {
+      const res = await deskApi(`/leads/${encodeURIComponent(lead.id)}`, { method: "PATCH", body });
+      if (res.removedId) dropLead(res.removedId);
+      applyLead(res.lead);
+      D.pop = null;
+      toast(res.removedId ? res.info || "Même personne : les deux fiches sont réunies." : "Numéros enregistrés ✓");
+      await load({ quiet: true });
+    } catch (error) {
+      if (!D.pop) { toast(error.message, "error"); return; }
+      D.pop.busy = false;
+      D.pop.error = error.status === 409 && error.data?.duplicates && !/même personne/.test(error.message) ? `Ce numéro existe déjà (suivi par ${error.data.duplicates[0]?.ownerName || "un autre agent"}).` : error.message;
+      render();
+    }
   }
   function popHtml() {
     const lead = byId().get(D.pop.leadId);
     if (!lead) return "";
     const step = D.pop.step;
-    const title = `<div class="dk-pop-head">${avatar(lead, "is-big")}<div class="dk-pop-who"><strong>${esc(lead.name || lead.phoneDisplay)}</strong><small>${esc([lead.name ? lead.phoneDisplay : "", lead.formation, lead.city].filter(Boolean).join(" · "))}</small></div><span class="dk-pop-now">Statut actuel ${chip(lead)}</span><button type="button" class="dk-icon-btn" data-dk="pop-close" aria-label="Fermer">${ICON.close}</button></div>`;
+    const title = `<div class="dk-pop-head">${avatar(lead, "is-big")}<div class="dk-pop-who"><strong>${esc(lead.name || phoneText(lead))}</strong><small>${esc([lead.name ? phoneText(lead) : "", lead.formation, lead.city].filter(Boolean).join(" · "))}</small></div><span class="dk-pop-now">Statut actuel ${chip(lead)}</span><button type="button" class="dk-icon-btn" data-dk="pop-close" aria-label="Fermer">${ICON.close}</button></div>`;
     const head = STEP_HEAD[step] ? `<div class="dk-step-head is-${STEP_HEAD[step][1]}"><span class="dk-pick-ico">${ICON[STEP_HEAD[step][0]]}</span><b>${STEP_HEAD[step][2]}</b></div>` : "";
     const err = D.pop.error ? `<p class="dk-pop-err">${esc(D.pop.error)}</p>` : "";
     const back = `<button type="button" class="dk-link" data-dk-step="pick">← Autre statut</button>`;
@@ -1116,18 +1448,24 @@
       const picks = PICKS.filter((pick) => pick[0] !== "wa_intro" || ["new", "no_answer"].includes(lead.status));
       body = `${callBar(lead)}<p class="dk-pop-q">${fromWa ? `<span class="dk-pop-back">${ICON.wa} De retour de WhatsApp</span>` : ""}Que s'est-il passé avec ${esc(lead.name ? lead.name.split(/\s+/)[0] : "ce prospect")} ?</p>
         <div class="dk-picks${picks.length === 5 ? " is-five" : picks.length > 6 ? " is-many" : ""}">${picks.map((pick) => (pick[0] === "wa_intro" && suggestIntro ? pickButton(pick).replace('class="dk-pick ', 'class="dk-pick is-suggested ') : pickButton(pick))).join("")}</div>
+        <div class="dk-picks-out"><h5>Ne se qualifie pas <small>sort de votre liste de travail</small></h5><div class="dk-picks is-out">${OUT_PICKS.map(pickButton).join("")}</div></div>
         ${minePicks()}
-        <div class="dk-picks-out"><h5>Ne se qualifie pas <small>le prospect sort de votre liste de travail</small></h5><div class="dk-picks is-out">${OUT_PICKS.map(pickButton).join("")}</div></div>
-        <div class="dk-picks-more"><span>Autres :</span>${MORE.map(([key, label]) => `<button type="button" class="dk-pick-mini" data-dk-pick="${key}">${ICON[PICK_ICON[key]]}${label}</button>`).join("")}${fromWa ? `<button type="button" class="dk-link dk-pop-skip" data-dk="pop-close">Rien à noter</button>` : ""}</div>`;
+        <div class="dk-picks-more"><span>Autres :</span>${MORE.map(([key, label]) => `<button type="button" class="dk-pick-mini" data-dk-pick="${key}">${ICON[PICK_ICON[key]]}${label}</button>`).join("")}<button type="button" class="dk-pop-same dk-pop-skip" data-dk="pop-close" title="Ferme cette fenêtre : le statut reste comme il est, rien n'est noté">${ICON.check}<span>Rien n'a changé</span><kbd>Échap</kbd></button></div>`;
     } else if (step === "rdv") {
       const cfg = D.data.config;
       const day = D.pop.day || (activeAppt(lead.id)?.local.slice(0, 10)) || today();
       const taken = slotLoad(day);
       const nowLocal = casaLocal(Date.now());
-      body = `<div class="dk-rdv-grid"><div class="dk-rdv-when"><p class="dk-pop-sub">${activeAppt(lead.id) ? `RDV actuel : <b>${esc(whenLabel(activeAppt(lead.id).local, { local: true }))}</b>. Choisissez la nouvelle date.` : "Date et heure du RDV au centre."}</p>
-        <h5><i>1</i>Le jour</h5>
+      // The formation first: the RDV is for it, and so is the message that leaves.
+      const formation = rdvFormation(lead);
+      const forms = formationNames();
+      if (formation && !forms.some((name) => foldText(name) === foldText(formation))) forms.push(formation);
+      body = `<div class="dk-rdv-grid"><div class="dk-rdv-when">${activeAppt(lead.id) ? `<p class="dk-pop-sub">RDV actuel : <b>${esc(whenLabel(activeAppt(lead.id).local, { local: true }))}</b>. Choisissez la nouvelle date.</p>` : ""}
+        <h5><i>1</i>La formation${formation ? "" : `<small class="dk-rdv-need">à choisir</small>`}</h5>
+        <div class="dk-days dk-rdv-forms${formation ? "" : " is-needed"}" role="group" aria-label="Formation qui l'intéresse">${forms.map((name) => `<button type="button" class="${foldText(name) === foldText(formation) ? "is-active" : ""}" data-dk-rdv-form="${esc(name)}" aria-pressed="${foldText(name) === foldText(formation)}">${esc(name)}</button>`).join("") || `<span class="dk-muted">Aucune formation dans la liste : ajoutez-en une avec le crayon à côté de « Formation ».</span>`}</div>
+        <h5><i>2</i>Le jour</h5>
         <div class="dk-days">${[0, 1, 2, 3, 4, 5, 6].map((n) => addDays(today(), n)).filter((d) => !cfg.hours.closedDays.includes(["sun", "mon", "tue", "wed", "thu", "fri", "sat"][new Date(`${d}T12:00:00Z`).getUTCDay()])).map((d) => `<button type="button" class="${d === day ? "is-active" : ""}" data-dk-day="${d}">${esc(dayLabel(d))}</button>`).join("")}<label class="dk-day-pick"><span class="sr-only">Autre date</span><input type="date" data-dk-daypick min="${today()}" value="${day}" /></label></div>
-        <h5><i>2</i>L'heure</h5>
+        <h5><i>3</i>L'heure</h5>
         <div class="dk-slots">${slotsOf(cfg.hours).map((time) => {
           const local = `${day}T${time}`;
           const count = taken[time] || 0;
@@ -1135,12 +1473,12 @@
           const past = local < nowLocal;
           return `<button type="button" class="${D.pop.time === time ? "is-active" : ""}${full ? " is-full" : ""}" data-dk-time="${time}" ${past ? "disabled" : ""} title="${count}/${cfg.slotCapacity} RDV">${time}${count ? `<i>${count}/${cfg.slotCapacity}</i>` : ""}</button>`;
         }).join("")}</div></div><div class="dk-rdv-side">
-        <div class="dk-rdv-ticket${D.pop.time ? " is-ready" : ""}"><span class="dk-pick-ico">${ICON.cal}</span><div><small>RDV au centre</small><b>${esc(dayLabel(day, true))}</b><em>${D.pop.time ? esc(D.pop.time.replace(":", "h")) : "Choisissez l'heure"}</em></div></div>
+        <div class="dk-rdv-ticket${D.pop.time ? " is-ready" : ""}"><span class="dk-pick-ico">${ICON.cal}</span><div><small>RDV au centre${formation ? ` · ${esc(formation)}` : ""}</small><b>${esc(dayLabel(day, true))}</b><em>${D.pop.time ? esc(D.pop.time.replace(":", "h")) : "Choisissez l'heure"}</em></div></div>
         ${sup() ? `<label class="dk-field"><span>Agent</span><select data-dk-pop-agent>${D.data.agents.map((agent) => `<option value="${esc(agent.id)}" ${agent.id === (D.pop.agentId || lead.agentId) ? "selected" : ""}>${esc(agent.name)}</option>`).join("")}</select></label>` : ""}
         <label class="dk-field"><span>Note (facultatif)</span><input data-dk-pop-note maxlength="300" value="${esc(D.pop.note || "")}" placeholder="ex. vient avec sa sœur" /></label>
-        ${rdvSendHtml(lead)}
+        ${rdvSendHtml(lead, day)}
         ${D.pop.conflict ? `<div class="dk-pop-warn">${esc(D.pop.conflict)}<button type="button" class="dk-btn is-warn" data-dk="rdv-force">Confirmer quand même</button></div>` : ""}</div></div>
-        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary is-big" data-dk="rdv-save" ${D.pop.time ? "" : "disabled"}>Fixer le RDV${D.pop.time ? ` · ${esc(dayLabel(day))} ${D.pop.time}` : ""}</button></div>`;
+        <div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary is-big" data-dk="rdv-save" ${D.pop.time && formation ? "" : "disabled"} title="${formation ? "" : "Choisissez d'abord la formation"}">${formation || !forms.length ? `Fixer le RDV${D.pop.time ? ` · ${esc(dayLabel(day))} ${D.pop.time}` : ""}` : "Choisissez la formation"}</button></div>`;
     } else if (step === "callback") {
       body = `<p class="dk-pop-sub">Quand faut-il rappeler ?</p>
         <div class="dk-presets">
@@ -1185,16 +1523,30 @@
         <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Annuler</button><button type="button" class="dk-btn is-good is-big" data-dk="reg-save">Signaler l'inscription</button></div>`;
     } else if (step === "note") {
       body = `<label class="dk-field"><span>Note</span><textarea data-dk-pop-note rows="3" maxlength="1000" autofocus></textarea></label><div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-primary" data-dk="note-save">Enregistrer la note</button></div>`;
+    } else if (step === "phones") {
+      // Two numbers at most. Each use (WhatsApp, normal call) goes to one number: a click moves it.
+      const ph = D.pop.ph || (D.pop.ph = { one: lead.phoneDisplay, two: lead.phone2Display, wa: lead.phone2 && waNo(lead) === lead.phone2 ? 2 : 1, call: lead.phone2 && callNo(lead) === lead.phone2 ? 2 : 1 });
+      const row = (n, value, hint) => `<div class="dk-phone-row"><span class="dk-phone-n">N° ${n}</span>
+          <input class="dk-in" data-dk-ph="${n}" type="tel" inputmode="tel" autocomplete="off" maxlength="24" placeholder="${esc(hint)}" value="${esc(value)}" aria-label="Numéro ${n}" ${n === (lead.phone ? 2 : 1) ? "autofocus" : ""}/>
+          <div class="dk-phone-use" role="group" aria-label="Le numéro ${n} sert à">
+            <button type="button" class="dk-use is-wa${ph.wa === n ? " is-active" : ""}" data-dk-use="wa:${n}" aria-pressed="${ph.wa === n}" ${n === 2 && !ph.two.trim() ? "disabled" : ""}>${ICON.wa}<span>WhatsApp</span></button>
+            <button type="button" class="dk-use is-call${ph.call === n ? " is-active" : ""}" data-dk-use="call:${n}" aria-pressed="${ph.call === n}" ${n === 2 && !ph.two.trim() ? "disabled" : ""}>${ICON.call}<span>Appel normal</span></button>
+          </div></div>`;
+      body = `<p class="dk-pop-sub">Un numéro pour WhatsApp et un autre pour les appels ? Cliquez sur ce à quoi sert chaque numéro : l'application appelle et écrit au bon.</p>
+        <div class="dk-phones">${row(1, ph.one, noNumber(lead) && lead.waName ? `@ ${lead.waName} : son numéro ?` : "06 …")}${row(2, ph.two, "2ᵉ numéro (facultatif)")}</div>
+        <p class="dk-muted dk-phones-say" data-dk-phones-say>${esc(phonesSay(ph))}</p>
+        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Annuler</button><button type="button" class="dk-btn is-primary is-big" data-dk="phones-save">Enregistrer</button></div>`;
     } else if (step === "wrong_number") {
       body = `<p class="dk-pop-sub">Le numéro ne correspond pas à cette personne ? Le prospect sera clôturé.</p><div class="dk-pop-foot">${back}<button type="button" class="dk-btn is-bad" data-dk="wrong-save">Numéro incorrect</button></div>`;
     } else if (step === "quick") {
       body = quickHtml(lead);
     } else if (step === "rdv_send") {
-      const message = rdvMessage();
+      const message = D.pop.pick?.message || rdvMessage();
       const appt = activeAppt(lead.id);
+      const auto = typeof window.deskWaSend === "function";
       body = `<p class="dk-pop-sub">RDV fixé${appt ? ` : <b>${esc(whenLabel(appt.local, { local: true }))}</b>` : ""} ✓</p>
-        ${D.pop.info ? `<p class="dk-pop-warn">${esc(D.pop.info)} Envoyez la confirmation vous-même avec le bouton ci-dessous.</p>` : `<p class="dk-pop-sub">Envoyez la confirmation au prospect : date, heure, adresse et itinéraire.</p>`}
-        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Plus tard</button>${message ? msgLink(lead, message, { cls: "dk-btn is-msg" }) : ""}</div>`;
+        ${D.pop.info ? `<p class="dk-pop-warn">${esc(D.pop.info)}</p>` : `<p class="dk-pop-sub">Envoyez le message au prospect : date, heure, adresse et itinéraire.</p>`}
+        <div class="dk-pop-foot"><button type="button" class="dk-link" data-dk="pop-close">Plus tard</button><span class="dk-foot-acts">${message ? msgLink(lead, message, { cls: auto ? "dk-btn" : "dk-btn is-msg", link: true, label: auto ? "Ouvrir WhatsApp sur ce PC" : null }) : ""}${auto && message ? `<button type="button" class="dk-btn is-msg" data-dk="rdv-resend">${ICON.send} Réessayer${byPhone() ? " par le téléphone" : ""}</button>` : ""}</span></div>`;
     } else if (step === "rdv_reason") {
       const why = D.pop.why || {};
       const was = why.appointment?.local ? whenLabel(why.appointment.local, { local: true }) : "";
@@ -1238,7 +1590,7 @@
     party.setAttribute("role", "status");
     party.setAttribute("dir", "ltr"); // the CRM page itself may be right-to-left
     party.setAttribute("lang", "fr");
-    party.innerHTML = `<div class="dk-party-bits" aria-hidden="true">${bits}</div><div class="dk-party-card"><div class="dk-party-emoji" aria-hidden="true">🎉</div><b>RDV fixé !</b><span>${esc(lead.name || lead.phoneDisplay)} · ${esc(whenLabel(appt.local, { local: true }))}</span><small>${esc(rank)}${todayCount >= 3 ? " 🔥" : ""}</small>${week && week.target ? `<div class="dk-party-goal"><div><i style="width:${Math.min(100, Math.round((week.value / week.target) * 100))}%"></i></div><em>${week.value} / ${week.target} RDV cette semaine${week.value >= week.target ? " · objectif atteint ⭐" : ""}</em></div>` : ""}</div>`;
+    party.innerHTML = `<div class="dk-party-bits" aria-hidden="true">${bits}</div><div class="dk-party-card"><div class="dk-party-emoji" aria-hidden="true">🎉</div><b>RDV fixé !</b><span>${esc(lead.name || phoneText(lead))} · ${esc(whenLabel(appt.local, { local: true }))}</span><small>${esc(rank)}${todayCount >= 3 ? " 🔥" : ""}</small>${week && week.target ? `<div class="dk-party-goal"><div><i style="width:${Math.min(100, Math.round((week.value / week.target) * 100))}%"></i></div><em>${week.value} / ${week.target} RDV cette semaine${week.value >= week.target ? " · objectif atteint ⭐" : ""}</em></div>` : ""}</div>`;
     document.body.appendChild(party);
     const close = () => party.remove();
     party.addEventListener("click", close);
@@ -1356,7 +1708,7 @@
         if (item.template === "position") return "Localisation actuelle envoyée dans WhatsApp par le téléphone (application)";
         if (item.template === "vocal") return "Message vocal enregistré et envoyé dans WhatsApp par le téléphone (application)";
         if (item.template === "file") return `Fichier « ${item.label || "fichier"} » préparé pour WhatsApp (envoi par l'agent, non confirmé)`;
-        if (item.template && item.auto) return `Message « ${item.label || item.template} » envoyé dans WhatsApp par l'application (${[item.auto.text ? "texte" : "", item.auto.files ? `${item.auto.files} fichier(s)${item.auto.filesSeen ? "" : ", à vérifier"}` : ""].filter(Boolean).join(" + ")})`;
+        if (item.template && item.auto) return `Message « ${item.label || item.template} » envoyé dans WhatsApp par ${item.via === "phone" ? "le téléphone" : "l'application"} (${[item.auto.text ? "texte" : "", item.auto.files ? `${item.auto.files} fichier(s)${item.auto.filesSeen ? "" : ", à vérifier"}` : ""].filter(Boolean).join(" + ")})`;
         if (item.template) return `Message « ${item.label || item.template} » ouvert dans WhatsApp (envoi par l'agent, non confirmé)`;
         if (item.via === "whatsapp") return "Appel WhatsApp lancé depuis le CRM (résultat non confirmé)";
         if (item.via === "qr") return "Numéro affiché en QR code pour appeler depuis le téléphone (résultat non confirmé)";
@@ -1379,12 +1731,15 @@
       case "task_done": return `${v.taskTypes[item.taskType] || "Tâche"} terminé`;
       case "task_cancelled": return `${v.taskTypes[item.taskType] || "Tâche"} annulé`;
       case "updated": return item.status ? `Statut : ${STATUS_LABEL[item.status.from] || item.status.from || "—"} → ${STATUS_LABEL[item.status.to] || item.status.to}` : "Fiche mise à jour";
-      case "created": return `${item.capture === "listener" ? "Capté automatiquement" : item.capture === "sweep" ? "Ajouté depuis une capture d'écran" : "Prospect ajouté"}${item.channel ? ` (${item.channel})` : ""}${item.adCode ? ` · code pub ${item.adCode}` : ""}`;
+      case "created": return `${item.noNumber ? "Nom WhatsApp sans numéro : " : ""}${item.capture === "listener" ? "Capté automatiquement" : item.capture === "sweep" ? "Ajouté depuis une capture d'écran" : "Prospect ajouté"}${item.channel ? ` (${item.channel})` : ""}${item.adCode ? ` · code pub ${item.adCode}` : ""}`;
       case "visit": return "Venu au centre (sans RDV)";
       case "imported": return item.existing
         ? `Trouvé aussi dans la liste WhatsApp « ${item.label} » : ${item.kind === "old_client" ? "ancien client (payé, déclaré)" : "ancien RDV"}`
+        : item.kind === "old_chat" ? "Discussion WhatsApp d'avant l'application : importée, sans statut « Nouveau »"
         : `Importé de la liste WhatsApp « ${item.label} » : ${item.kind === "old_client" ? "ancien client (payé, déclaré, aucun paiement enregistré)" : "ancien RDV (date et présence inconnues)"}`;
-      case "reactivated": return item.why === "recontact" ? "Ancien contact : a réécrit, remis dans la liste de travail" : "Ancien contact remis dans la liste de travail";
+      case "joined": return `Même personne que « ${item.waName || ""} » (nom WhatsApp sans numéro) : les deux fiches réunies${item.message ? ` · son message : « ${item.message} »` : ""}`;
+      case "incoming": return `Appel ${item.via === "whatsapp" ? "WhatsApp " : ""}entrant ${item.answered ? "décroché (vu sur le téléphone) : résultat à noter" : item.refused ? "refusé depuis l'application : à rappeler" : "manqué : à rappeler"}`;
+      case "reactivated": return item.why === "incoming_call" ? "Ancien contact : il appelle, remis dans la liste de travail" : item.why === "new_message" ? "Ancienne discussion : elle écrit de nouveau, c'est un nouveau prospect" : item.why === "recontact" ? "Ancien contact : a réécrit, remis dans la liste de travail" : "Ancien contact remis dans la liste de travail";
       case "import_undone": return `Import de la liste « ${item.label || ""} » annulé : marque retirée`;
       case "reopened": return `Prospect rouvert : ${STATUS_LABEL[item.from] || item.from || "—"} → ${STATUS_LABEL[item.to] || item.to}${item.reason ? ` (${item.reason})` : ""}`;
       case "ad_code": return `Code pub ${item.adCode} ${item.capture === "chat" ? "lu dans la discussion WhatsApp" : item.capture === "sweep" ? "lu sur une capture d'écran" : "lu dans un message WhatsApp"} (Ref)`;
@@ -1409,7 +1764,7 @@
       ? `<div class="dk-tile is-off"><span class="dk-tile-ico">${ICON.block}</span><b>Ne plus contacter</b><small>Demande du prospect</small></div>`
       : tile("a", "is-call", ICON.call, "Appeler", "Téléphone (carte SIM)", `href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}"`)
         + tile("a", "is-wacall", ICON.call, "Appel WhatsApp", waMode() === "app" ? "En un clic" : "Ouvre la discussion", `href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="wacall" data-id="${lead.id}"`)
-        + tile("a", "is-wa", ICON.wa, "Discussion", "WhatsApp", `href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}"`);
+        + tile("a", "is-wa", ICON.wa, "Discussion", byPhone() ? "Sur le téléphone" : "WhatsApp", `href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}"`);
     return `<div class="dk-tiles">${contact}
       ${tile("button", "is-rdv", ICON.cal, appt ? "Reporter le RDV" : "Fixer un RDV", appt ? esc(whenLabel(appt.local, { local: true })) : "Date et heure", `type="button" data-dk-quickstep="rdv" data-id="${lead.id}"`)}
       ${appt && !lead.doNotContact && rdvMessage() ? tile("button", "is-info", ICON.send, "Infos du RDV", typeof window.deskWaSend === "function" ? "Envoyer adresse et vidéo" : "Adresse, itinéraire, vidéo", `type="button" data-dk="rdv-info" data-id="${lead.id}"`) : ""}
@@ -1448,7 +1803,9 @@
     const fitLabel = { eligible: "Éligible", a_verifier: "À vérifier", non_eligible: "Non éligible" }[fit.result];
     const reg = lead.registration;
     const fiche = `<section class="dk-sec is-fiche"><h4>Fiche</h4><dl class="dk-dl">
-        <div><dt>Téléphone saisi</dt><dd>${esc(lead.phoneRaw || lead.phoneDisplay)}</dd></div>
+        <div><dt>${lead.phone2 ? "Téléphone 1" : "Téléphone saisi"}</dt><dd>${esc(lead.phone2 ? lead.phoneDisplay : lead.phoneRaw || lead.phoneDisplay || "—")}${lead.phone2 ? ` <small class="dk-muted">${[waNo(lead) === lead.phone ? "WhatsApp" : "", callNo(lead) === lead.phone ? "appel" : ""].filter(Boolean).join(" + ") || "en réserve"}</small>` : ""}${lead.fromLaptop ? "" : ` <button type="button" class="dk-link" data-dk-phones="${lead.id}">${noNumber(lead) ? "Saisir son numéro" : lead.phone2 ? "Changer" : "+ 2ᵉ numéro"}</button>`}</dd></div>
+        ${lead.phone2 ? `<div><dt>Téléphone 2</dt><dd>${esc(lead.phone2Display)} <small class="dk-muted">${[waNo(lead) === lead.phone2 ? "WhatsApp" : "", callNo(lead) === lead.phone2 ? "appel" : ""].filter(Boolean).join(" + ") || "en réserve"}</small></dd></div>` : ""}
+        ${lead.waName ? `<div><dt>Nom WhatsApp</dt><dd>${esc(lead.waName)}${noNumber(lead) ? ` <small class="dk-muted">pas encore de numéro</small>` : ""}</dd></div>` : ""}
         <div><dt>Canal</dt><dd>${esc(lead.channel || "—")}${lead.adCode ? ` · code pub <b>${esc(lead.adCode)}</b>` : refButton(lead)}</dd></div>
         <div><dt>Reçu</dt><dd>${esc(whenLabel(lead.createdAt))}</dd></div>
         <div><dt>Agent</dt><dd>${me.canReassign ? `<select data-dk-assign="${lead.id}"><option value="">Non attribué</option>${D.data.agents.map((agent) => `<option value="${esc(agent.id)}" ${agent.id === lead.agentId ? "selected" : ""}>${esc(agent.name)}</option>`).join("")}</select>` : esc(agentName(lead.agentId))}</dd></div>
@@ -1474,7 +1831,7 @@
         : `${reg?.status === "rejected" ? `<p>Inscription refusée${reg.reason ? ` : ${esc(reg.reason)}` : ""}.</p>` : `<p class="dk-muted">Pas encore inscrit. L'inscription se fait au centre, pas au téléphone.</p>`}`}</section>`;
     const historique = `<section class="dk-sec is-history"><h4>Historique</h4><ol class="dk-timeline">${[...d.history].reverse().map((item) => `<li class="is-${esc(item.type)}"><time>${esc(whenLabel(item.at))}</time><div><b>${esc(eventText(item))}</b>${item.note ? `<p>${esc(item.note)}</p>` : ""}${item.reason && (item.type === "rdv_cancelled" || item.type === "rdv_rescheduled" || item.type === "rdv_attended") ? `<p class="dk-why">Explication : ${esc(item.reason)}</p>` : ""}<small>${esc(item.by || "")}${item.source && item.source !== "human" ? ` · ${item.source === "system" ? "automatique" : "intégration"}` : ""}</small></div></li>`).join("")}</ol></section>`;
     return `<div class="dk-scrim" data-dk="drawer-close"></div><aside class="dk-modal" role="dialog" aria-modal="true" aria-label="Options du prospect">
-      <header class="dk-modal-head">${avatar(lead, "is-big")}<div class="dk-modal-id"><h3>${esc(lead.name || "Sans nom")}</h3><p><b>${esc(lead.phoneDisplay)}</b>${chip(lead)}<span class="dk-muted">${esc(lead.archived ? statusSub(lead) : v.stages[lead.stage] || "")}</span></p>${lead.formation || lead.city || lead.level ? `<p class="dk-modal-meta">${[lead.formation, lead.city, lead.level].filter(Boolean).map(esc).join(" · ")}</p>` : ""}</div><button type="button" class="dk-icon-btn" data-dk="drawer-close" aria-label="Fermer">${ICON.close}</button></header>
+      <header class="dk-modal-head">${avatar(lead, "is-big")}<div class="dk-modal-id"><h3>${esc(lead.name || "Sans nom")}</h3><p><b>${esc(phoneText(lead))}</b>${lead.phone2 ? `<b class="dk-ph2" title="${esc(usageTitle(lead))}">${esc(lead.phone2Display)}</b>` : ""}${chip(lead)}<span class="dk-muted">${esc(lead.archived ? statusSub(lead) : v.stages[lead.stage] || "")}</span></p>${lead.formation || lead.city || lead.level ? `<p class="dk-modal-meta">${[lead.formation, lead.city, lead.level].filter(Boolean).map(esc).join(" · ")}</p>` : ""}</div><button type="button" class="dk-icon-btn" data-dk="drawer-close" aria-label="Fermer">${ICON.close}</button></header>
       <div class="dk-modal-body" data-lead="${lead.id}">
         ${tilesHtml(lead)}
         ${centreHtml(lead)}
@@ -1488,7 +1845,7 @@
     return (D.data?.queue || []).find((item) => !D.skip.has(item.leadId) && byId().has(item.leadId)) || null;
   }
   function cardHtml(lead, reason, extra = "") {
-    return `<article class="dk-card${lead.status === "booked" ? " is-rdv" : ""}" data-row="${lead.id}">${avatar(lead)}<div class="dk-card-main" data-dk-open="${lead.id}"><div class="dk-card-top"><b>${esc(lead.name || "Sans nom")}</b>${chip(lead)}</div><div class="dk-card-meta">${esc(lead.phoneDisplay)}${lead.formation ? ` · ${esc(lead.formation)}` : ""}${lead.city ? ` · ${esc(lead.city)}` : ""}</div>${reason ? `<div class="dk-card-why">${esc(reason)}</div>` : ""}${extra}</div>
+    return `<article class="dk-card${lead.status === "booked" ? " is-rdv" : ""}" data-row="${lead.id}">${avatar(lead)}<div class="dk-card-main" data-dk-open="${lead.id}"><div class="dk-card-top"><b>${esc(lead.name || "Sans nom")}</b>${chip(lead)}</div><div class="dk-card-meta">${esc(phoneText(lead))}${lead.formation ? ` · ${esc(lead.formation)}` : ""}${lead.city ? ` · ${esc(lead.city)}` : ""}</div>${reason ? `<div class="dk-card-why">${esc(reason)}</div>` : ""}${extra}</div>
       <div class="dk-card-actions">${contactLinks(lead)}${suggestedLink(lead, "dk-mini is-msg")}${quickButton(lead, "dk-mini is-quick")}<button type="button" class="dk-mini" data-dk-status="${lead.id}">Statut</button><button type="button" class="dk-mini" data-dk-quickstep="note" data-id="${lead.id}">Note</button><button type="button" class="dk-mini" data-dk-quickstep="callback" data-id="${lead.id}">Rappel</button><button type="button" class="dk-mini" data-dk-quickstep="rdv" data-id="${lead.id}">RDV</button><button type="button" class="dk-mini is-more" data-dk-open="${lead.id}">${ICON.more} Options</button></div></article>`;
   }
   // Today first: what came in today and where those prospects stand, the RDV taken
@@ -1555,7 +1912,7 @@
     const section = (title, tone, body, count) => `<section class="dk-group ${tone}"><h3>${title} <b>${count}</b></h3>${body || `<p class="dk-muted">Rien ici.</p>`}</section>`;
     return `<div class="dk-today">
       ${dayHtml()}
-      <section class="dk-hero">${nextLead ? `<div class="dk-hero-label">PROSPECT SUIVANT</div><div class="dk-hero-main">${avatar(nextLead, "is-big")}<div class="dk-hero-who"><h2>${esc(nextLead.name || nextLead.phoneDisplay)}</h2><p>${esc(nextLead.phoneDisplay)}${nextLead.formation ? ` · ${esc(nextLead.formation)}` : ""}${nextLead.city ? ` · ${esc(nextLead.city)}` : ""}</p><p class="dk-why"><b>Pourquoi maintenant :</b> ${esc(next.reason)}</p></div>
+      <section class="dk-hero">${nextLead ? `<div class="dk-hero-label">PROSPECT SUIVANT</div><div class="dk-hero-main">${avatar(nextLead, "is-big")}<div class="dk-hero-who"><h2>${esc(nextLead.name || phoneText(nextLead))}</h2><p>${esc(phoneText(nextLead))}${nextLead.formation ? ` · ${esc(nextLead.formation)}` : ""}${nextLead.city ? ` · ${esc(nextLead.city)}` : ""}</p><p class="dk-why"><b>Pourquoi maintenant :</b> ${esc(next.reason)}</p></div>
         <div class="dk-hero-actions">${contactLinks(nextLead, { labels: true })}${suggestedLink(nextLead, "dk-btn is-msg")}<button type="button" class="dk-btn is-primary" data-dk-status="${nextLead.id}">Statut</button><button type="button" class="dk-btn is-more" data-dk-open="${nextLead.id}">${ICON.more} Options</button><button type="button" class="dk-link" data-dk-skip="${nextLead.id}">Passer</button></div></div>`
         : `<div class="dk-hero-label">PROSPECT SUIVANT</div><h2>Tout est à jour 🎉</h2><p class="dk-muted">Aucun rappel en retard, aucun nouveau prospect en attente.</p>`}
         <details class="dk-rules"><summary>Comment l'ordre est choisi</summary><ol><li>Engagements en retard (rappels, RDV passés à noter)</li><li>Rappels prévus maintenant</li><li>RDV à confirmer</li><li>Nouveaux prospects : <b>les messages d'aujourd'hui d'abord</b>, puis les plus anciens (aucun n'est oublié)</li><li>Relances : le plus long sans contact d'abord</li><li>Rappels « date à préciser »</li></ol></details>
@@ -1575,7 +1932,7 @@
       ${cal.mode !== "list" ? `<div class="dk-seg"><button type="button" data-dk-calnav="-1" aria-label="Précédent">‹</button><button type="button" data-dk-calnav="0">Aujourd'hui</button><button type="button" data-dk-calnav="1" aria-label="Suivant">›</button></div><strong class="dk-cal-title">${esc(cal.mode === "week" ? `Semaine du ${dayLabel(weekStartOf(day), true)}` : dayLabel(day, true))}</strong>` : ""}
       <span class="dk-muted">Capacité : ${cfg.slotCapacity} RDV par créneau · ${esc(cfg.hours.open)}–${esc(cfg.hours.lastSlot)}</span></div>`;
     const appts = D.data.appointments.filter((appt) => !["reporte"].includes(appt.status));
-    const pill = (appt) => { const lead = byId().get(appt.leadId); return `<button type="button" class="dk-pill is-${appt.status}" style="--c:${agentColor(appt.agentId)}" data-dk-open="${appt.leadId}"><b>${esc(appt.local.slice(11, 16))}</b> ${esc(lead?.name || lead?.phoneDisplay || "")}<small>${esc(D.data.vocab.appointmentStatuses[appt.status])}${sup() ? ` · ${esc(agentName(appt.agentId))}` : ""}</small></button>`; };
+    const pill = (appt) => { const lead = byId().get(appt.leadId); return `<button type="button" class="dk-pill is-${appt.status}" style="--c:${agentColor(appt.agentId)}" data-dk-open="${appt.leadId}"><b>${esc(appt.local.slice(11, 16))}</b> ${esc(lead?.name || (lead ? phoneText(lead) : ""))}<small>${esc(D.data.vocab.appointmentStatuses[appt.status])}${sup() ? ` · ${esc(agentName(appt.agentId))}` : ""}</small></button>`; };
     if (cal.mode === "list") {
       const nowMs = Date.now();
       const upcoming = appts.filter((appt) => ["fixe", "a_confirmer", "confirme"].includes(appt.status) && Date.parse(appt.startAt) >= nowMs - 30 * 60000).sort((a, b) => a.startAt.localeCompare(b.startAt));
@@ -1803,7 +2160,7 @@
       </div>
       <p class="dk-muted">Le bouton 📍 Localisation apparaît dès qu'une adresse ou un lien est rempli.</p>
       <div class="dk-msg-edit" data-dk-msg-edit>${msgSlots(cfg.messages || [])}</div>
-      <p class="dk-muted">Variables : <code>{prenom}</code> <code>{nom}</code> (nom complet) <code>{agent}</code> <code>{formation}</code> <code>{rdv}</code> (ex. « demain, samedi 12 décembre à 15h00 ») <code>{date}</code> (« samedi 12 décembre ») <code>{heure}</code> (« 15h00 ») <code>{centre}</code> <code>{adresse}</code> <code>{maps}</code> <code>{video}</code>. La date et l'heure viennent du prochain RDV du prospect. Une ligne dont la date ou le lien est vide est retirée du message. Si deux messages ont la même situation, le premier est suggéré. 15 messages au maximum.</p>
+      <p class="dk-muted">Variables : <code>{prenom}</code> <code>{nom}</code> (nom complet) <code>{agent}</code> <code>{formation}</code> <code>{rdv}</code> (ex. « demain, samedi 12 décembre à 15h00 ») <code>{date}</code> (« samedi 12 décembre ») <code>{heure}</code> (« 15h00 ») <code>{centre}</code> <code>{adresse}</code> <code>{maps}</code> <code>{video}</code> (le lien). <code>{video_localisation}</code> n'écrit rien : sur le PC de l'agente (application CMCG Agent), il joint le fichier vidéo relié dans ⚙ → Location video. La date et l'heure viennent du prochain RDV du prospect. Une ligne dont la date ou le lien est vide est retirée du message. Si deux messages ont la même situation, le premier est suggéré. 15 messages au maximum.</p>
       <p class="dk-muted"><b>Fichiers joints</b> : le début du nom des fichiers à joindre, séparés par des virgules (ex. <code>localisation</code> prend « localisation-plan.jpg » et « localisation-video.mp4 »). Les fichiers sont lus dans le dossier « CMCG Médias » du PC de chaque agente (application CMCG Agent), 5 au maximum par message. Dans WhatsApp : Entrée pour le texte, puis Ctrl + V et Entrée pour les fichiers.</p>
       <button type="button" class="dk-link" data-dk="msg-defaults">Rétablir les messages d'origine</button>
     </section>`;
@@ -1929,6 +2286,8 @@
         const leadId = tap.dataset.id;
         const template = tap.dataset.template || "";
         const channel = tap.dataset.dkTap;
+        const tapped = byId().get(leadId);
+        if (tapped && !(channel === "call" ? callNo(tapped) : waNo(tapped))) { event.preventDefault(); toast(NO_NUMBER, "error"); return; }
         deskApi(`/leads/${encodeURIComponent(leadId)}/tap`, { method: "POST", body: { channel, template } })
           .then((res) => { if (template) afterTap(leadId, res); }).catch(() => {});
         if (D.pop?.step === "rdv_send") setTimeout(() => { if (D.pop?.step === "rdv_send") closePop(); }, 400);
@@ -1973,11 +2332,24 @@
         }
         if (channel === "wacall") toast("Dans WhatsApp, cliquez sur l'icône d'appel. Notez ensuite le résultat ici.");
         if (channel === "call" || channel === "wacall") setTimeout(() => { if (!D.pop) openPop(leadId, "pick", null); }, 1200);
+        if (channel === "whatsapp" && !template && byPhone() && typeof window.deskUsbChat === "function") {
+          // Phone on the USB cable: the discussion opens on the phone, not in WhatsApp on this PC.
+          event.preventDefault();
+          toast("La discussion s'ouvre sur le téléphone…");
+          window.deskUsbChat(leadId)
+            .then((res) => toast(res.ok ? "Discussion ouverte sur le téléphone." : res.message || "Le téléphone n'a pas répondu.", res.ok ? "" : "error"))
+            .catch((error) => toast(error.message || "Le téléphone n'a pas répondu.", "error"));
+        }
         // WhatsApp discussion (or the first message): the agent may have written, sent a voice
         // message or talked. The status window is there when she comes back to the app.
         if (channel === "whatsapp" && (!template || messageById(template)?.when === "new")) setTimeout(() => { if (!D.pop && byId().has(leadId)) openPop(leadId, "pick", null, { from: "whatsapp" }); }, 1200);
         return;
       }
+      // Phone on the USB cable: a message or a file of the lists leaves in one click.
+      const msgSend = t.closest("[data-dk-msg-send]");
+      if (msgSend) { await sendQuick(msgSend.dataset.id, msgSend.dataset.dkMsgSend, false); return; }
+      const fileSend = t.closest("[data-dk-file-send]");
+      if (fileSend) { await sendFile(fileSend.dataset.id, fileSend.dataset.dkFileSend, fileSend.dataset.label || "Fichier"); return; }
       const fileLink = t.closest("[data-dk-file]");
       if (fileLink) { // laptop app: the link opens the chat; the file goes on the clipboard meanwhile
         if (typeof window.deskLocalFiles !== "function") { event.preventDefault(); return; }
@@ -2007,6 +2379,20 @@
       if (t.closest("[data-dk-quick]")) { const node = t.closest("[data-dk-quick]"); await openQuick(node.dataset.dkQuick, node, node.dataset.back || ""); return; }
       if (await quickClick(t)) return;
       if (t.closest("[data-dk-status]")) { openPop(t.closest("[data-dk-status]").dataset.dkStatus, "pick", t.closest("[data-dk-status]")); return; }
+      if (t.closest("[data-dk-phones]")) { openPop(t.closest("[data-dk-phones]").dataset.dkPhones, "phones", null); return; }
+      if (t.closest("[data-dk-use]") && D.pop?.step === "phones") { // WhatsApp or normal call goes to this number
+        const [channel, n] = t.closest("[data-dk-use]").dataset.dkUse.split(":");
+        keepPhonesTyped();
+        if (n === "2" && !D.pop.ph.two.trim()) { root()?.querySelector('[data-dk-ph="2"]')?.focus(); return; }
+        D.pop.ph[channel === "wa" ? "wa" : "call"] = Number(n); D.pop.error = ""; render(); return;
+      }
+      if (t.closest("[data-dk-need-no]")) { // a WhatsApp name: the number is typed in her row
+        const id = t.closest("[data-dk-need-no]").dataset.dkNeedNo;
+        const input = root()?.querySelector(`tr[data-row="${CSS.escape(id)}"] [data-field="phone"]`);
+        toast(NO_NUMBER);
+        if (input) input.focus(); else openPop(id, "phones", null);
+        return;
+      }
       if (t.closest("[data-dk-quickstep]")) { const node = t.closest("[data-dk-quickstep]"); openPop(node.dataset.id, node.dataset.dkQuickstep, node); return; }
       if (t.closest("[data-dk-open]")) { const id = t.closest("[data-dk-open]").dataset.dkOpen; if (D.notifOpen) D.notifOpen = false; await openDrawer(id); return; }
       if (t.closest("[data-dk-interest]")) { // same person, another course: one contact, several interests
@@ -2030,8 +2416,19 @@
         D.pop.step = pick; D.pop.error = ""; D.pop.conflict = null; render(); setTimeout(() => root()?.querySelector(".dk-pop [autofocus]")?.focus(), 30); return;
       }
       if (t.closest("[data-dk-step]")) { D.pop.step = t.closest("[data-dk-step]").dataset.dkStep; D.pop.error = ""; render(); return; }
-      if (t.closest("[data-dk-day]")) { D.pop.note = popNote(); D.pop.day = t.closest("[data-dk-day]").dataset.dkDay; D.pop.time = ""; D.pop.conflict = null; render(); return; }
+      if (t.closest("[data-dk-rdv-form]")) { // another formation: the message that goes with it is proposed again
+        keepRdvTyped(); D.pop.note = popNote(); D.pop.formation = t.closest("[data-dk-rdv-form]").dataset.dkRdvForm; D.pop.rdvMsg = undefined; D.pop.rdvText = undefined; D.pop.rdvEdit = false; D.pop.error = ""; render(); return;
+      }
+      if (t.closest("[data-dk-day]")) { keepRdvTyped(); D.pop.note = popNote(); D.pop.day = t.closest("[data-dk-day]").dataset.dkDay; D.pop.time = ""; D.pop.conflict = null; render(); return; }
       if (t.closest("[data-dk-time]")) { D.pop.note = popNote(); D.pop.time = t.closest("[data-dk-time]").dataset.dkTime; D.pop.conflict = null; render(); return; }
+      // The message of the RDV: its text opened to be changed, or shown as the prospect will read it.
+      if (t.closest("[data-dk-rdv-edit]") && D.pop) {
+        const typed = root().querySelector("[data-dk-rdv-text]");
+        if (typed) D.pop.rdvText = typed.value;
+        D.pop.note = popNote(); D.pop.rdvEdit = !D.pop.rdvEdit; render();
+        if (D.pop.rdvEdit) root().querySelector("[data-dk-rdv-text]")?.focus();
+        return;
+      }
       if (t.closest("[data-dk-cb]")) {
         const preset = t.closest("[data-dk-cb]").dataset.dkCb;
         const talked = root().querySelector("[data-dk-cb-talked]")?.checked !== false;
@@ -2114,6 +2511,7 @@
       if (act === "pop-close") return closePop();
       if (act === "drawer-close") return closeDrawer();
       if (act === "rdv-info") return sendRdvInfo(t.closest("[data-dk]").dataset.id);
+      if (act === "rdv-resend") { const again = D.pop?.pick || null; const id = D.pop?.leadId; closePop(); if (id) await sendRdvInfo(id, again); return; }
       if (act === "msg-defaults") { // fills the editor only; nothing changes until "Enregistrer"
         const box = el.querySelector("[data-dk-msg-edit]");
         if (box && MSG) { box.innerHTML = msgSlots(MSG.DEFAULT_MESSAGES); toast("Messages d'origine remis : cliquez sur Enregistrer pour les garder."); }
@@ -2153,9 +2551,17 @@
         const appt = activeAppt(D.pop.leadId);
         const note = popNote();
         const rdvLead = D.pop.leadId;
-        const sendBox = root().querySelector("[data-dk-rdv-send]");
-        const wantSend = Boolean(sendBox?.checked);
-        if (sendBox) { try { localStorage.setItem("cmcg-desk-rdv-send", wantSend ? "1" : "0"); } catch { /* private mode: the box simply starts ticked */ } }
+        // The message she chose for this RDV (its text maybe changed), kept as her choice for the next one.
+        const typed = root().querySelector("[data-dk-rdv-text]");
+        if (typed) D.pop.rdvText = typed.value;
+        const sendPick = rdvPick();
+        const wantSend = Boolean(sendPick);
+        const formation = rdvFormation(lead);
+        if (root().querySelector("[data-dk-rdv-msg]")) { try { localStorage.setItem(RDV_MSG_KEY, rdvChosenKey()); if (formation) localStorage.setItem(rdvKeyFor(formation), rdvChosenKey()); localStorage.removeItem("cmcg-desk-rdv-send"); } catch { /* private mode: the confirmation next time */ } }
+        if (formation && foldText(formation) !== foldText(lead.formation)) {
+          try { applyLead((await deskApi(`/leads/${encodeURIComponent(rdvLead)}`, { method: "PATCH", body: { formation, rev: lead.rev } })).lead); }
+          catch (error) { if (D.pop) { D.pop.error = error.message; render(); } else toast(error.message, "error"); return; }
+        }
         if (appt) { // move the existing RDV (history kept): the server asks why
           const at = `${day}T${D.pop.time}`;
           const force = act === "rdv-force";
@@ -2164,7 +2570,7 @@
               applyLead(res.lead); D.pop = null; toast(`RDV reporté ✓${why ? " L'explication est enregistrée." : ""}`);
               if (D.drawerId) await openDrawer(D.drawerId, { quiet: true });
               await load();
-              if (wantSend) sendRdvInfo(rdvLead);
+              if (wantSend) sendRdvInfo(rdvLead, sendPick);
             }, { to: at });
           } catch (error) {
             if (!D.pop) { toast(error.message, "error"); return; }
@@ -2175,7 +2581,7 @@
         const booked = await runAction(D.pop.leadId, { action: "rdv", at: `${day}T${D.pop.time}`, note, agentId, force: act === "rdv-force" });
         if (booked) {
           const seen = celebrate(rdvLead); // WhatsApp comes in front for the send: the party first
-          if (wantSend) setTimeout(() => sendRdvInfo(rdvLead), seen);
+          if (wantSend) setTimeout(() => sendRdvInfo(rdvLead, sendPick), seen);
         }
         return;
       }
@@ -2195,6 +2601,7 @@
       if (act === "nq-save") { await runAction(D.pop.leadId, { action: "not_qualified", qualification: D.pop.qual, reason: popNote() }); return; }
       if (act === "reg-save") { await runAction(D.pop.leadId, { action: "registered", note: popNote() }); return; }
       if (act === "note-save") { await runAction(D.pop.leadId, { action: "note", note: popNote() }); return; }
+      if (act === "phones-save") { await savePhones(); return; }
       if (act === "wrong-save") { await runAction(D.pop.leadId, { action: "wrong_number" }); return; }
       if (act === "suggest-yes") { const s = D.pop.suggestion; await runAction(D.pop.leadId, { action: "callback", preset: "custom", at: s.at, talked: false }); return; }
       if (act === "wa-read" && typeof window.deskWaRead === "function") {
@@ -2291,6 +2698,8 @@
       if (t.matches("[data-dk-col]")) { D.columns[t.dataset.dkCol] = t.checked; try { localStorage.setItem("cmcg-desk-cols", JSON.stringify(D.columns)); } catch {} render(); return; }
       if (t.matches("[data-dk-sel]")) { if (t.checked) D.selected.add(t.dataset.dkSel); else D.selected.delete(t.dataset.dkSel); render(); return; }
       if (t.matches("[data-dk-daypick]")) { D.pop.note = popNote(); D.pop.day = t.value; D.pop.time = ""; render(); return; }
+      // Another message for this RDV: its own text, not the one changed for the previous choice.
+      if (t.matches("[data-dk-rdv-msg]") && D.pop) { D.pop.note = popNote(); D.pop.rdvMsg = t.value; D.pop.rdvText = undefined; D.pop.rdvEdit = false; render(); root().querySelector("[data-dk-rdv-msg]")?.focus(); return; }
       if (t.matches("[data-dk-assign]")) {
         const res = await deskApi(`/leads/${encodeURIComponent(t.dataset.dkAssign)}/assign`, { method: "POST", body: { agentId: t.value } });
         applyLead(res.lead); toast("Réattribué ✓"); await openDrawer(res.lead.id, { quiet: true }); await load(); return;
@@ -2366,6 +2775,19 @@
   window.addEventListener("hashchange", () => { if (window.location.hash.includes("view=desk")) { if (!panelActive()) showPanel("desk", false); load(); deepLink(); } });
   // Local agent app: refresh after a WhatsApp capture (quiet, never while typing).
   window.deskReload = () => load({ quiet: true });
+  // Local agent app: she is in one of the Desk's windows, or recording a voice message
+  // (the « nouveau prospect » window waits for her to finish).
+  window.deskBusy = () => Boolean(D.pop || D.voice || D.voiceBusy);
+  // Local agent app: a WhatsApp call was started from the « nouveau prospect » window. The
+  // status window of that prospect waits here, to note the result. False: not possible yet.
+  window.deskShowStatus = async (leadId) => {
+    if (!D.data || !byId().has(leadId)) await load({ quiet: true });
+    if (!D.data || !byId().has(leadId)) return false;
+    if (D.pop) return D.pop.leadId === leadId;
+    if (!panelActive()) showPanel("desk", false);
+    openPop(leadId, "pick", null);
+    return true;
+  };
   navigator.serviceWorker?.addEventListener?.("message", (event) => {
     const message = event.data || {};
     if (message.type === "cmcg-open" && String(message.url || "").includes("view=desk")) { window.location.hash = message.url.split("#")[1]; }

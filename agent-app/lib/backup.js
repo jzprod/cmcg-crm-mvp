@@ -117,6 +117,15 @@ function merge(state, data) {
     const known = new Set(state.quickMessages.map((item) => item.id));
     data.quickMessages.forEach((item) => { if (plain(item) && /^qm_[a-f0-9]{12}$/.test(String(item.id || "")) && !known.has(item.id)) { state.quickMessages.push(item); known.add(item.id); } });
   }
+  // The order each agent gave her messages, when this PC has none for her yet.
+  if (plain(data.quickOrder)) {
+    if (!plain(state.quickOrder)) state.quickOrder = {};
+    Object.keys(data.quickOrder).forEach((agent) => {
+      const ids = data.quickOrder[agent];
+      if (agent === "__proto__" || !ID_RE.test(agent) || !Array.isArray(ids) || Array.isArray(state.quickOrder[agent])) return;
+      state.quickOrder[agent] = [...new Set(ids.filter((id) => typeof id === "string" && /^[\w-]{1,80}$/.test(id)))].slice(0, 200);
+    });
+  }
   upsert(state.deskAppointments, rows.appointments, out.appointments);
   return out;
 }

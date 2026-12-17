@@ -158,6 +158,7 @@
       trendCard(agg),
       codeCard(agg),
       agentCard(agg),
+      callNowCard(),
       `<div class="ar-grid">${lostCard(agg)}${keysCard()}</div>`,
     ].join("");
     drawChart(agg);
@@ -314,6 +315,47 @@
         <td>${perf ? agentClosingBadge(perf) : "—"}</td></tr>`;
     }).join("");
     return `<article class="card ar-card"><div class="ar-card-head"><div><h3>By agent</h3><p class="ar-muted">Meta conversations are those of the ad sets assigned to the agent (each agent has her own WhatsApp number). First reply counts working hours only (11:00–20:00). "Right now" is the agent's live to-do list.</p></div></div><div class="table-wrap"><table class="ar-table"><thead><tr><th>Agent · laptop app</th><th>Meta conv.</th><th>New leads</th><th>App vs Meta</th><th>First reply</th><th>Calls logged</th><th>RDV</th><th>Visits</th><th>Registered</th><th>Right now</th><th>Closing score</th></tr></thead><tbody>${body || `<tr><td colspan="11" class="ar-muted">No agents yet.</td></tr>`}</tbody></table></div></article>`;
+  }
+
+  // ---------- "Call now" ranking (today) ----------
+  // When a new WhatsApp prospect arrives, the laptop app shows a "call now" window; each
+  // laptop sends its agents' answers (counts only). Ranked by the SHARE of new prospects
+  // called at once, not by their number: agents do not receive the same number of prospects.
+  // Same rule as the laptop app (agent-app/lib/alert.js rankingOf): equal shares, the one
+  // who called more of them at once is ahead.
+  function callNowRows(agents, today) {
+    const rows = agents.filter((agent) => agent.active && agent.callNow && agent.callNow.day === today).map((agent) => {
+      const c = agent.callNow;
+      const count = (value) => Math.max(0, Math.floor(Number(value) || 0));
+      return { name: agent.name, now: count(c.now), later: count(c.later), closed: count(c.closed), missed: count(c.missed), streak: count(c.streak), best: count(c.best), total: count(c.now) + count(c.later) + count(c.closed), at: c.at || "" };
+    });
+    const ahead = (a, b) => a.now * b.total > b.now * a.total || (a.now * b.total === b.now * a.total && a.now > b.now);
+    const ranked = rows.filter((row) => row.total > 0);
+    ranked.forEach((row) => {
+      row.rank = 1 + ranked.filter((other) => other !== row && ahead(other, row)).length;
+      // How many more prospects in a row she must call at once to be first (alone or shared).
+      row.toFirst = row.rank === 1 ? 0 : null;
+      for (let calls = 1; row.toFirst === null && calls <= 200; calls += 1) {
+        if (!ranked.some((other) => other !== row && ahead(other, { now: row.now + calls, total: row.total + calls }))) row.toFirst = calls;
+      }
+    });
+    ranked.sort((a, b) => a.rank - b.rank || b.now - a.now || a.name.localeCompare(b.name));
+    return { ranked, waiting: rows.filter((row) => row.total === 0) };
+  }
+  function callNowCard() {
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Casablanca" }).format(new Date());
+    const { ranked, waiting } = callNowRows(AR.data.agents, today);
+    const ever = AR.data.agents.some((agent) => agent.callNow);
+    const body = ranked.map((row) => {
+      const share = Math.round((row.now / row.total) * 100);
+      const first = row.rank === 1 ? "In first place" : row.toFirst ? `${row.toFirst} more in a row` : "Out of reach today";
+      return `<tr><td class="ar-rank">${row.rank}</td><td class="ar-name"><strong>${esc(row.name)}</strong></td>
+        <td><span class="ar-rate"><span class="ar-rate-bar" aria-hidden="true"><i style="width:${share}%"></i></span><strong>${share}%</strong></span><small>${number(row.now)} of ${number(row.total)} prospect${row.total === 1 ? "" : "s"}</small></td>
+        <td>${number(row.later)}</td><td>${number(row.closed)}</td><td>${number(row.missed)}</td>
+        <td>×${number(row.streak)}<small>best ×${number(row.best)}</small></td><td>${esc(first)}</td><td>${row.at ? esc(ago(row.at)) : "—"}</td></tr>`;
+    }).join("") + waiting.map((row) => `<tr><td class="ar-rank">—</td><td class="ar-name"><strong>${esc(row.name)}</strong></td><td colspan="2" class="ar-muted">No answer yet today</td><td>0</td><td>${number(row.missed)}</td><td>×${number(row.streak)}<small>best ×${number(row.best)}</small></td><td>—</td><td>${row.at ? esc(ago(row.at)) : "—"}</td></tr>`).join("");
+    const empty = ever ? "No agent has answered a \"call now\" window today yet." : "No data yet: the agents' laptops send it once they run the app version that has the \"call now\" window.";
+    return `<article class="card ar-card"><div class="ar-card-head"><div><h3>"Call now" ranking · today</h3><p class="ar-muted">When a new WhatsApp prospect arrives, the laptop app shows a "call now" window. Agents are ranked by the share of their new prospects they called at once (their first answer to the window), not by the number: they do not receive the same number of prospects. Equal shares: the one who called more of them at once is ahead. A window left unanswered counts neither for nor against. The agents see the same ranking in their app.</p></div></div><div class="table-wrap"><table class="ar-table"><thead><tr><th>#</th><th>Agent</th><th>Called at once</th><th>Put off ("Dans 5 min")</th><th>Closed</th><th>Unanswered windows</th><th>Series of "now"</th><th>To reach 1st place</th><th>Updated</th></tr></thead><tbody>${body || `<tr><td colspan="9" class="ar-muted">${empty}</td></tr>`}</tbody></table></div></article>`;
   }
 
   function lostCard(agg) {

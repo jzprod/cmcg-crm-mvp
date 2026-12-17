@@ -24,6 +24,7 @@ const Contacts = require("../agent-app/lib/contacts");
 const Auth = require("../agent-app/lib/auth");
 const Sync = require("../agent-app/lib/sync");
 const Backup = require("../agent-app/lib/backup");
+const Alert = require("../agent-app/lib/alert");
 const Leads = require("../leads");
 
 let sqlite = null;
@@ -297,6 +298,45 @@ test("App keys: shown once, stored hashed, revocable, refused for inactive agent
   assert.equal(AgentReports.agentForKey(state, second), null);
 });
 
+test("CRM: the « appeler maintenant » counts are kept per agent and day, counts only; every agent's rows of the day come back; a counts report does not erase them", () => {
+  const state = crmState();
+  const [souadAgent, wiamAgent] = state.agents;
+  const mine = { agentId: "ag_s", now: 5, later: 1, closed: 0, missed: 2, streak: 3, best: 2 };
+  const first = AgentReports.applyCallNow(state, souadAgent, { version: 1, day: "2026-12-16", agents: [mine] });
+  assert.equal(first.changed, true);
+  assert.deepEqual(first.ranking.map(({ at, ...row }) => row), [{ agentId: "ag_s", name: "Souad", now: 5, later: 1, closed: 0, missed: 2, streak: 3, best: 3 }], "the record is never below the series");
+  assert.ok(Number.isFinite(Date.parse(first.ranking[0].at)));
+  // The laptops ask often, to see the others' numbers: the same numbers are not stored again.
+  assert.equal(AgentReports.applyCallNow(state, souadAgent, { version: 1, day: "2026-12-16", agents: [mine] }).changed, false);
+  assert.equal(AgentReports.applyCallNow(state, souadAgent, { version: 1, day: "2026-12-16" }).changed, false, "only asking");
+  assert.equal(AgentReports.applyCallNow(state, wiamAgent, { version: 1, day: "2026-12-16", agents: [{ agentId: "ag_w", now: 3 }] }).changed, true);
+  assert.deepEqual(AgentReports.callNowRanking(state, "2026-12-16").map((row) => [row.name, row.now, row.later, row.streak]), [["Souad", 5, 1, 3], ["Wiam", 3, 0, 0]]);
+  // Another day: yesterday's numbers are not today's. An agent switched off is not ranked.
+  assert.deepEqual(AgentReports.applyCallNow(state, souadAgent, { version: 1, day: "2026-12-17", agents: [] }).ranking, []);
+  assert.deepEqual(AgentReports.applyCallNow(state, souadAgent, { version: 1, day: "2026-12-17", agents: [{ ...mine, now: 1, later: 0 }] }).ranking.map((row) => [row.name, row.now]), [["Souad", 1]]);
+  wiamAgent.active = false;
+  assert.deepEqual(AgentReports.callNowRanking(state, "2026-12-16"), []);
+  wiamAgent.active = true;
+
+  // Numbers and a day only; a key speaks for its own agents.
+  const refusedRank = (body, pattern) => assert.throws(() => AgentReports.applyCallNow(state, souadAgent, body), (error) => error instanceof AgentReports.ReportError && pattern.test(error.message), JSON.stringify(body));
+  refusedRank({ version: 2, day: "2026-12-16" }, /version/);
+  refusedRank({ version: 1, day: "16/12/2026" }, /date/);
+  refusedRank({ version: 1, day: "2026-12-16", agents: "x" }, /list/);
+  refusedRank({ version: 1, day: "2026-12-16", note: "x" }, /unexpected/);
+  refusedRank({ version: 1, day: "2026-12-16", agents: [{ ...mine, name: "Souad" }] }, /unexpected/);
+  refusedRank({ version: 1, day: "2026-12-16", agents: [{ ...mine, now: "beaucoup" }] }, /whole numbers/);
+  refusedRank({ version: 1, day: "2026-12-16", agents: [{ ...mine, later: -1 }] }, /whole numbers/);
+  refusedRank({ version: 1, day: "2026-12-16", agents: [{ ...mine, agentId: "ag_w" }] }, /inconnu/);
+  refusedRank({ version: 1, day: "2026-12-16", agents: Array.from({ length: 31 }, () => mine) }, /at most/);
+  assert.equal(state.agentReports.ag_s.callNow.now, 1, "a refused request changes nothing");
+
+  // The counts report of the laptop (sent apart, every 5 minutes) keeps them; the admin's page gets them.
+  AgentReports.applyReport(state, souadAgent, AgentReports.validateReport(state, baseReport(), []));
+  assert.deepEqual([state.agentReports.ag_s.callNow.day, state.agentReports.ag_s.callNow.now, state.agentReports.ag_s.app], ["2026-12-17", 1, "1.0.0"]);
+  assert.deepEqual(AgentReports.reportsView(state).agents.map((agent) => [agent.name, agent.callNow?.day || "", agent.callNow?.now ?? null]), [["Souad", "2026-12-17", 1], ["Wiam", "2026-12-16", 3]]);
+});
+
 // ---------------------------------------------------------------- the listener
 function fakeNotificationDb(file) {
   const db = new sqlite.DatabaseSync(file);
@@ -382,7 +422,16 @@ test("Built-in capture: frame validated, OCR positions of the x2 image brought b
 
 function startProcess(script, env, readyText) {
   // The app never writes its daily files into the real Documents folder during tests.
-  const sandbox = env.CMCG_AGENT_HOME ? { CMCG_AGENT_EXPORT_DIR: path.join(env.CMCG_AGENT_HOME, "exports"), CMCG_AGENT_HEADLESS: "1" } : {};
+  // Nor does it ever reach this PC: a test that says nothing about it still gets no real
+  // « appeler maintenant » window (it would sit on the screen of whoever works here, and
+  // their Space key would answer it), and no real WhatsApp opened, called, written to or
+  // read. Each goes to a file of the test's own folder instead.
+  const off = (name) => path.join(env.CMCG_AGENT_HOME, `unused-${name}.txt`);
+  const sandbox = env.CMCG_AGENT_HOME ? {
+    CMCG_AGENT_EXPORT_DIR: path.join(env.CMCG_AGENT_HOME, "exports"), CMCG_AGENT_HEADLESS: "1",
+    CMCG_AGENT_FAKE_ALERT: off("alert"), CMCG_AGENT_FAKE_WACALL: off("wacall"), CMCG_AGENT_FAKE_WASEND: off("wasend"),
+    CMCG_AGENT_FAKE_WAREAD: off("waread"), CMCG_AGENT_FAKE_CLIPBOARD: off("clipboard"),
+  } : {};
   const child = spawn(process.execPath, ["--no-warnings", script], { env: { ...process.env, ...sandbox, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`${path.basename(script)} start timed out`)), 10000);
@@ -516,17 +565,38 @@ test("End to end: laptop app captures, works locally behind a login and copies e
   assert.equal((await json(`${app}/api/agent/media/clipboard`, { method: "POST", body: { ids: [plan.id] } })).status, 403, "clipboard only from the app");
   assert.equal((await json(`${app}/api/agent/media/folder`, { method: "POST", headers: LOCAL, body: { path: "relative\\folder" } })).status, 400, "a full path only");
 
-  // A saved contact (name, no number) is heard and listed; the agent adds it with its number.
+  // Someone who writes under a name, without a number (a WhatsApp user name, or a contact
+  // saved in the phone): a prospect under that name, her number to ask for. Nothing can be
+  // dialled, and no « appeler maintenant » window comes up for her.
+  const savedFile = () => JSON.parse(fs.readFileSync(dataFile, "utf8"));
+  const windowsBefore = fs.existsSync(path.join(home, "unused-alert.txt")) ? fs.readFileSync(path.join(home, "unused-alert.txt"), "utf8") : "";
   fake.add(1, toastXml("Tante Fatima", "Bonjour A7, c'est pour ma fille"));
   const heardItem = await waitFor(async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data.heard.find((item) => item.who === "Tante Fatima"));
-  assert.ok(heardItem, "a saved contact appears in the listener log");
-  assert.deepEqual([heardItem.saved, heardItem.outcome, heardItem.code], [true, "saved", "A7"]);
-  assert.equal(JSON.parse(fs.readFileSync(dataFile, "utf8")).crmLeads.length, 2, "nothing created without a number");
+  assert.ok(heardItem, "a name-only message appears in the listener log");
+  assert.deepEqual([heardItem.saved, heardItem.outcome, heardItem.code], [true, "new-name", "A7"]);
+  assert.equal(savedFile().crmLeads.length, 3, "she is a prospect, under her WhatsApp name");
+  const named = savedFile().crmLeads.find((lead) => lead.id === heardItem.leadId);
+  assert.deepEqual([named.phone, named.waName, named.name, named.adCode, named.capture, named.status], ["", "Tante Fatima", "Tante Fatima", "A7", "listener", "new"]);
+  const namedView = (await json(`${app}/api/desk/leads/${named.id}`, { headers: LOCAL })).data.lead;
+  assert.deepEqual([namedView.phoneDisplay, namedView.waName, namedView.waPhone, namedView.callPhone], ["", "Tante Fatima", "", ""]);
+  assert.equal(fs.existsSync(path.join(home, "unused-alert.txt")) ? fs.readFileSync(path.join(home, "unused-alert.txt"), "utf8") : "", windowsBefore, "no call-now window for someone without a number");
+  for (const [route, extra] of [["wacall", {}], ["usb/call", {}], ["usb/call", { whatsapp: true }], ["usb/chat", {}], ["usb/location", {}], ["wasend", { text: "Bonjour" }], ["usb/message", { text: "Bonjour" }]]) {
+    const tried = await json(`${app}/api/agent/${route}`, { method: "POST", headers: LOCAL, body: { leadId: named.id, ...extra } });
+    assert.deepEqual([tried.status, tried.data.noNumber], [409, true], `${route}: nothing is tried without a number`);
+    assert.match(tried.data.error, /Pas encore de numéro/);
+  }
+  // She writes again: the same prospect, not a second one.
+  fake.add(1, toastXml("Tante Fatima", "Vous êtes ouverts le samedi ?"));
+  assert.ok(await waitFor(async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data.heard.filter((item) => item.who === "Tante Fatima").length === 2), "her second message was heard");
+  assert.equal(savedFile().crmLeads.length, 3, "one prospect for one name");
+  // The agent asks for the number and types it where the name stood.
   assert.equal((await json(`${app}/api/agent/heard/${heardItem.id}/add`, { method: "POST", headers: LOCAL, body: { phone: "12" } })).status, 400);
-  const addedSaved = await json(`${app}/api/agent/heard/${heardItem.id}/add`, { method: "POST", headers: LOCAL, body: { phone: "0655001122" } });
+  const addedSaved = await json(`${app}/api/desk/leads/${named.id}`, { method: "PATCH", headers: LOCAL, body: { phone: "0655001122", rev: namedView.rev } });
   assert.equal(addedSaved.status, 200, addedSaved.data.error);
-  const fatima = JSON.parse(fs.readFileSync(dataFile, "utf8")).crmLeads.find((lead) => lead.id === addedSaved.data.leadId);
+  assert.deepEqual([addedSaved.data.lead.id, addedSaved.data.lead.phoneDisplay !== "", addedSaved.data.lead.waPhone, addedSaved.data.lead.waName], [named.id, true, "212655001122", "Tante Fatima"]);
+  const fatima = savedFile().crmLeads.find((lead) => lead.id === named.id);
   assert.deepEqual([fatima.phone, fatima.name, fatima.adCode, fatima.capture], ["212655001122", "Tante Fatima", "A7", "listener"]);
+  assert.equal(savedFile().crmLeads.length, 3);
   assert.equal((await json(`${app}/api/agent/heard/h0unknown/add`, { method: "POST", headers: LOCAL, body: { phone: "0655001123" } })).status, 404);
 
   // One-click WhatsApp call (fake mode: no WhatsApp, no click): the number comes from
@@ -808,6 +878,24 @@ test("CRM: the detailed sync keeps the laptop's copies in the CRM's tables, neve
   const task = { id: "tsk_0123456789abcdef", leadId: lead.id, type: "callback", status: "open", dueAt: "2026-12-15T10:00:00.000Z" };
   const appt = { id: "rdv_0123456789abcdef", leadId: lead.id, status: "fixe", local: "2026-12-20T15:00", startAt: "2026-12-20T15:00:00.000Z" };
   const body = { version: 1, laptopId: "11111111-2222-3333-4444-555555555555", laptopName: "PC-SOUAD", app: "1.0.0", leads: [lead], tasks: [task], appointments: [appt, { ...appt, id: "rdv_fedcba9876543210", local: "demain" }] };
+  // A prospect known by her WhatsApp name (no number yet) is copied too; a second number and
+  // what each number serves are kept only when well formed.
+  {
+    const crm = crmState();
+    const pc = laptopState();
+    const named = Desk.createProspect(pc, { waName: "Salma Ben", name: "Salma Ben", channel: "WhatsApp" }, souad).lead;
+    const two = Desk.createProspect(pc, { phone: "0611223355", name: "Deux numéros" }, souad).lead;
+    Desk.editProspect(pc, two, { phone2: "0711223355", phoneUse: { wa: 2, call: 1 }, rev: two.rev }, souad);
+    const odd = { ...Desk.createProspect(pc, { phone: "0611223366" }, souad).lead, phone2: "abc", phoneUse: { wa: 2, call: 9 }, waName: "x".repeat(200) };
+    const none = { ...named, id: "lea_00000000000000aa", waName: "  " };
+    const done = AgentReports.applySync(crm, crm.agents.find((agent) => agent.id === "ag_s"), { version: 1, laptopId: "11111111-2222-3333-4444-555555555555", laptopName: "PC-SOUAD", app: "1.4.0", leads: [named, two, odd, none], tasks: [], appointments: [] });
+    assert.deepEqual([done.leads.created, done.leads.skipped], [3, 1], "neither a number nor a WhatsApp name: not a prospect");
+    const got = (id) => crm.crmLeads.find((lead) => lead.id === id);
+    assert.deepEqual([got(named.id).phone, got(named.id).waName, got(named.id).origin], ["", "Salma Ben", "laptop"]);
+    assert.deepEqual([got(two.id).phone2, got(two.id).phoneUse], ["212711223355", { wa: 2, call: 1 }]);
+    assert.deepEqual([got(odd.id).phone2, got(odd.id).phoneUse, got(odd.id).waName.length], [undefined, undefined, 80]);
+    assert.deepEqual([Desk.phoneFor(got(two.id), "wa"), Desk.phoneFor(got(two.id), "call")], ["212711223355", "212611223355"], "the CRM knows which number serves what");
+  }
   assert.throws(() => AgentReports.applySync(state, key, { ...body, version: 2 }), /version/);
   assert.throws(() => AgentReports.applySync(state, key, { ...body, laptopId: "x" }), /laptop/);
   assert.throws(() => AgentReports.applySync(state, key, { ...body, leads: Array(301).fill(lead) }), /at most/);
@@ -1168,6 +1256,7 @@ test("Quick messages: each agent keeps her own on the PC, one click sends it on 
     CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: path.join(dir, "none.db"), CMCG_AGENT_TEST_APP: "",
     CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"), CMCG_AGENT_FAKE_WASEND: sent,
     CMCG_AGENT_FAKE_ADB: path.join(dir, "adb.txt"), CMCG_AGENT_FAKE_ADB_DONE: "1",
+    CMCG_AGENT_FAKE_PICK: path.join(dir, "videos", "ailleurs.mp4"),
   }, "CMCG Agent");
   t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
   const app = `http://127.0.0.1:${port}`;
@@ -1198,7 +1287,22 @@ test("Quick messages: each agent keeps her own on the PC, one click sends it on 
   assert.equal((await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { label: "Plan", text: "", files: ["plan.jpg"] } })).status, 200);
   assert.equal((await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { label: "Vide", text: "", files: [] } })).status, 400);
   const plan = (await json(`${app}/api/agent/quick`, { headers: LOCAL })).data.messages.find((m) => m.label === "Plan");
-  await json(`${app}/api/agent/quick/${plan.id}`, { method: "DELETE", headers: LOCAL });
+  // Her order: by name until she arranges them, then as arranged (her ids and the centre's
+  // together), kept for her on this PC. A new message comes after those she placed.
+  const listed = await json(`${app}/api/agent/quick`, { headers: LOCAL });
+  assert.deepEqual([listed.data.messages.map((m) => m.label), listed.data.order], [["Localisation + plan", "Plan"], []]);
+  const arranged = await json(`${app}/api/agent/quick/order`, { method: "POST", headers: LOCAL, body: { ids: ["confirmation_rdv", plan.id, "premier_message", message.id, plan.id, "../x", {}] } });
+  assert.equal(arranged.status, 200, arranged.data.error);
+  assert.deepEqual(arranged.data.messages.map((m) => m.label), ["Plan", "Localisation + plan"]);
+  assert.deepEqual(arranged.data.order, ["confirmation_rdv", plan.id, "premier_message", message.id], "ids only, once each");
+  const added = await json(`${app}/api/agent/quick`, { method: "POST", headers: LOCAL, body: { label: "Avant tout", text: "x" } });
+  assert.deepEqual(added.data.messages.map((m) => m.label), ["Plan", "Localisation + plan", "Avant tout"], "not placed yet: after the others");
+  assert.deepEqual((await json(`${app}/api/agent/quick`, { headers: LOCAL })).data.order, arranged.data.order, "kept");
+  assert.equal((await json(`${app}/api/agent/quick/order`, { method: "POST", headers: LOCAL, body: { ids: "x" } })).status, 400);
+  assert.equal((await json(`${app}/api/agent/quick/order`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { ids: [] } })).status, 401, "behind the login");
+  await json(`${app}/api/agent/quick/${added.data.messages[2].id}`, { method: "DELETE", headers: LOCAL });
+  const afterDelete = await json(`${app}/api/agent/quick/${plan.id}`, { method: "DELETE", headers: LOCAL });
+  assert.deepEqual(afterDelete.data.order, ["confirmation_rdv", "premier_message", message.id], "a deleted message leaves the order");
 
   // The phone on the USB cable (a pretend one here): its position and its voice message are
   // written in the history once the phone sent them, on the prospect they were started for.
@@ -1218,13 +1322,412 @@ test("Quick messages: each agent keeps her own on the PC, one click sends it on 
   assert.equal((await json(`${app}/api/agent/usb/hangup`, { method: "POST", headers: LOCAL, body: {} })).data.ok, true);
   assert.equal((await json(`${app}/api/agent/usb/location`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { leadId: lead.id } })).status, 401, "behind the login");
 
+  // The location video: a file of this PC, linked by its path. The component « Vidéo de
+  // localisation » sends that file with the message; not linked or gone, nothing leaves.
+  const videos = path.join(dir, "videos");
+  fs.mkdirSync(videos);
+  const film = path.join(videos, "acces-centre.mp4");
+  fs.writeFileSync(film, "video");
+  fs.writeFileSync(path.join(videos, "notes.txt"), "x");
+  const link = (body, headers = LOCAL) => json(`${app}/api/agent/location-video`, { method: "POST", headers, body });
+  const sendVideo = (extra = {}) => json(`${app}/api/agent/wasend`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, template: "perso", label: "Vidéo", text: "Voici la vidéo.", locationVideo: true, ...extra } });
+  const lastSent = () => JSON.parse(fs.readFileSync(sent, "utf8").trim().split("\n").pop());
+  const untouched = fs.readFileSync(sent, "utf8");
+  const refused = await sendVideo();
+  assert.equal(refused.status, 409);
+  assert.match(refused.data.error, /reliée à aucun fichier/);
+  assert.equal(fs.readFileSync(sent, "utf8"), untouched, "not linked: nothing leaves, not even the text");
+  assert.equal((await link({ path: "videos\\acces-centre.mp4" })).status, 400, "a full path only");
+  assert.equal((await link({ path: path.join(videos, "absent.mp4") })).status, 400, "a file that exists");
+  assert.equal((await link({ path: path.join(videos, "notes.txt") })).status, 400, "a video only");
+  assert.equal((await link({ path: videos })).status, 400, "a file, not a folder");
+  assert.equal((await link({ path: film }, { "X-CMCG-Desk": "1" })).status, 401, "behind the login");
+  const linked = await link({ path: `"${film}"` }); // as the Explorer's « Copy as path » gives it
+  assert.equal(linked.status, 200, linked.data.error);
+  assert.deepEqual([linked.data.locationVideo.name, linked.data.locationVideo.missing, linked.data.locationVideo.path], ["acces-centre.mp4", false, film]);
+  assert.equal((await json(`${app}/api/agent/status`, { headers: LOCAL })).data.locationVideo.path, film, "the screens know it");
+  const withVideo = await sendVideo();
+  assert.equal(withVideo.data.sent, true, withVideo.data.error);
+  assert.deepEqual([lastSent().text, lastSent().files], ["Voici la vidéo.", ["acces-centre.mp4"]]);
+  assert.equal((await sendVideo({ text: "" })).data.sent, true, "the video alone is a message");
+  assert.deepEqual([lastSent().text, lastSent().files], ["", ["acces-centre.mp4"]]);
+  fs.renameSync(film, path.join(videos, "ailleurs.mp4"));
+  const gone = await sendVideo();
+  assert.equal(gone.status, 409);
+  assert.match(gone.data.error, /introuvable/);
+  assert.equal((await json(`${app}/api/agent/status`, { headers: LOCAL })).data.locationVideo.missing, true);
+  // Chosen in Windows' own file window (a pretend one here); "" unlinks.
+  const picked = await link({ pick: true });
+  assert.equal(picked.data.locationVideo.name, "ailleurs.mp4", picked.data.error);
+  assert.equal((await sendVideo()).data.sent, true);
+  assert.equal((await link({ path: "" })).data.locationVideo, null);
+  assert.equal((await sendVideo()).status, 409);
+
+  // The same message through the phone on the USB cable (a pretend one here): the text goes
+  // in WhatsApp's own link, the file is copied from this PC to the phone, the history says « phone ».
+  await link({ path: path.join(videos, "ailleurs.mp4") });
+  const phoneLog = () => fs.readFileSync(path.join(dir, "adb.txt"), "utf8");
+  const byPhone = await json(`${app}/api/agent/usb/message`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, template: "perso", label: "Vidéo", text: "Bonjour Nora (vidéo) & à demain !", locationVideo: true } });
+  assert.equal(byPhone.status, 200, byPhone.data.error);
+  assert.deepEqual([byPhone.data.sent, byPhone.data.text, byPhone.data.files], [true, true, 1]);
+  assert.match(phoneLog(), /am start -a android\.intent\.action\.VIEW -d 'https:\/\/wa\.me\/212612345680\?text=Bonjour%20Nora%20%28vid%C3%A9o%29%20%26%20%C3%A0%20demain%20%21'/, "nothing in the text can be read as a command by the phone");
+  assert.match(phoneLog(), /push .*ailleurs\.mp4 \/sdcard\/CMCG-Agent\/[a-f0-9]{8}\/ailleurs\.mp4/);
+  const phoneTap = lastTap(byPhone.data);
+  assert.deepEqual([phoneTap.template, phoneTap.label, phoneTap.via, phoneTap.auto.files], ["perso", "Vidéo", "phone", 1]);
+  assert.equal(fs.readFileSync(sent, "utf8").includes("Bonjour Nora (vidéo)"), false, "WhatsApp on the PC was not used");
+  assert.equal((await json(`${app}/api/agent/usb/message`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, text: "" } })).status, 400, "nothing to send");
+  assert.equal((await json(`${app}/api/agent/usb/message`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { leadId: lead.id, text: "x" } })).status, 401, "behind the login");
+  await link({ path: "" });
+  assert.equal((await json(`${app}/api/agent/usb/message`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, text: "x", locationVideo: true } })).status, 409, "no video linked: nothing leaves by the phone either");
+  // « Discussion » with the phone on: the chat opens on the phone and nothing is typed or touched.
+  const untilChat = phoneLog().length;
+  const chat = await json(`${app}/api/agent/usb/chat`, { method: "POST", headers: LOCAL, body: { leadId: lead.id } });
+  assert.equal(chat.data.ok, true, chat.data.error || chat.data.message);
+  const asked = phoneLog().slice(untilChat);
+  assert.match(asked, /am start -a android\.intent\.action\.VIEW -d https:\/\/wa\.me\/212612345680\n/);
+  assert.doesNotMatch(asked, /text=|input tap|input text|push /, "opened, and that is all");
+  assert.equal((await json(`${app}/api/agent/usb/chat`, { method: "POST", headers: LOCAL, body: { leadId: "nobody" } })).status, 404);
+  assert.equal((await json(`${app}/api/agent/usb/chat`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { leadId: lead.id } })).status, 401, "behind the login");
+  // Two numbers: WhatsApp (discussion, call, message) goes to the number assigned to WhatsApp,
+  // a normal call to the number assigned to calls. WhatsApp on this PC follows the same rule.
+  const beforeTwo = (await json(`${app}/api/desk/leads/${lead.id}`, { headers: LOCAL })).data.lead;
+  const two = await json(`${app}/api/desk/leads/${lead.id}`, { method: "PATCH", headers: LOCAL, body: { phone2: "07 00 99 88 77", phoneUse: { wa: 2, call: 1 }, rev: beforeTwo.rev } });
+  assert.equal(two.status, 200, two.data.error);
+  assert.deepEqual([two.data.lead.waPhone, two.data.lead.callPhone, two.data.lead.phoneUse], ["212700998877", "212612345680", { wa: 2, call: 1 }]);
+  const untilTwo = phoneLog().length;
+  for (const body of [{ whatsapp: true }, {}]) {
+    const rang = await json(`${app}/api/agent/usb/call`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, ...body } });
+    assert.equal(rang.data.ok, true, rang.data.error || rang.data.message);
+  }
+  assert.equal((await json(`${app}/api/agent/usb/chat`, { method: "POST", headers: LOCAL, body: { leadId: lead.id } })).data.ok, true);
+  assert.equal((await json(`${app}/api/agent/usb/message`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, text: "Bonjour" } })).data.sent, true);
+  const byUse = phoneLog().slice(untilTwo);
+  assert.match(byUse, /-d tel:\+212612345680\n/, "the normal call: the number for calls");
+  assert.doesNotMatch(byUse, /tel:\+212700998877/);
+  assert.equal((byUse.match(/wa\.me\/212700998877/g) || []).length >= 3, true, "WhatsApp call, discussion and message: the WhatsApp number");
+  assert.doesNotMatch(byUse, /wa\.me\/212612345680/, "never the other number");
+  const pcSent = fs.readFileSync(sent, "utf8").length;
+  assert.equal((await json(`${app}/api/agent/wasend`, { method: "POST", headers: LOCAL, body: { leadId: lead.id, text: "Bonjour du PC" } })).data.sent, true);
+  assert.equal(JSON.parse(fs.readFileSync(sent, "utf8").slice(pcSent).trim()).phone, "212700998877", "WhatsApp on the PC too");
+  // Messages leave through the phone unless this PC was switched back to WhatsApp on the PC: kept, and told to the screens.
+  const screens = async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data.usbMessages;
+  assert.equal(await screens(), true);
+  assert.equal((await json(`${app}/api/agent/usb/messages`, { method: "POST", headers: LOCAL, body: { on: false } })).data.on, false);
+  assert.equal(await screens(), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).usbMessages, false, "kept on this PC");
+  assert.equal((await json(`${app}/api/agent/usb/messages`, { method: "POST", headers: LOCAL, body: { on: true } })).data.on, true);
+  assert.equal((await json(`${app}/api/agent/usb/messages`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { on: false } })).status, 401, "behind the login");
+
   // Saved in the PC's data, so in its backups; an import brings back what is missing.
   const backup = Backup.backupOf(JSON.parse(fs.readFileSync(path.join(home, "data", "agent-data.json"), "utf8")));
   assert.equal(backup.quickMessages.length, 1);
   const other = { crmLeads: [] };
   Backup.merge(other, backup);
   assert.equal(other.quickMessages.length, 1);
+  const [orderOf] = Object.keys(backup.quickOrder);
+  assert.deepEqual(other.quickOrder[orderOf], ["confirmation_rdv", "premier_message", message.id], "her order comes back with her messages");
+  const keeps = { crmLeads: [], quickOrder: { [orderOf]: ["premier_message"] } };
+  Backup.merge(keeps, { ...backup, quickOrder: JSON.parse(JSON.stringify(backup.quickOrder).replace(/}$/, ',"__proto__":["x"],"bad key!":["y"],"ag_other":["ok","../no",3,"ok"]}')) });
+  assert.deepEqual(keeps.quickOrder, { [orderOf]: ["premier_message"], ag_other: ["ok"] }, "the order already on this PC stays; nothing odd comes in");
   assert.equal((await json(`${app}/api/agent/quick/${message.id}`, { method: "DELETE", headers: LOCAL })).data.messages.length, 0);
+});
+
+test("New prospect window: a new WhatsApp prospect brings it up; Space calls on WhatsApp through the phone, the history says so; closed or switched off, nobody is called; her series and its sound", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-alert-"));
+  const wpn = path.join(dir, "wpndatabase.db");
+  const fake = fakeNotificationDb(wpn);
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: CODES, programs: [], desk: {}, reportEveryMinutes: 5, usbCalls: true }));
+  const windows = path.join(dir, "alert.txt"); // what the window would show (a pretend one here)
+  const sale = path.join(dir, "sale.mp3");     // a sound file of this PC, "chosen" in Windows' own window
+  fs.writeFileSync(sale, "a sound");
+  const phone = path.join(dir, "adb.txt");     // what the phone on the USB cable is asked (a pretend one too)
+  const port = await freePort();
+  const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: wpn, CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"),
+    CMCG_AGENT_FAKE_ALERT: windows, CMCG_AGENT_FAKE_ADB: phone, CMCG_AGENT_FAKE_ADB_DONE: "1", CMCG_AGENT_FAKE_PICK: sale,
+  }, "CMCG Agent");
+  t.after(() => { child.kill(); fake.db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  assert.equal(init.status, 200, init.data.error);
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  const dataFile = path.join(home, "data", "agent-data.json");
+  const leadOf = (number) => { try { return JSON.parse(fs.readFileSync(dataFile, "utf8")).crmLeads.find((lead) => lead.phone === number) || null; } catch { return null; } };
+  const shown = () => { try { return fs.readFileSync(windows, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; } };
+  const asked = () => { try { return fs.readFileSync(phone, "utf8"); } catch { return ""; } };
+  const answer = (text) => fs.writeFileSync(`${windows}.answer`, text);
+  const status = async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data;
+  assert.equal((await status()).alert.on, true, "on unless switched off");
+  assert.deepEqual((await status()).alert.sound, { kind: "builtin", name: "", path: "", missing: false }, "the app's own sound; where it is on the disk stays in the app");
+  const series = async () => { const { streak, best, now, closed } = (await status()).alert.stats; return [streak, best, now, closed]; };
+  assert.deepEqual(await series(), [0, 0, 0, 0]);
+
+  // A new number writes: the window, with who it is; she presses Space: WhatsApp opens on the phone for that number.
+  answer("call:space");
+  fake.add(1, toastXml("+212 6 61-223344", "Bonjour, je veux des infos. Ref: B3"));
+  const called = await waitFor(() => (asked().includes("https://wa.me/212661223344") && leadOf("212661223344")?.lastTapAt ? leadOf("212661223344") : null), 20000); // the listener reads every 4 s
+  assert.ok(called, "the phone was asked to open WhatsApp for the new prospect");
+  assert.equal(shown().length, 1);
+  assert.deepEqual([shown()[0].name, shown()[0].sub, shown()[0].quote, shown()[0].note], ["06 61 22 33 44", "WhatsApp · code pub B3", "« Bonjour, je veux des infos. Ref: B3 »", ""]);
+  const tap = called.history.filter((item) => item.type === "tap").pop();
+  assert.deepEqual([tap.channel, tap.via], ["call", "whatsapp"], "a WhatsApp call started, in the history; its result is still hers to note");
+  assert.equal(called.status, "new", "a call started is not a result");
+  const told = (await status()).events.find((event) => event.type === "alert-call");
+  assert.deepEqual([told.leadId, told.ok, told.usb], [called.id, true, true], "the app is told: the status window waits there");
+  assert.deepEqual([shown()[0].streakText, shown()[0].sinceSec < 60, path.basename(shown()[0].sound), path.basename(shown()[0].winSound)], ["Série à lancer", true, "nouveau-prospect.wav", "bravo.wav"]);
+  assert.deepEqual(await series(), [1, 1, 1, 0], "« maintenant » : her series starts");
+
+  // The same person writes again, then another new number that she closes: nobody else is called.
+  answer("close");
+  fake.add(1, toastXml("+212 6 61-223344", "Vous êtes là ?"));
+  fake.add(1, toastXml("+212 6 61-998877", "Bonjour"));
+  assert.ok(await waitFor(() => shown().length === 2, 45000), "the second new prospect has its window (once she can be on the call she has just started)");
+  assert.deepEqual([shown()[1].name, shown()[1].streakText, shown()[1].lose], ["06 61 99 88 77", "Série ×1", "« Dans 5 min » ou « Fermer » remet la série à zéro"]);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(asked().includes("212661998877"), false, "closed: no call");
+  assert.equal(leadOf("212661998877").lastTapAt || "", "");
+  assert.deepEqual(await series(), [0, 1, 1, 1], "« Fermer » : the series is back to zero, the record stays");
+
+  // The try of the settings: the window, and nobody called whatever is answered.
+  answer("call:click");
+  const before = asked();
+  const tried = await json(`${app}/api/agent/alert/test`, { method: "POST", headers: LOCAL, body: {} });
+  assert.deepEqual([tried.status, tried.data.answer], [200, "call:click"]);
+  assert.deepEqual([shown().length, shown()[2].note, shown()[2].name], [3, "ESSAI : aucun appel ne part", "Prospect d'essai"]);
+  assert.equal(asked(), before, "the try calls nobody");
+  assert.deepEqual(await series(), [0, 1, 1, 1], "and counts nothing");
+
+  // Its sound: a file of this PC chosen in Windows' own window, none, the app's own again.
+  const sound = (body, headers = LOCAL) => json(`${app}/api/agent/alert/sound`, { method: "POST", headers, body });
+  const picked = await sound({ pick: true });
+  assert.deepEqual([picked.status, picked.data.sound], [200, { kind: "file", name: "sale.mp3", path: sale, missing: false }]);
+  const tryIt = async () => { await json(`${app}/api/agent/alert/test`, { method: "POST", headers: LOCAL, body: {} }); return shown().pop(); };
+  assert.equal((await tryIt()).sound, sale, "the window plays that file");
+  assert.equal(JSON.parse(fs.readFileSync(dataFile, "utf8")).alertSound, sale, "kept for the next start");
+  for (const bad of ["sale.mp3", path.join(dir, "nothing.mp3"), dataFile]) assert.equal((await sound({ path: bad })).status, 400, bad);
+  assert.equal((await status()).alert.sound.path, sale, "a refused file changes nothing");
+  assert.deepEqual([(await sound({ none: true })).data.sound.kind, (await tryIt()).sound, (await tryIt()).winSound], ["none", "", ""]);
+  assert.deepEqual([(await sound({ builtin: true })).data.sound.kind, path.basename((await tryIt()).sound)], ["builtin", "nouveau-prospect.wav"]);
+  assert.equal((await sound({ none: true }, { "X-CMCG-Desk": "1" })).status, 401, "behind the login");
+  const windowsSoFar = shown().length;
+
+  // Switched off in the settings: a new prospect is captured as before, without the window.
+  const off = await json(`${app}/api/agent/alert`, { method: "POST", headers: LOCAL, body: { on: false } });
+  assert.deepEqual([off.status, off.data.on, (await status()).alert.on], [200, false, false]);
+  fake.add(1, toastXml("+212 6 61-554433", "Salam"));
+  assert.ok(await waitFor(() => leadOf("212661554433"), 20000));
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal(shown().length, windowsSoFar, "no window while it is off");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).newLeadAlert, false, "kept for the next start");
+  assert.equal((await json(`${app}/api/agent/alert`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { on: true } })).status, 401, "behind the login");
+  assert.equal((await json(`${app}/api/agent/alert/test`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: {} })).status, 401, "behind the login");
+
+  // Old discussions imported from the whole WhatsApp list: no window, they are not new prospects.
+  assert.equal((await json(`${app}/api/agent/alert`, { method: "POST", headers: LOCAL, body: { on: true } })).data.on, true);
+  const oldList = await json(`${app}/api/capture/import`, { method: "POST", headers: LOCAL, body: { kind: "old_chat", rows: [{ phone: "0661000001", name: "Ancienne" }, { name: "Sans Numero" }] } });
+  assert.deepEqual([oldList.status, oldList.data.created], [200, 2], oldList.data.error);
+  assert.deepEqual([leadOf("212661000001").archived, leadOf("212661000001").status], [true, "contacted"]);
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal(shown().length, windowsSoFar, "importing old discussions brings no window up");
+  // One of them writes while the app listens: now she is a new prospect, and the window comes up for her.
+  answer("close");
+  fake.add(1, toastXml("+212 6 61-000001", "Bonjour, c'est encore possible ?"));
+  const woken = await waitFor(() => (leadOf("212661000001")?.status === "new" && shown().length === windowsSoFar + 1 ? leadOf("212661000001") : null), 20000);
+  assert.ok(woken, "an old discussion who writes is a new prospect, with its window");
+  assert.deepEqual([woken.archived, woken.firstMessage, shown().at(-1).name], [false, "Bonjour, c'est encore possible ?", "Ancienne"]);
+  // The other one has no number: when she writes she is a new prospect too, without a window (nothing to dial).
+  fake.add(1, toastXml("Sans Numero", "Salam, les prix ?"));
+  const nameless = () => JSON.parse(fs.readFileSync(dataFile, "utf8")).crmLeads.find((lead) => lead.waName === "Sans Numero");
+  assert.ok(await waitFor(() => (nameless()?.status === "new" ? nameless() : null), 20000), "woken by her name");
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal(shown().length, windowsSoFar + 1, "no window without a number");
+});
+
+test("Callback window: a callback whose hour has come brings it up; a delay moves the callback, the buttons call through the phone, closed or switched off nobody is called", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-callback-"));
+  const wpn = path.join(dir, "wpndatabase.db");
+  const fake = fakeNotificationDb(wpn);
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: CODES, programs: [], desk: {}, reportEveryMinutes: 5, usbCalls: true }));
+  const windows = path.join(dir, "alert.txt"); // what the window would show (a pretend one here)
+  const phone = path.join(dir, "adb.txt");     // what the phone on the USB cable is asked (a pretend one too)
+  const port = await freePort();
+  const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: wpn, CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"),
+    CMCG_AGENT_FAKE_ALERT: windows, CMCG_AGENT_FAKE_ADB: phone, CMCG_AGENT_FAKE_ADB_DONE: "1", CMCG_AGENT_CALLBACK_SCAN_MS: "300",
+  }, "CMCG Agent");
+  t.after(() => { child.kill(); fake.db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  assert.equal(init.status, 200, init.data.error);
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  const dataFile = path.join(home, "data", "agent-data.json");
+  const data = () => { try { return JSON.parse(fs.readFileSync(dataFile, "utf8")); } catch { return { crmLeads: [], deskTasks: [] }; } };
+  const leadOf = (id) => data().crmLeads.find((lead) => lead.id === id) || null;
+  const taskOf = (id) => data().deskTasks.find((task) => task.leadId === id && task.type === "callback") || null;
+  const shown = () => { try { return fs.readFileSync(windows, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; } };
+  const asked = () => { try { return fs.readFileSync(phone, "utf8"); } catch { return ""; } };
+  const answer = (text) => fs.writeFileSync(`${windows}.answer`, text);
+  const status = async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data;
+  const add = async (number, name) => { const made = await json(`${app}/api/desk/leads`, { method: "POST", headers: LOCAL, body: { phone: number, name } }); assert.equal(made.status, 201, made.data.error); return made.data.lead; };
+  // « À rappeler » at a chosen hour (this very minute unless said otherwise).
+  const program = async (lead, { inMin = 0, note = "" } = {}) => {
+    const done = await json(`${app}/api/desk/leads/${lead.id}/action`, { method: "POST", headers: LOCAL, body: { action: "callback", at: Desk.casaLocal(Date.now() + inMin * 60 * 1000), note } });
+    assert.equal(done.status, 200, done.data.error);
+  };
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  assert.deepEqual((await status()).alert.callback, { on: true }, "on unless switched off");
+
+  // A callback for later: nothing yet. One for now: the window, with who, the hour and her note.
+  const later = await add("0661000001", "Plus tard");
+  await program(later, { inMin: 10 });
+  const karim = await add("0661223344", "Karim");
+  answer("later:10");
+  await program(karim, { note: "Il veut les prix" });
+  const firstDue = taskOf(karim.id).dueAt;
+  assert.ok(await waitFor(() => shown().length === 1 && taskOf(karim.id).dueAt !== firstDue, 8000), "the window, and its delay written down");
+  const [view] = shown();
+  assert.deepEqual([view.theme, view.badge, view.name, view.sub, view.quote, view.call, view.callSub, view.alt, path.basename(view.sound)],
+    ["callback", "C'EST L'HEURE DE RAPPELER", "Karim", "06 61 22 33 44", "Votre note : « Il veut les prix »", "Rappeler maintenant", "Appel WhatsApp par le téléphone", "Plutôt un appel normal (carte SIM)", "rappel.wav"]);
+  assert.equal(view.ago, `Prévu à ${Desk.casaTime(firstDue)} · depuis`);
+  // « Dans 10 min » : the callback itself moved by 10 minutes, its history says from where, nobody was called.
+  const moved = taskOf(karim.id);
+  const delay = (Date.parse(moved.dueAt) - Date.now()) / 60000;
+  assert.ok(delay > 8.9 && delay <= 10.6, `about 10 minutes from now (${delay})`);
+  assert.deepEqual([moved.status, moved.snoozed, moved.history.at(-1).type, moved.history.at(-1).from, moved.history.at(-1).note], ["open", 1, "snooze", firstDue, "Reporté de 10 min depuis la fenêtre de rappel"]);
+  assert.deepEqual([leadOf(karim.id).callbackAt, leadOf(karim.id).status, asked()], [Desk.casaLocal(moved.dueAt), "callback", ""]);
+  const told = (await status()).events.find((event) => event.type === "callback-later");
+  assert.deepEqual([told.leadId, told.minutes, told.time], [karim.id, 10, Desk.casaTime(moved.dueAt)], "the app says until when");
+  await pause(1200);
+  assert.equal(shown().length, 1, "no window before the new hour, and none for the callback of later");
+
+  // « Fermer » : the callback stays as it is, in her list, and the window does not come back for that hour.
+  const nadia = await add("0661998877", "Nadia");
+  answer("close");
+  await program(nadia);
+  assert.ok(await waitFor(() => shown().length === 2, 8000));
+  await pause(1200);
+  assert.deepEqual([shown().length, taskOf(nadia.id).status, taskOf(nadia.id).snoozed || 0, asked()], [2, "open", 0, ""]);
+  // The small Windows reminder of the app is not shown on top of the window, for the same hour.
+  const reminders = async () => (await json(`${app}/api/agent/reminders`, { headers: LOCAL })).data.reminders;
+  assert.deepEqual((await reminders()).filter((item) => item.kind === "due"), []);
+
+  // The try of the settings: the window, and whatever is answered nobody is called and no callback moves.
+  answer("later:30");
+  const tasksBefore = JSON.stringify(data().deskTasks);
+  const tried = await json(`${app}/api/agent/alert/callback/test`, { method: "POST", headers: LOCAL, body: {} });
+  assert.deepEqual([tried.status, tried.data.answer], [200, "later:30"]);
+  assert.deepEqual([shown().length, shown()[2].theme, shown()[2].note, shown()[2].name], [3, "callback", "ESSAI : aucun appel ne part, rien n'est reporté", "Prospect d'essai"]);
+  assert.deepEqual([JSON.stringify(data().deskTasks), asked()], [tasksBefore, ""]);
+
+  // Switched off in the settings: no window; the app's small reminder says it, as before.
+  const off = await json(`${app}/api/agent/alert/callback`, { method: "POST", headers: LOCAL, body: { on: false } });
+  assert.deepEqual([off.status, off.data.on, (await status()).alert.callback.on, (await status()).alert.on], [200, false, false, true]);
+  const omar = await add("0661554433", "Omar");
+  await program(omar);
+  await pause(1200);
+  assert.equal(shown().length, 3, "no window while it is off");
+  assert.deepEqual((await reminders()).filter((item) => item.kind === "due").map((item) => item.leadId), [omar.id]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).callbackAlert, false, "kept for the next start");
+  assert.equal((await json(`${app}/api/agent/alert/callback`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { on: true } })).status, 401, "behind the login");
+  assert.equal((await json(`${app}/api/agent/alert/callback/test`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: {} })).status, 401, "behind the login");
+  // Omar's callback was said by the small reminder: once on again, his window is still due (under 2 hours).
+  answer("call:alt");
+  assert.equal((await json(`${app}/api/agent/alert/callback`, { method: "POST", headers: LOCAL, body: { on: true } })).data.on, true);
+
+  // The small button: a normal call by the phone's SIM card, in the history as a call started, not as a result.
+  assert.ok(await waitFor(() => asked().includes("tel:+212661554433") && leadOf(omar.id)?.lastTapAt, 8000), "the phone was asked to dial");
+  assert.equal(shown()[3].name, "Omar");
+  const dialled = leadOf(omar.id).history.filter((item) => item.type === "tap").pop();
+  assert.deepEqual([dialled.channel, dialled.via || ""], ["call", ""]);
+  assert.deepEqual([taskOf(omar.id).status, leadOf(omar.id).status], ["open", "callback"], "a call started is not a result: hers to note");
+  const rang = (await status()).events.filter((event) => event.type === "alert-call").pop();
+  assert.deepEqual([rang.leadId, rang.ok, rang.callback, rang.sim], [omar.id, true, true, true], "the app is told: the status window waits there");
+  await pause(1200);
+  assert.equal(shown().length, 4, "answered for that hour: no second window");
+
+  // Her last call to this prospect was a normal one: the big button says so, and the small one is WhatsApp.
+  const sara = await add("0661776655", "Sara");
+  assert.equal((await json(`${app}/api/desk/leads/${sara.id}/tap`, { method: "POST", headers: LOCAL, body: { channel: "call" } })).status, 200);
+  await program(sara);
+  assert.ok(await waitFor(() => asked().includes("https://wa.me/212661776655"), 45000), "WhatsApp asked on the phone (once she can be on the call she has just started)");
+  assert.deepEqual([shown()[4].name, shown()[4].callSub, shown()[4].alt], ["Sara", "Appel normal par le téléphone", "Plutôt un appel WhatsApp"]);
+  const whats = await waitFor(() => { const tap = leadOf(sara.id).history.filter((item) => item.type === "tap").pop(); return tap.via === "whatsapp" ? tap : null; }, 8000);
+  assert.deepEqual([whats.channel, whats.via], ["call", "whatsapp"]);
+});
+
+test("Ranking: a laptop tells the CRM its agents' counts, gets every agent's back, and says what it takes to reach the 1st place; the admin sees it in the CRM", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-rank-"));
+  const crmFile = path.join(dir, "crm.json");
+  fs.writeFileSync(crmFile, JSON.stringify(crmState()));
+  const children = [];
+  const wpn = path.join(dir, "wpndatabase.db");
+  const fake = fakeNotificationDb(wpn);
+  t.after(() => { children.forEach((child) => child.kill()); fake.db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const crmPort = await freePort();
+  children.push(await startProcess(path.join(__dirname, "..", "server.js"), {
+    PORT: String(crmPort), CRM_DATA_FILE: crmFile, CRM_USER: "admin", CRM_PASSWORD: "admin-secret",
+    DB_HOST: "", DB_USER: "", DB_PASSWORD: "", DB_NAME: "", SALES_DESK_DISABLED: "",
+  }, "CMCG CRM running"));
+  const crm = `http://127.0.0.1:${crmPort}`;
+  const keyFor = async (agentId) => { const made = await json(`${crm}/api/agent-app-keys`, { method: "POST", headers: { ...ADMIN, "X-CMCG-Desk": "1" }, body: { agentId } }); assert.equal(made.status, 201, made.data.error); return made.data.key; };
+  const keyS = await keyFor("ag_s");
+  const keyW = await keyFor("ag_w");
+  const today = Alert.dayOf(Date.now());
+  const tell = (key, body) => json(`${crm}/api/agent-app/ranking`, { method: "POST", headers: key ? { Authorization: `Bearer ${key}` } : {}, body });
+
+  // Wiam's laptop: 3 new prospects today, all called at once.
+  const wiam = await tell(keyW, { version: 1, day: today, agents: [{ agentId: "ag_w", now: 3, later: 0, closed: 0, missed: 0, streak: 3, best: 3 }] });
+  assert.deepEqual([wiam.status, wiam.data.day, wiam.data.ranking.map((row) => [row.name, row.now]), "changed" in wiam.data], [200, today, [["Wiam", 3]], false]);
+  assert.equal((await tell("", { version: 1, day: today })).status, 401, "the laptop's key is needed");
+  assert.equal((await tell(keyS, { version: 1, day: today, agents: [{ agentId: "ag_w", now: 9 }] })).status, 403, "a key speaks for its own agents");
+  assert.equal((await tell(keyS, { version: 1, day: today, agents: [{ agentId: "ag_s", now: 1, phone: "0612345678" }] })).status, 400, "counts only");
+
+  // Souad's laptop starts: it knows Wiam's numbers from the CRM, and says what it takes.
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: crm, key: keyS, agent: { id: "ag_s", name: "Souad" }, codes: CODES, programs: [], desk: {}, reportEveryMinutes: 5, usbCalls: true }));
+  const windows = path.join(dir, "alert.txt");
+  const port = await freePort();
+  children.push(await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: wpn, CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"),
+    CMCG_AGENT_FAKE_ALERT: windows, CMCG_AGENT_FAKE_ADB: path.join(dir, "adb.txt"), CMCG_AGENT_FAKE_ADB_DONE: "1",
+  }, "CMCG Agent"));
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  assert.equal(init.status, 200, init.data.error);
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  const ranking = async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data.alert.ranking;
+  const shown = () => { try { return fs.readFileSync(windows, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; } };
+  const before = await waitFor(async () => { const r = await ranking(); return r.crm === true ? r : null; }, 15000);
+  assert.ok(before, "the CRM's ranking reached the laptop");
+  assert.deepEqual([before.rows.map((row) => [row.rank, row.name, row.pct, row.me]), before.me, before.toFirst, before.chip, before.hint],
+    [[[1, "Wiam", 100, false]], null, 3, "Classement : à vous d'entrer", "3 appels immédiats et vous prenez la 1re place du classement"]);
+
+  // A new prospect: the window says it; she calls at once; the CRM knows within seconds.
+  fs.writeFileSync(`${windows}.answer`, "call:space");
+  fake.add(1, toastXml("+212 6 61-223344", "Bonjour"));
+  assert.ok(await waitFor(() => shown().length === 1, 20000), "the window");
+  assert.deepEqual([shown()[0].rankText, shown()[0].cheer, shown()[0].winRank, shown()[0].bestText], ["Classement : à vous d'entrer", "3 appels immédiats et vous prenez la 1re place du classement", "Classement : 2e sur 2", ""]);
+  const admin = async () => (await json(`${crm}/api/agent-reports`, { headers: ADMIN })).data.agents || [];
+  const known = await waitFor(async () => (await admin()).find((agent) => agent.id === "ag_s" && agent.callNow?.now === 1) || null, 15000);
+  assert.ok(known, "the admin's page has Souad's count");
+  assert.deepEqual([known.callNow.day, known.callNow.streak, (await admin()).find((agent) => agent.id === "ag_w").callNow.now], [today, 1, 3]);
+  const second = await ranking();
+  assert.deepEqual(second.rows.map((row) => [row.rank, row.name, row.pct, row.now, row.total, row.me]), [[1, "Wiam", 100, 3, 3, false], [2, "Souad", 100, 1, 1, true]], "equal shares: the one who called more at once is ahead");
+  assert.deepEqual([second.me, second.toFirst, second.chip, second.hint], [{ rank: 2, pct: 100, now: 1, total: 1 }, 2, "Classement : 2e sur 2", "Encore 2 appels immédiats pour prendre la 1re place"]);
+
+  // Wiam puts a prospect off on her PC: once Souad's laptop asks the CRM again, she is first.
+  assert.equal((await tell(keyW, { version: 1, day: today, agents: [{ agentId: "ag_w", now: 3, later: 1, closed: 0, missed: 0, streak: 0, best: 3 }] })).status, 200);
+  assert.equal((await json(`${app}/api/agent/sync`, { method: "POST", headers: LOCAL, body: {} })).status, 200);
+  const third = await waitFor(async () => { const r = await ranking(); return r.me?.rank === 1 ? r : null; }, 15000);
+  assert.ok(third, "the laptop has the new numbers");
+  assert.deepEqual([third.rows.map((row) => [row.rank, row.name, row.pct]), third.toFirst, third.chip, third.hint], [[[1, "Souad", 100], [2, "Wiam", 75]], null, "Classement : 1re sur 2", "Vous êtes à la 1re place : gardez-la, appelez maintenant !"]);
+  // Nothing of the prospect went to the CRM for it: counts and a day.
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(crmFile, "utf8")).agentReports.ag_s.callNow).sort(), ["at", "best", "closed", "day", "later", "missed", "now", "streak"]);
 });
 
 test("Courses: the Formation list is the PC's own, default RH → Cours de soutien, edited in the app without a new install", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
@@ -1339,4 +1842,122 @@ test("Levels: the Niveau list follows the CRM until the PC edits its own; « San
   assert.equal(lead.level, "Doctorat");
   const reset = await json(`${app}/api/agent/levels`, { method: "POST", headers: LOCAL, body: { reset: true } });
   assert.deepEqual(reset.data.levels, ["Sans niveau", "Bac", "Bac+2"], "« Default list » follows the CRM list again");
+});
+
+test("Incoming calls: the phone rings and the window shows who; taken, the call is noted; missed or refused, the prospect goes to the callbacks; an unknown caller becomes a prospect", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-incoming-"));
+  const wpn = path.join(dir, "wpndatabase.db");
+  const fake = fakeNotificationDb(wpn);
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  // (the callback and new prospect windows are off here: this test is about the call's own window)
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: CODES, programs: [], desk: {}, reportEveryMinutes: 5, usbCalls: true, callbackAlert: false, newLeadAlert: false }));
+  const windows = path.join(dir, "alert.txt"); // what the window would show (a pretend one here)
+  const phone = path.join(dir, "adb.txt");     // what the phone on the USB cable is asked (a pretend one too)
+  const port = await freePort();
+  const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: wpn, CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"),
+    CMCG_AGENT_FAKE_ALERT: windows, CMCG_AGENT_FAKE_ADB: phone, CMCG_AGENT_FAKE_ADB_DONE: "1", CMCG_AGENT_RING_SCAN_MS: "120",
+  }, "CMCG Agent");
+  t.after(() => { child.kill(); fake.db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  assert.equal(init.status, 200, init.data.error);
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  const dataFile = path.join(home, "data", "agent-data.json");
+  const data = () => { try { return JSON.parse(fs.readFileSync(dataFile, "utf8")); } catch { return { crmLeads: [], deskTasks: [] }; } };
+  const leadOf = (id) => data().crmLeads.find((lead) => lead.id === id) || null;
+  const byPhone = (number) => data().crmLeads.find((lead) => lead.phone === number) || null;
+  const taskOf = (id) => data().deskTasks.find((task) => task.leadId === id && task.type === "callback" && task.status === "open") || null;
+  const calls = (id) => (leadOf(id)?.history || []).filter((item) => item.type === "incoming");
+  const shown = () => { try { return fs.readFileSync(windows, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((view) => view.theme === "incoming"); } catch { return []; } };
+  const asked = () => { try { return fs.readFileSync(phone, "utf8"); } catch { return ""; } };
+  const says = (text) => { if (text) fs.writeFileSync(`${windows}.incoming`, text); else fs.rmSync(`${windows}.incoming`, { force: true }); };
+  const status = async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data;
+  const add = async (number, name) => { const made = await json(`${app}/api/desk/leads`, { method: "POST", headers: LOCAL, body: { phone: number, name } }); assert.equal(made.status, 201, made.data.error); return made.data.lead; };
+  // What the pretend phone says of itself.
+  const tel = (state, number = "") => `    mCallState=${state}\n    mCallIncomingNumber=${number}\n    mCallState=0\n    mCallIncomingNumber=\n`;
+  const note = (actions, title) => `    NotificationRecord(0x0e716e5c: pkg=com.whatsapp.w4b user=UserHandle{0} id=23 tag=null importance=4 key=0|com.whatsapp.w4b|23|null|10195appImportanceLocked=false: Notification(channel=voip_notification_5 pri=2 category=call groupKey=call_notification_group actions=${actions} vis=PRIVATE))\n      icon=Icon(typ=RESOURCE pkg=com.whatsapp.w4b id=0x7f0807ae)\n          android.title=String (${title})\n`;
+  const phoneSays = (telephony, notes = "") => fs.writeFileSync(`${phone}.ring`, `${telephony}==\n${notes}==\n`);
+  const quiet = () => phoneSays(tel(0));
+  assert.deepEqual((await status()).alert.incoming, { on: true, ringing: false }, "on unless switched off");
+
+  // 1. A prospect of the list calls (a normal call): the window says who. She picks up on the phone itself.
+  const karim = await add("0661223344", "Karim");
+  phoneSays(tel(1, "+212661223344"));
+  assert.ok(await waitFor(() => shown().length === 1, 8000), "the window");
+  const [view] = shown();
+  assert.deepEqual([view.theme, view.badge, view.name, view.sub, view.call, view.close, view.front], ["incoming", "APPEL ENTRANT", "Karim", "06 61 22 33 44 · Nouveau", "Répondre", "Refuser", true]);
+  assert.equal((await status()).alert.incoming.ringing, true);
+  assert.deepEqual(calls(karim.id), [], "nothing is written while it rings");
+  phoneSays(tel(2, "+212661223344"));
+  assert.ok(await waitFor(() => calls(karim.id).length === 1, 8000), "taken: noted");
+  assert.deepEqual([calls(karim.id)[0].answered, calls(karim.id)[0].channel, calls(karim.id)[0].via, calls(karim.id)[0].source], [true, "call", undefined, "phone"]);
+  assert.ok(leadOf(karim.id).lastTapAt, "a call with her: no longer a prospect nobody contacted");
+  assert.equal(leadOf(karim.id).status, "new", "its result is hers to note");
+  assert.doesNotMatch(asked(), /KEYCODE_CALL|KEYCODE_ENDCALL/, "the laptop touched nothing: she answered on the phone");
+  const taken = (await status()).events.filter((event) => event.type === "incoming-taken");
+  assert.deepEqual([taken.length, taken[0].leadId, taken[0].created], [1, karim.id, false], "the page opens his status window");
+  quiet();
+  assert.ok(await waitFor(async () => (await status()).alert.incoming.ringing === false, 8000), "the call is over");
+  assert.equal(taskOf(karim.id), null, "a call that was taken leaves no callback");
+
+  // 2. He calls again and nobody answers: noted as missed, and he goes to « À rappeler », for now.
+  phoneSays(tel(1, "+212661223344"));
+  assert.ok(await waitFor(() => shown().length === 2, 8000));
+  quiet();
+  assert.ok(await waitFor(() => calls(karim.id).length === 2 && taskOf(karim.id), 8000), "missed: noted, with its callback");
+  assert.deepEqual([calls(karim.id)[1].answered, calls(karim.id)[1].refused], [false, undefined]);
+  assert.equal(leadOf(karim.id).status, "callback");
+  assert.match(taskOf(karim.id).note, /^Appel manqué à \d\d:\d\d$/);
+  assert.ok(Math.abs(Date.parse(taskOf(karim.id).dueAt) - Date.now()) < 2 * 60 * 1000, "to call back now");
+
+  // 3. A WhatsApp call from someone saved in the phone under his name: found by that name. « Répondre » on the laptop: the phone picks up.
+  says("call:space");
+  phoneSays(tel(0), note(2, "Karim"));
+  assert.ok(await waitFor(() => shown().length === 3 && /KEYCODE_CALL/.test(asked()), 8000), "the phone is told to answer");
+  assert.deepEqual([shown()[2].badge, shown()[2].name, shown()[2].sub, shown()[2].callSub], ["APPEL WHATSAPP ENTRANT", "Karim", "06 61 22 33 44 · À rappeler", "Le téléphone décroche l'appel WhatsApp"]);
+  assert.equal(calls(karim.id).length, 2, "asked is not taken: nothing written until the phone says the call runs");
+  phoneSays(tel(0), note(1, "Karim"));
+  assert.ok(await waitFor(() => calls(karim.id).length === 3, 8000));
+  assert.deepEqual([calls(karim.id)[2].answered, calls(karim.id)[2].via], [true, "whatsapp"]);
+  quiet();
+  assert.ok(await waitFor(async () => (await status()).alert.incoming.ringing === false, 8000));
+
+  // 4. A number that is not in the list, and « Refuser » : the phone cuts, the caller becomes a new prospect.
+  says("close");
+  phoneSays(tel(1, "0661000009"));
+  assert.ok(await waitFor(() => shown().length === 4 && /KEYCODE_ENDCALL/.test(asked()), 8000), "the phone is told to cut");
+  assert.deepEqual([shown()[3].name, shown()[3].sub, shown()[3].cheer], ["06 61 00 00 09", "", "Appel d'un inconnu : décrochez, il est ajouté à vos prospects."]);
+  assert.equal(byPhone("212661000009"), null, "nobody is added while it rings");
+  quiet();
+  assert.ok(await waitFor(() => byPhone("212661000009"), 8000), "added once the call is over");
+  const stranger = byPhone("212661000009");
+  assert.deepEqual([stranger.status, stranger.channel, stranger.history.map((item) => item.type).join(","), stranger.history.at(-1).refused], ["new", "Appel entrant", "created,incoming", true]);
+  assert.match(stranger.firstMessage, /^Appel refusé à \d\d:\d\d$/);
+  assert.equal(taskOf(stranger.id), null, "a new prospect, not a callback");
+  const missed = (await status()).events.filter((event) => event.type === "incoming-missed");
+  assert.deepEqual([missed.length, missed.at(-1).leadId, missed.at(-1).created, missed.at(-1).refused], [2, stranger.id, true, true]);
+  // He rings again and she refuses again: known now, so he goes to the callbacks, 10 minutes later.
+  phoneSays(tel(1, "0661000009"));
+  assert.ok(await waitFor(() => shown().length === 5, 8000));
+  quiet();
+  assert.ok(await waitFor(() => taskOf(stranger.id), 8000));
+  assert.match(taskOf(stranger.id).note, /^Appel refusé à/);
+  const wait = (Date.parse(taskOf(stranger.id).dueAt) - Date.now()) / 60000;
+  assert.ok(wait > 8 && wait <= 10.5, `about 10 minutes from now (${wait})`);
+
+  // 5. Switched off in the settings: the phone rings, the app does nothing. A call she makes herself is never taken for one that comes in.
+  says("");
+  const off = await json(`${app}/api/agent/alert/incoming`, { method: "POST", headers: LOCAL, body: { on: false } });
+  assert.deepEqual(off.data, { on: false });
+  phoneSays(tel(1, "+212661223344"));
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  quiet();
+  await json(`${app}/api/agent/alert/incoming`, { method: "POST", headers: LOCAL, body: { on: true } });
+  phoneSays(tel(2, "+212661223344")); // a call that runs without having rung here: hers
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  quiet();
+  assert.equal(shown().length, 5, "no window");
+  assert.equal(calls(karim.id).length, 3, "nothing written");
 });

@@ -302,7 +302,7 @@ The tile **Infos du RDV** in the prospect window sends the same thing again on r
 - *Last steps, at the centre.* "Inscrit" is no longer a call result. The prospect's window has a part "Au centre": **Est venu au centre** (action `visited`: the active or missed RDV becomes `visite`; with no RDV the visit is logged as event `visit`, and no RDV is invented) and **S'est inscrit** (action `registered`, unchanged: pending until a manager links the student). The list "Venus, pas inscrits" is the old "Visités" filter (`visites`).
 - *New leads.* A lead in the "Nouveaux" list shows a flame with the time since it arrived (animated under one hour). The table is sorted newest first.
 - *WhatsApp intro.* Action `wa_intro` (widget "Intro WhatsApp", key W): the agent declares that she sent her introduction on WhatsApp (text or voice message) and is waiting for the answer. No new lead status: the lead becomes `no_answer` with `outcome.code = "wa_intro"`. Accepted only for a `new` or `no_answer` lead (400 otherwise, and the widget is not shown). It is a contact attempt: the person counts as contacted, never as reached, and the laptop report does not count it as a call. While the answer is awaited (24 h, `INTRO_WAIT` in `desk.js`) the lead leaves "À contacter" and PROSPECT SUIVANT, sits in the list "Intro WhatsApp" (flag `intro`) and its next action is "attendre"; after 24 h it returns as a follow-up ("Intro WhatsApp sans réponse … : appeler"). When the laptop listener hears a message from that number, `recordRecontact` records it whatever the delay, sets `introReplyAt` and creates the follow-up "A répondu à l'intro WhatsApp : appeler". The CRM sends nothing, and the history says the intro was declared by the agent. Limit: an answer is only detected by the laptop app, from the WhatsApp notification; on the web CRM alone the agent changes the status herself.
-- *Status window after WhatsApp.* A click on the WhatsApp discussion button (or on the "first message" template) opens the status window 1.2 s later, so it is waiting when the agent comes back. It says "De retour de WhatsApp", marks "Intro WhatsApp" as suggested for a lead nobody has reached, and has a "Rien à noter" exit. The other templates (RDV confirmation, reminders, follow-ups) do not open it.
+- *Status window after WhatsApp.* A click on the WhatsApp discussion button (or on the "first message" template) opens the status window 1.2 s later, so it is waiting when the agent comes back. It says "De retour de WhatsApp", marks "Intro WhatsApp" as suggested for a lead nobody has reached, and, like the status window everywhere since 1.4.0, has the "Rien n'a changé" exit (Esc), which closes it and notes nothing. With the phone on the USB cable the discussion opens on the phone (`POST /api/agent/usb/chat`), not in WhatsApp on the PC. The other templates (RDV confirmation, reminders, follow-ups) do not open it.
 - *Marketing page.* "Adéquation" shows how many unfit leads said they clicked the ad by mistake (`fit.misclick`, part of `fit.unfit`). The laptop app's report to the CRM still sends one "not qualified" count: mistaken clicks are **not** separated per ad code there.
 
 **Call from the agent's own phone by QR code: removed (CMCG Agent 1.3.0).** The "QR" button, its window and `public/qrcode.js` are gone; the phone on the USB cable replaces it (section 12). Old history lines (`via: "qr"`, "Numéro affiché en QR code") stay readable, and `logTap` still accepts the channel from a page loaded before the change.
@@ -334,7 +334,7 @@ The tile **Infos du RDV** in the prospect window sends the same thing again on r
 - **Daily files outside the app**: every hour the laptop rewrites the day's `cmcg-agent-YYYY-MM-DD.json` (restorable) and `cmcg-agent-prospects-YYYY-MM-DD.csv` (Excel, `;`, UTF-8 BOM, formula-safe cells) in `Documents\CMCG Agent - Sauvegardes` (OneDrive Documents first). 60 days kept. Code: `agent-app/lib/backup.js`, `Desk.prospectsCsv`.
 - **Restore from the CRM**: `GET /api/agent-app/restore` (Bearer key) returns the laptop copies of the key's agent and of laptops connected with that key, with their tasks and RDV. A PC with no prospects calls it when it connects (new PC, replaced key). Admin buttons in ⚙: Récupérer depuis le CRM, Importer une sauvegarde, Sauvegarder maintenant, Ouvrir le dossier. `Backup.merge` only adds or replaces with a newer `updatedAt`; it never deletes and skips ids removed by an undone import.
 - **CRM downloads**: `GET /api/agent-reports/data?agentId=…&format=csv|json` (admin) behind Prospects (Excel) / Backup (.json) on Agent reports.
-- **Quick messages**: `state.quickMessages` on the laptop, per agent (`/api/agent/quick`, 50 per agent, 5 files each). Sent through the existing `/api/agent/wasend`; the history logs `template: "perso"` with the message name. Not synced to the CRM (in the laptop backups).
+- **Quick messages**: `state.quickMessages` on the laptop, per agent (`/api/agent/quick`, 50 per agent, 5 files each). Sent through the phone on the USB cable (`/api/agent/usb/message`) when it is on, else through `/api/agent/wasend`; the history logs `template: "perso"` with the message name. Not synced to the CRM (in the laptop backups).
 - **Waiting statuses**: actions `location_wait` and `thinking` keep `status: "contacted"`, set `qualification.code = "qualifie"`, `lead.waiting = {code}` and one open follow-up two (open) days later. Any other action except a note clears `waiting`. No new status value, so the Meta CAPI, sheet feedback and sync status lists are unchanged.
 
 ## 11. Ads score and RDV changes (December 2026)
@@ -429,3 +429,170 @@ How the app knows what the phone is doing, without trusting its own clicks: a SI
 **Tested on a real phone** (one OPPO, Android 10, 720x1600, WhatsApp Business in English, test number only), at the level of `lib/adb.js` and once through the app's own buttons: Appeler; Appel WhatsApp (repeatedly); Raccrocher for a SIM call (1 s) and for a WhatsApp call on its call screen, behind a chat, with the screen asleep (about 5 s) and behind the home screen (about 11 s); the refusal of a second call; Localisation, alone and during a WhatsApp call (15 to 17 s, most of it WhatsApp's map finding the position); Vocal start (9 to 12 s), pause, resume, send and delete; Vocal refused during a call; Localisation refused during a voice message. **Not tested**: WhatsApp in French, Spanish or Arabic (the ids do not depend on the language, the labels are a fallback), the standard WhatsApp app (`com.whatsapp`), other phone models and Android versions, an answered call (the test number never picked up, so the call screen was only seen ringing), and a phone protected by a code.
 
 That phone turns its screen off after 30 seconds and refuses the "stay awake while plugged in" setting from the PC: the app wakes it before each action, which costs a second or two. Developer options → **Stay awake** on the phone avoids it.
+
+## 13. "Call now" and "call back" windows, ranking, messages through the phone, RDV message, no scrolling, the list first, two numbers, WhatsApp names, old discussions (CMCG Agent 1.4.0)
+
+### The "call now" window for a new prospect
+
+**What it does.** When the WhatsApp listener creates a new prospect and the agent is free, a window comes in front of every other program: who wrote, a clock running since the message arrived, a big animated **Appeler maintenant** button, and two smaller ones, **Dans 5 min** and **Fermer**. A click, or the **Space** key whatever program is in front, starts the WhatsApp call: through the phone on the USB cable when that is on (`Adb.openWhatsApp`), else through WhatsApp on the PC (`WaCall.callWhatsApp`). The page then opens that prospect's status window. Nothing is called without that click or that key.
+
+**Code.** `agent-app/lib/alert.js` is the engine (queue, waits, counts, ranking texts). `agent-app/alert.ps1` is the window (WPF, Windows PowerShell 5.1, which Windows 10 and 11 both have); it gets its texts as base64 JSON in the environment variable `CMCG_ALERT`, takes Space with `RegisterHotKey`, and writes its answer on its first output line before it plays its "bravo" screen, so the call starts while the confetti falls. `agent-app/server.js` wires it (`alerts.offer(lead.id)` in the listener, `alertCall`, routes below).
+
+**Rules.**
+- Only for a prospect nobody has contacted (`neverContacted`: status `new`, not "do not contact", no result noted, no call and no WhatsApp opened from the app) that arrived less than 2 hours ago (`FRESH_MS`). It is checked again when the window is about to show.
+- The agent is busy, so the window waits and looks again every 10 seconds, when: a call is running on the USB phone, a voice message is being recorded, or a window of the app is open (status, RDV, message; the page says so with `?busy=1` on its status poll, believed for 3 minutes at most so a forgotten window does not hold the alert for ever).
+- One window at a time. After a call asked from the window, 20 seconds of quiet before the next one.
+- **Dans 5 min** asks again 5 minutes later. **Fermer** (or Esc) drops it for that prospect. Left unanswered, the window closes after 45 seconds and comes back 5 minutes later, 3 times at most.
+- Space only counts once the window has been there 1.2 seconds, and the window waits up to 6 seconds for a pause in typing before it shows, so a Space meant for another program does not start a call.
+- The history says a call was started (`tap`, channel `wacall`) only when the phone or WhatsApp took it. Its result is still the agent's to note; the prospect stays `new` until she does.
+
+**What makes "now" the answer worth giving.** The window shows the agent's **series** (her answers "Appeler maintenant" in a row; "Dans 5 min" and "Fermer" put it back to zero, an unanswered window does not), her share of the day, her best series, and after a call a short bravo screen (how fast she was, the new series, a record when it is one). These are counts of her answers to the window and nothing else: they are not call results, they are not written in any prospect's history and they change no report.
+
+**Sound.** The app has its own two sounds (`agent-app/sounds/`, generated by `make-sounds.js`: a cash-register sound when the window appears, rising bells on bravo). ⚙ → "Sound of a new lead" links another file of that PC (wav, mp3, m4a, wma, aac; 5 MB at most) or turns the sound off. The file stays on the PC. No third-party sound is shipped in this public repository.
+
+**Routes** (laptop, logged-in account): `POST /api/agent/alert {on}`, `POST /api/agent/alert/sound {pick | path | builtin | none}`, `POST /api/agent/alert/test` (shows the window with a made-up prospect: it calls nobody and counts nothing). `GET /api/agent/status` carries `alert: {on, waiting, showing, sound, stats, ranking}`. Events for the page: `alert-calling` (at once) and `alert-call` (the result).
+
+**Test hooks.** `CMCG_AGENT_FAKE_ALERT=<file>` appends what the window would show as a JSON line and answers with the content of `<file>.answer`; `alert.ps1 -Shot <png> [-Won]` draws the window off screen.
+
+### The day's ranking between agents
+
+**Rule.** Agents are ranked by the **share** of their new prospects they called at once, never by the number, because they do not receive the same number of prospects: `now / (now + later + closed)`. One count per prospect, by the agent's **first** answer to its window (`now`, `later`, `closed`); a window nobody answered counts neither for nor against (`missed`). Equal shares: the one with more immediate calls is ahead; equal there too: same place. An agent with no answer yet today is not ranked. The counts start again each day (the PC's local date); the series and its record do not.
+
+**What the agent sees.** A pill in the app's top bar ("Classement : 2e sur 3 · 83 %") that opens the full list; in the window, her place and what it takes: "Encore 2 appels immédiats pour prendre la 1re place" (`toFirst`: the fewest immediate calls in a row after which nobody is strictly ahead of her; when the leader is at 100 % that cannot be computed and the text says so), or the calls needed to gain one place (`toNext`); on the bravo screen, the place she just took or kept.
+
+**Data flow.** Every 2 minutes, and right after an answer, each PC posts its own agents' counts to the CRM: `POST /api/agent-app/ranking` (Bearer app key), body `{version: 1, day, agents: [{agentId, now, later, closed, missed, streak, best}]}`. Numbers and a day only: nothing of the prospects. The CRM stores them in `state.agentReports[agentId].callNow` (`applyCallNow` in `agent-reports.js`; the route writes only when a count changed) and answers with the day's rows of every active agent, which the PC merges with its own fresh numbers (`rankingRows`, `Alert.rankingOf`). It is a separate route because the report route refuses unknown fields.
+
+**In the CRM.** Agent reports has a card **"Call now" ranking · today** (`callNowCard` in `public/agent-reports-ui.js`): place, agent, called at once (bar, share, "n of m prospects"), put off, closed, unanswered windows, series, what it takes to reach first place, last update. The day is Casablanca's.
+
+**Deployment order.** The ranking between PCs needs this version of the CRM. A PC whose CRM does not have the route yet gets a 404: it ranks the accounts of that PC only, says so in the list, and asks again every 30 minutes. Nothing else of the app depends on it.
+
+**Limits.**
+- The counts are what each PC says. The laptop is not tamper-proof (section 11).
+- An agent who presses "Appeler maintenant" and hangs up at once keeps her share: the ranking measures the answer to the window, not the conversation. Read it next to the calls noted and the RDV.
+- An agent who works on two PCs the same day has two sets of counts; the CRM keeps the last one sent.
+
+### Location video
+
+One video file of the PC, linked once by its path: ⚙ → **Location video** → "Choose video…" (Windows' own file window) or "Paste a path" (`POST /api/agent/location-video`, `state.locationVideo`, `Media.linkVideo`: an existing mp4, mov, m4v or 3gp file, 100 MB at most). In a quick message, the component **Vidéo de localisation** (`{video_localisation}`, under "À joindre") sends that file after the text and the other files, through the phone on the USB cable (`/api/agent/usb/message`) or, without it, through WhatsApp on the PC (`/api/agent/wasend`), both with `locationVideo: true`. Nothing is picked in the phone's gallery and the page never names a path. Not linked, moved or deleted: the message does not leave at all and says why (a text that announces a video without it is worse). The link is per PC and is not sent to the CRM.
+
+### Order of the quick messages
+
+In « Messages rapides », arrows move a message one place and a handle drags it; her own messages and the centre's are two lists, each with its own order. The status window's buttons follow it. Stored per agent on the laptop (`state.quickOrder`, `POST /api/agent/quick/order {ids}`), kept in the backups (`Backup.merge` keeps an order the PC already has), not sent to the CRM. A message she has not placed comes after the others.
+
+### Messages through the phone (on whenever the phone is on)
+
+**Rule.** When "Calls through the phone" is on (`usbCalls`), everything the Desk sends leaves through the phone as well, and WhatsApp on the PC is not opened: the message of an RDV, the quick messages, the centre's messages and files in the prospect's window, "Infos du RDV", the messages of the call bar, and "Discussion", which opens the chat on the phone's screen and types nothing (`POST /api/agent/usb/chat`, `Adb.openChat`). `byPhone()` in `public/desk-ui.js` decides. ⚙ → Calls through the phone → **Messages** sends them back to WhatsApp on the PC for that PC (`POST /api/agent/usb/messages {on}`, `config.usbMessages`, told to the screens as `usbMessages` in the status). One link to WhatsApp on the PC is left on purpose: "Ouvrir WhatsApp sur ce PC", in the window shown when the phone did not send.
+
+**How a text leaves** (`Adb.sendMessage`). WhatsApp's own link (`wa.me/<number>?text=`) writes the text in the chat. The app touches « Send » only when it knows that what waits in the field is this text and nothing else:
+- a plain text (Latin letters, digits, usual punctuation; `plainText`): the phone's screen dump shows it back, and it must be the same;
+- any other text (emoji, Arabic, a backtick, a text without a letter): the dump shows an empty field, so the app opens the chat alone first, requires it **empty** (microphone shown, no « Send »), then opens the link and requires the same chat name. A draft the agent left in the chat is never sent: "Un texte est déjà écrit dans cette discussion…" (`stage: "draft"`).
+
+Then it waits for the microphone to come back in place of « Send » (`textSeen`).
+
+**How a file leaves.** The file stays on the PC: it is copied once to `/sdcard/CMCG-Agent/<hash>/<name>` (kept out of the gallery), and WhatsApp is asked to share that file to that chat (`ACTION_SEND` with the chat's `jid`). « Send » is touched only when WhatsApp proposes this chat alone. The file counts as sent only when WhatsApp is back in the same conversation **and** the end of the conversation has changed (`chatTail`, `newEnd`: read from the bottom, so the keyboard going down does not look like a new message). Back in the conversation without a new end, the answer is "WhatsApp est revenu à la discussion sans que le fichier y apparaisse…" and the file is not written in the history as sent. Photos in a row that all look the same cannot be told apart: the app then says to look at the phone, it does not say "sent".
+
+**Not tried on a real phone yet.** This was written against what the earlier real-phone runs showed (a video reported as sent that was not in the chat; a text with emoji refused; a picture after which WhatsApp did not come back to the conversation). The new rules are tested with a pretend phone only (`test/phone-message.test.js`, `Adb.pretendPhone`). Until a run on a real phone to the test number, sending a file through the phone is unproven; when the app cannot confirm, it says so.
+
+### The message of an RDV: chosen, changed, or none
+
+In "Fixer un RDV", under the note, **Message envoyé une fois le RDV fixé** is a list: the confirmation first (the centre's message for the situation "RDV fixé"), then the centre's other messages, then the agent's own quick messages, then **Ne rien envoyer**. Under the list, the text as the prospect will read it, with the day and the hour chosen so far. **Modifier le texte** opens that text for this RDV only: the words in braces are still replaced, and the template itself does not change. Her choice is kept on that PC for the next RDV (`localStorage` key `cmcg-desk-rdv-msg`; the old checkbox's `cmcg-desk-rdv-send = "0"` is read as "nothing").
+
+Code: `rdvChoices`, `rdvChosenKey`, `rdvPick`, `rdvSendHtml`, `sendRdvInfo(leadId, pick)` in `public/desk-ui.js`. The history names the message that left (`template` = its id, or `perso` with its name for one of hers). When the send fails, the window "RDV fixé" says why and offers **Réessayer par le téléphone** and **Ouvrir WhatsApp sur ce PC**. In the CRM in a browser nothing leaves by itself: the list chooses the text of the button that opens WhatsApp.
+
+### The "time to call back" window
+
+**What it does.** A callback the agent programmed in « À rappeler » (a delay, a day, a date and an hour) brings up the same big window as a new prospect when its hour comes: "C'EST L'HEURE DE RAPPELER", who, what was planned and a clock running since that hour, her note, a big **Rappeler maintenant** button (the Space key too), **Dans 5 min**, **Dans 10 min**, **Autre durée** (15 min, 30 min, 1 h, or her own number of minutes, 24 h at most) and **Fermer**.
+
+**Rules** (`scanCallbacks`, `dueCallback` in `agent-app/server.js`; `remind`, `askCallback`, `callbackViewOf` in `agent-app/lib/alert.js`).
+- Looked for every 15 seconds: an open callback task whose hour has come, at most 2 hours ago (`CALLBACK_FRESH_MS`; older ones stay in her list without a window), of a prospect she can see and who is not "do not contact". Nothing in the first 90 seconds after the app starts.
+- Same manners as the other window: one at a time, it waits while she is on a call, records a voice message or has a window of the app open, and Space counts only after 1.2 seconds.
+- **Rappeler maintenant** calls the way she last called this prospect (a SIM call only when the phone is on the cable and her last call was one; otherwise WhatsApp); with the phone on, a small button offers the other way. The call is written in the history only when the phone or WhatsApp took it; the callback task stays open until she notes a result.
+- **Dans 5 / 10 min / Autre durée** moves the callback itself (`Desk.updateTask`, action `snooze`, note "Reporté de N min depuis la fenêtre de rappel"): the list « À rappeler », the reminders and the CRM copy all show the new hour, and the window comes back then.
+- **Fermer** (or Esc): no window again for that hour; the callback stays in « À rappeler ». Left unanswered, the window closes after 45 seconds and comes back 5 minutes later, 3 times at most.
+- A callback handled by the window is not also announced by the app's Windows reminder (`GET /api/agent/reminders`).
+- These answers count nothing: no series, no ranking.
+
+**Settings and routes.** ⚙ → 'Callback: "time to call back" window': on/off (`POST /api/agent/alert/callback {on}`, `config.callbackAlert`), and "Try it" (`POST /api/agent/alert/callback/test`: a made-up prospect, no call, nothing moved). Status: `alert.callback.on`. Events for the page: `alert-calling` / `alert-call` with `callback: true`, and `callback-later {minutes, time}`. What was shown for which hour is kept in `state.callbackAlerts` on the PC. Sound: `agent-app/sounds/rappel.wav` (generated by `make-sounds.js`).
+
+### The status window: order, and "nothing changed"
+
+From top to bottom: the results of the contact, **Ne se qualifie pas**, **Mes statuts** (the agent's own), then one line of small buttons that ends with **Rien n'a changé · Échap**, always in view. That button, Esc and the cross all close the window and note nothing: a prospect who was "Sans réponse" and still does not answer keeps her status without one more click. Every status is visible without scrolling at the laptop sizes below.
+
+### Nothing to click hides under a scroll
+
+**Rule.** In a window of the Desk, no button that the agent needs is below the fold. How (`public/desk.css`, block "Nothing to click hides under a scroll"): a window may use the whole height of the screen; its row of buttons (Enregistrer, Fixer le RDV, ← Autre statut) is stuck to the bottom of the window whatever is above; what is centred is never cut at the top; the RDV and callback steps are compact; the quick messages are one tile per message on a single screen (a click sends it), and changing them (rename, order, delete) is a separate screen behind **Modifier mes messages**.
+
+**Measured** in headless Chrome, sandbox data, at 1536×793, 1366×697, 1280×649 and 1280×600: the status window, each of its steps, the RDV, the callback and the quick messages (13 messages) need no scroll. With the text of the RDV message opened, only the text box scrolls its own text, except at 1280×600 where the window scrolls by 26 px and "Fixer le RDV" stays in view. At 1093×545 (a 1366×768 laptop at 125 %) the RDV window scrolls by about 55 px and its button stays in view. Two screens scroll by nature: the prospect's own window (its actions and messages are at the top) and "Modifier mes messages". More than about 20 quick messages will scroll too.
+
+### The list of prospects gets the screen
+
+- **The app's own bar is hidden at work** (`agent-app/public/agent.js` `slim()`, `body.ag-slim`). What it held is behind one small ☰ button at the right of the Desk's bar: Capture WhatsApp, Importer une liste, Comptes, Réglages, Se déconnecter, and the state of the listener and of the CRM. The **ranking** stays in view in the Desk's bar. A coloured pill appears next to it only when something is wrong (listening stopped or paused, CRM refusing or out of reach). On the login, setup and settings screens the bar is shown as before.
+- **The status cards are one row**, whatever their number (`public/desk.css`, "cards" block: one grid row, equal columns, label on two lines at most). Measured with 15 cards: 83 px each at 1366 px wide, 78 px at 1280, none clipped.
+- The hint line under the search is shown only while the list has fewer than 3 prospects.
+- Measured at 1366×697 with the same data: the table started at 409 px from the top before, 262 px now with two warning pills (the bar is then two lines); with only the ranking pill the bar is one line. The second case was computed from the widths, not captured.
+
+### RDV: the formation first, and the message that goes with it
+
+- The RDV window starts with **1 La formation** (the formations of the list, the prospect's one already selected), then the day, then the hour. Without a formation, "Fixer le RDV" is disabled and reads "Choisissez la formation". A formation chosen here is saved on the prospect before the RDV is booked.
+- **Which message is proposed** (`rdvChosenKey` in `public/desk-ui.js`), first that applies: what the agent picks in this window; what she sent last time for this formation (kept on this PC, `cmcg-desk-rdv-msg:<formation>`); a message whose **name contains the formation's name** as whole words, hers before the centre's ("RDV RH" for RH; "RDV Compta complète" is not for Compta, and "RDV RH" is not for RH Executive); her last choice, unless it is the message of another formation; the confirmation.
+- Changing the formation in the window proposes the message again. The text shown under the list uses the formation chosen.
+
+### A WhatsApp name without a number
+
+WhatsApp now lets someone write to a business under a user name, without showing a number; a contact saved in the phone also arrives as a name. WhatsApp gives no link that opens a chat from a name, so the app cannot call or write to such a person: it can only follow her until the agent has the number.
+
+- **Data**: `lead.phone` is `""` and `lead.waName` holds the name (`Desk.createProspect` accepts `waName` in place of `phone`; the same name twice is refused). `leadView` adds `waName`, `waPhone`, `callPhone`.
+- **Listener** (`agent-app/server.js` `onMessage`): a message with a name and no number, from nobody of that name in the list, creates the prospect under that name (before: it was only listed for the agent to add by hand). Her later messages find her by that name. No "call now" window and no callback window for someone without a number.
+- **Page**: the name stands in the Téléphone cell (green, dashed) until a number is typed there; the row's call buttons are replaced by **N° à demander**, which puts the cursor in that cell. The first line of the table accepts a WhatsApp name in place of the number.
+- **Every route that dials or writes answers 409 with "Pas encore de numéro…"** and tries nothing: `usb/call`, `usb/chat`, `usb/location`, `usb/voice`, `usb/message`, `wacall`, `wasend`.
+- **The same person twice** (`joinNameOnly` in `desk.js`): when the number typed is the one of a prospect the agent already follows, the two files become one: the WhatsApp name, her message and the ad code go to the file that has the number, the name-only file is removed (and removed from the CRM at the next sync). Only when nothing was done on the name-only file (no result, no RDV, no reminder); otherwise the app says it is the same person and changes nothing. Never with another agent's prospect.
+- **CRM sync** (`agent-reports.js` `applySync`): a prospect with `phone: ""` and a `waName` is accepted. **The CRM in production does not have this yet**: until it is deployed, it skips these prospects (they stay on the laptop and are copied as soon as they have a number).
+
+### Two numbers, and what each serves
+
+- `lead.phone2` is a second number; `lead.phoneUse = { wa: 1|2, call: 1|2 }` says which number serves WhatsApp (call, discussion, messages, location, voice message) and which serves a normal call. A use that is not assigned takes the first number there is. `Desk.phoneFor(lead, "wa" | "call")` is the only place that decides, and every route of the laptop app and every link of the page goes through it.
+- **Window "Ses numéros"** (small round button in the Téléphone cell, or "+ 2ᵉ numéro" in the prospect's window): two lines, each with a number and two buttons, **WhatsApp** and **Appel normal**. A click gives that use to that number (and takes it from the other). One line under the two says what the app will do.
+- A prospect is found by either number (duplicates, listener, old lists, search). The export has the columns "Téléphone 2" and "Nom WhatsApp".
+- The CRM keeps a second number and its uses only when well formed; it shows them read-only for a laptop's prospect.
+
+### Old discussions (the whole WhatsApp list)
+
+- **Importer une liste → Anciennes discussions** (`old_chat`, next to the lists of the labels RDV and Paid): the screen reading of WhatsApp's chat list, with no label. These people go to the list **Anciennes discussions**: status "Ancienne discussion", no "Nouveau", no flame, not in PROSPECT SUIVANT, not in the day's numbers. Someone already followed does not change. Someone shown by a name, without a number, comes in under that name.
+- **What is imported is the list of people** (name or number, date of the last message), not every message of every conversation.
+- **Only a message received while the app listens makes a new prospect.** When an imported old discussion, untouched since, writes again, she becomes "Nouveau", received now, with the flame, the first-contact clock and the "call now" window (`recordRecontact` returns `fresh`). An old RDV, an old client, or an old discussion the agent worked on since comes back as "a réécrit". An old contact who writes always comes back, also within 24 hours of the import (before this version she stayed hidden that day).
+
+### Incoming calls (phone on the USB cable)
+
+The laptop app looks at the plugged phone every two seconds (`scanRing` in `agent-app/server.js`, `incoming` in `agent-app/lib/adb.js`). It only reads what the phone says of itself:
+
+- **A normal call** rings while the phone's telephony says state 1, with the caller's number (the number of a finished call stays written there: the state decides, not the number).
+- **A WhatsApp call** rings while WhatsApp shows its call notification with two buttons; its title is the caller as WhatsApp names them (the name saved in the phone, or the number). The same notification with one button, or WhatsApp's call service alone, is a call that runs.
+
+While it rings, a window comes over every other program (`incomingViewOf` in `agent-app/lib/alert.js`, theme "incoming" of `alert.ps1`): the prospect's name, number, status and formation when the caller is in the list (by either of the two numbers; a WhatsApp call from a saved contact, by name), **Répondre** (a click or Space) and **Refuser**. The cross or Esc only hides the window: the phone goes on ringing. A new-prospect or callback window that was on the screen leaves it for the call (two windows would share the Space key) and comes back 20 seconds later; none opens while the phone rings.
+
+- **Répondre** presses the phone's call key for a normal call. For a WhatsApp call it touches WhatsApp's answer button as a finger would (slides it up on the full screen), and falls back to the key a headset presses. **Refuser** presses the end-call key, or touches WhatsApp's refuse button.
+- **Taken** is never assumed from the click: it is written when the phone says the call runs (for WhatsApp, seen twice in a row). The history then says "Appel entrant décroché (vu sur le téléphone) : résultat à noter", the page opens the caller's status window, and the result stays hers to note. Picking up on the phone itself does the same.
+- **Missed or refused**: written in the history, and the prospect goes to « À rappeler » (`Desk.logIncoming` → `scheduleCallback`): at once for a missed call, 10 minutes later for one she refused. The status only changes for a prospect still in Nouveau / Sans réponse / En discussion / À rappeler; an RDV or an inscription keeps its status and gets the callback.
+- **A caller who is not in the list** becomes a prospect (channel "Appel entrant", or "WhatsApp" with the name when WhatsApp gives no number) when the call is taken, and also when it is missed: then a new prospect, with its "call now" window. Nothing is written while it rings. A prospect followed by another account of the same PC is shown by number only and nothing is written.
+- The phone unplugged while it rings: the call is left as it is, nothing is written.
+- ⚙ → *Incoming calls: "the phone rings" window* turns it off for this PC (`config.incomingAlert`) and shows a test window. It needs the calls through the phone to be on.
+
+### Tests never reach this PC
+
+Two older tests started the app without a pretend "call now" window. Since that window exists, running the tests could show a real window for a made-up prospect on the screen of whoever works on the PC; their Space key answered it and the app under test then drove the real WhatsApp of that PC. `startProcess` in `test/agent-app.test.js` now gives every app started by a test a pretend window, a pretend WhatsApp (call, send, read) and a pretend clipboard unless the test names its own.
+
+### Updates: a connection that fails is tried again
+
+"Check for updates" tries the update site three times before it gives up, and then says why (`agent-app/lib/update.js`).
+
+### Tested, and not
+
+- **Tests**: 230 pass (`npm test`). Incoming calls: what the phone says read as ringing / running / nothing (two SIM cards, a message's notification, the phone's list of past notifications), the right button found (never the « Répondre » of a message), the window taking the place of another and giving it back, and one run of the app with a pretend phone: taken on the phone, missed, answered from the laptop, refused, an unknown caller, switched off, a call she makes herself.
+- **Earlier**: 227 pass. New: two numbers and their uses, a WhatsApp name without a number (created, refused by every route that dials, number typed, the same person joined), old discussions (imported apart, one who writes becomes new, with her window), the CRM's sync of these fields. `test/alert.test.js` covers the engine (one window at a time, busy and 5 minutes, closed and unanswered, quiet after a call, series, first-answer counting, ranking arithmetic, sounds, the callback window's answers) and the real window's answer through Windows PowerShell; `test/agent-app.test.js` covers the routes, the CRM's counts, a round trip between a real CRM process and a laptop process, and a callback from its hour to the moved task; `test/phone-message.test.js` covers the text and file rules of a message through the phone, on a pretend phone.
+- **In the real page** (headless Chrome, sandbox data, pretend phone): an RDV fixed with the confirmation, with another message of the centre, with a changed text, with one of her own messages and with nothing; each left through the phone with the right text and history, and WhatsApp on the PC was never asked. The phone not sending: the window offers to try again.
+- **On this development PC (Windows 11, 150 % display)**: the real window came in front of the other programs, took Space while another program had the keyboard, answered at once and closed after its bravo screen.
+- **On a real phone** (one OPPO, Android 10, WhatsApp Business, test number only), twice: a WhatsApp message heard → window 4.5 to 4.8 s later → Space → the phone rang the number 10 to 15 s later (it was asleep; later calls take about 7 s) → status window open → hang-up from the laptop.
+- **In the real page, for this part** (headless Chrome, sandbox data, pretend phone): the RDV cannot be fixed without a formation, the message named after the formation is proposed and is the one that leaves, a formation whose name contains another's gets its own; the window "Ses numéros" moves a use to the other number and saves it; a WhatsApp name shows in the Téléphone cell and "N° à demander" puts the cursor there; 15 cards hold on one row. The status, RDV, callback and quick-message windows still need no scroll at 1536×793, 1366×697, 1280×649 and 1280×600.
+- **Not tested with the real WhatsApp**: a real message from someone who writes under a user name (what the notification's title holds for such a person is assumed to be her name, as for a saved contact), and the reading of a long chat list for "Anciennes discussions".
+- **Not tested on a real phone**: messages through the phone as rewritten here (text the careful way, files confirmed by the conversation), the RDV message through the phone, "Discussion" on the phone. The phone was unplugged when they were finished.
+- **Not tested**: a Windows 10 PC (the window uses only what Windows 10 has, but it was not run there); the two built-in sounds were generated and played by the code but nobody has listened to them yet; the ranking against the real CRM (it is not deployed there yet) and with several real PCs; an answered call.

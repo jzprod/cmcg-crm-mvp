@@ -154,7 +154,7 @@ test("Messages: the RDV confirmation sent by the laptop app is logged as sent by
   await new Promise((resolve) => setTimeout(resolve, 5)); // the app sends after the RDV is saved, never in the same millisecond
   Desk.logTap(state, lead, "whatsapp", wiam, { template: "confirmation_rdv", auto: { text: true, files: 9, filesSeen: true, body: "Bonjour Hiba" } });
   const tap = lead.history.at(-1);
-  assert.deepEqual(tap.auto, { text: true, files: 5, filesSeen: true }, "counts only (5 files at most), never the text");
+  assert.deepEqual(tap.auto, { text: true, files: 6, filesSeen: true }, "counts only (6 at most: 5 files of the folder and the location video), never the text");
   assert.equal(tap.template, "confirmation_rdv");
   assert.equal(M.situation(view(state, lead), { today: Desk.casaDay(Date.now()) }), "", "the confirmation is not suggested again");
   assert.equal(lead.status, status, "sending a message changes no status and proves no conversation");
@@ -203,6 +203,11 @@ test("Messages: {position} is a thing to send, never a word; the phone's sends a
   assert.equal(M.hasPosition("Voici notre adresse : {adresse}"), false);
   assert.equal(M.render("Bonjour {prenom}, nous sommes ici :\n{position}\nÀ bientôt {position}", { prenom: "Hiba" }), "Bonjour Hiba, nous sommes ici :\nÀ bientôt");
   assert.equal(M.render("{position}", {}), "", "a message may be the position alone");
+  // {video_localisation}: the video file linked on the laptop, a thing to send too. {video} stays the link, written in the text.
+  assert.equal(M.hasVideo("Voici la vidéo :\n{video_localisation}"), true);
+  assert.equal(M.hasVideo("Vidéo : {video}"), false);
+  assert.equal(M.render("Bonjour {prenom}\n{video_localisation}\n{position}\nLien : {video}", { prenom: "Hiba", video: "https://v.example/x" }), "Bonjour Hiba\nLien : https://v.example/x");
+  assert.equal(M.render("{video_localisation}", {}), "", "a message may be the video alone");
   assert.equal(M.render("Bonjour {prenom}, votre RDV : {rdv}", { prenom: "" }), "", "no RDV: the line is left out; no name: no hole");
   assert.equal(M.render("Bonjour {prenom}, à bientôt", { prenom: "" }), "Bonjour, à bientôt");
   const state = makeState();

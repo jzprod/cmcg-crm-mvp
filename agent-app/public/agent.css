@@ -14,6 +14,23 @@
 .ag-pill.is-warn i { background: #f59e0b; }
 .ag-pill.is-bad { background: #fdecec; border-color: #f6caca; color: #991b1b; }
 .ag-pill.is-bad i { background: #ef4444; }
+/* The day's ranking between agents (who calls new prospects at once). */
+.ag-pill.is-rank { background: #fff8dc; border-color: #f1dc8f; color: #6b4700; font-weight: 600; }
+.ag-pill.is-rank i { background: #d99a00; }
+.ag-pill.is-rank.is-first i { box-shadow: 0 0 0 3px rgba(217, 154, 0, .25); }
+.ag-rank { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 6px; }
+.ag-rank li { display: grid; grid-template-columns: 34px minmax(0, 1.2fr) minmax(80px, 2fr) 58px 70px; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--dk-line); border-radius: 12px; background: #fff; font-size: 14px; }
+.ag-rank li.is-me { border-color: #0b7a3e; background: #f1faf5; box-shadow: inset 3px 0 0 #0b7a3e; }
+.ag-rank-n { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: #eef1f6; color: var(--dk-title); font-weight: 700; }
+.ag-rank li:first-child .ag-rank-n { background: #ffe08a; color: #6b4700; }
+.ag-rank-who { font-weight: 600; color: var(--dk-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-rank-who small, .ag-rank li > small { color: #64748b; font-weight: 400; font-size: 12.5px; }
+.ag-rank-bar { height: 10px; border-radius: 5px; background: #e2e8f0; overflow: hidden; }
+.ag-rank-bar i { display: block; height: 100%; border-radius: 5px; background: #0b7a3e; }
+.ag-rank li b { text-align: right; font-variant-numeric: tabular-nums; color: var(--dk-title); }
+.ag-rank li > small { text-align: right; font-variant-numeric: tabular-nums; }
+.ag-rank-hint { margin: 12px 0 0; padding: 10px 14px; border-radius: 12px; background: #fff8dc; border: 1px solid #f1dc8f; color: #6b4700; font-weight: 600; font-size: 14.5px; }
+.ag-rank-empty { margin: 14px 0; padding: 14px; border-radius: 12px; background: #f6f8fb; color: #475569; font-size: 14px; }
 .ag-actions { display: flex; gap: 8px; }
 .ag-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px; border: 1px solid var(--dk-btn-line); border-radius: 11px; background: #fff; color: var(--dk-ink); font: 600 14px "Segoe UI", system-ui, sans-serif; cursor: pointer; transition: background-color .15s, border-color .15s; }
 .ag-btn:hover:not(:disabled) { border-color: var(--dk-pink-line); }
@@ -101,6 +118,7 @@
 .ag-files { margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0; }
 .ag-files h3 { margin: 0 0 4px; font-size: 15px; color: var(--dk-title); }
 .ag-files ul { list-style: none; margin: 8px 0; padding: 0; }
+.ag-files h4.ag-sub { margin: 18px 0 4px; font-size: 14px; color: var(--dk-title); }
 .ag-files li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #f1f5f9; }
 .ag-media-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
 .ag-media-form input[name="label"] { flex: 1 1 220px; min-height: 36px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 9px; font: inherit; }
@@ -160,5 +178,28 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
 .ag-backup { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--dk-line); }
 .ag-backup h3 { margin: 0 0 6px; font-size: 1rem; }
 .ag-backup p { margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+.ag-backup h4.ag-sub { margin: 14px 0 4px; font-size: 14px; color: var(--dk-title); }
 .ag-backup label.ag-btn { cursor: pointer; }
 .ag-bad { color: var(--dk-red); font-weight: 600; }
+
+/* At work the bar of the app is put away: the Desk's bar keeps the ranking (and what is wrong),
+   and ☰ shows this bar as a small menu. The list of prospects gets the height. */
+.ag-slim .ag-bar { display: none; }
+.ag-slim .ag-main { padding-top: 8px; }
+.ag-slim.ag-menu-open .ag-bar { position: fixed; top: 64px; right: 16px; z-index: 80; display: grid; gap: 12px; width: min(340px, calc(100vw - 16px)); padding: 14px; border: 1px solid var(--dk-line); border-radius: 16px; background: #fff; box-shadow: 0 18px 48px rgba(var(--dk-shade), .24); }
+.ag-slim.ag-menu-open .ag-pills, .ag-slim.ag-menu-open .ag-actions { display: grid; gap: 6px; }
+.ag-slim.ag-menu-open .ag-pill { justify-content: flex-start; padding: 7px 12px; border-radius: 11px; text-align: left; }
+.ag-slim.ag-menu-open .ag-actions .ag-btn { justify-content: flex-start; min-height: 40px; }
+.ag-slim.ag-menu-open .ag-actions .ag-btn.is-ghost { border-color: var(--dk-line); }
+.ag-slim.ag-menu-open .ag-actions [data-ag="settings"]::after { content: "Réglages"; }
+.dk-head-extra { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; flex: 0 1 auto; }
+.dk-head-extra:empty { display: none; }
+.dk-head-extra .ag-pill { display: inline-block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: inherit; vertical-align: middle; }
+.dk-head-extra .ag-pill i { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.dk-head-extra .ag-pill.is-rank { max-width: none; flex: none; }
+.ag-menu-btn { border: 1px solid var(--dk-line); background: #fff; }
+.ag-menu-btn svg { width: 18px; height: 18px; fill: currentColor; }
+.ag-menu-btn[aria-expanded="true"] { border-color: var(--dk-pink); color: var(--dk-pink-d); }
+/* The Desk's bar in the app: its tabs keep their room; the ranking and the warnings give way first. */
+.ag-body .dk-tabs { flex: 1 0 auto; }
+.ag-body .dk-head-actions { flex: 0 1 auto; min-width: 0; }

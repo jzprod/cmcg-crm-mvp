@@ -52,6 +52,7 @@ function showPanel(name) {
     box.hidden = false;
     box.classList.toggle("is-auth", name !== "setup");
     $("#desk").classList.remove("active");
+    document.body.classList.remove("ag-slim", "ag-menu-open");
     return box;
   }
   function renderSetup(error = "", values = {}) {
@@ -126,7 +127,7 @@ function showPanel(name) {
     document.querySelectorAll("[data-ag='capture'], [data-ag='settings'], [data-ag='import-list'], [data-ag='logout']").forEach((button) => { button.hidden = !s.configured || !u; });
     const accounts = $("[data-ag='accounts']");
     if (accounts) accounts.hidden = u?.role !== "admin";
-    if (!s.configured || !u) { $("#agPills").innerHTML = ""; return; }
+    if (!s.configured || !u) { $("#agPills").innerHTML = ""; A.headExtra = ""; slim(false); return; }
     const l = s.listener || {};
     const fresh = l.listenerCheckedAt && Date.now() - Date.parse(l.listenerCheckedAt) < 60 * 1000;
     let listen;
@@ -136,7 +137,65 @@ function showPanel(name) {
     else if (l.listener === "on" && fresh) listen = `<button type="button" class="ag-pill is-ok" data-ag="listen-open" title="Voir ce que l'écoute a entendu"><i></i>WhatsApp : à l'écoute${tail}</button>`;
     else if (l.listener === "unsupported") listen = `<button type="button" class="ag-pill is-warn" data-ag="listen-open"><i></i>Écoute indisponible sur ce PC : utilisez la capture</button>`;
     else listen = `<button type="button" class="ag-pill is-bad" data-ag="listen-open"><i></i>WhatsApp : écoute arrêtée (${esc(l.lastError || "…")})</button>`;
-    $("#agPills").innerHTML = listen + crmPill(s);
+    const crm = crmPill(s);
+    $("#agPills").innerHTML = listen + crm + rankPill(s);
+    // At work, this bar is put away behind ☰ and the list of prospects gets the screen. The
+    // Desk's own bar keeps the ranking, and whatever is not as it should be (listening stopped, CRM refused…).
+    // (In few words there: the menu has the whole sentence.)
+    const short = (pill) => pill.replace(/(<\/i>)([^<]*)(<\/button>)$/, (all, dot, text, end) => `${dot}${esc(unesc(text).replace(/\s*\([^)]*\)\s*$/, "").replace(/ : (envoi en attente|utilisez la capture|reconnectez|prévenez l'administrateur)$/, ""))}${end}`);
+    A.headExtra = rankPill(s) + [listen, crm].filter((pill) => /is-(bad|warn)/.test(pill)).map(short).join("");
+    slim(true);
+  }
+  const unesc = (text) => { const box = document.createElement("textarea"); box.innerHTML = text; return box.value; };
+  function slim(on) {
+    const active = on && !A.screen; // (a connection or login screen keeps the bar)
+    document.body.classList.toggle("ag-slim", active);
+    if (!active) toggleMenu(null, false);
+    document.querySelectorAll("[data-dk-head-extra]").forEach((slot) => { if (slot.innerHTML !== (A.headExtra || "")) slot.innerHTML = A.headExtra || ""; });
+  }
+  // ☰ in the Desk's bar: the bar of the app (capture, import, accounts, settings, log out) as a small menu under it.
+  function toggleMenu(button, open = !document.body.classList.contains("ag-menu-open")) {
+    document.body.classList.toggle("ag-menu-open", open);
+    const bar = $("#agBar");
+    if (open && button) {
+      const spot = button.getBoundingClientRect();
+      bar.style.top = `${Math.round(spot.bottom + 8)}px`;
+      bar.style.right = `${Math.max(8, Math.round(window.innerWidth - spot.right))}px`;
+    } else { bar.style.top = ""; bar.style.right = ""; }
+    document.querySelectorAll("[data-ag='menu']").forEach((item) => item.setAttribute("aria-expanded", String(open)));
+  }
+  window.deskHeadExtra = () => A.headExtra || "";
+  window.deskHeadMenu = () => `<button type="button" class="dk-icon-btn ag-menu-btn" data-ag="menu" aria-haspopup="true" aria-expanded="${document.body.classList.contains("ag-menu-open")}" aria-label="Menu : capture WhatsApp, import, réglages, se déconnecter" title="Menu : capture WhatsApp, import, réglages, se déconnecter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z"/></svg></button>`;
+
+  // The day's ranking between agents: who calls new prospects at once (by share, not by number).
+  const placeOf = (rank) => (rank === 1 ? "1re" : `${rank}e`);
+  function rankPill(s) {
+    if (!s.alert || s.alert.on === false) return "";
+    const r = s.alert.ranking || {};
+    let label = "Classement du jour";
+    if (r.me && r.count > 1) label = `Classement : ${placeOf(r.me.rank)} sur ${r.count} · ${r.me.pct} %`;
+    else if (r.me) label = `Appels immédiats : ${r.me.pct} %`;
+    else if (r.count) label = "Classement : à vous d'entrer";
+    return `<button type="button" class="ag-pill is-rank${r.me && r.me.rank === 1 && r.count > 1 ? " is-first" : ""}" data-ag="rank-open" title="${esc(r.hint || "Qui appelle les nouveaux prospects tout de suite : cliquez pour voir le classement")}"><i></i>${esc(label)}</button>`;
+  }
+  function openRank() { A.rankOpen = true; A.rankKey = ""; renderRank(); }
+  function renderRank() {
+    const alert = A.status?.alert || {};
+    const r = alert.ranking || {};
+    const stats = alert.stats || {};
+    const key = JSON.stringify([r.rows, r.hint, r.crm, stats.streak, stats.best, stats.missed]);
+    if (key === A.rankKey && $("#agModal [data-ag-rank]")) return; // nothing new: the open panel is left alone
+    A.rankKey = key;
+    const rows = (r.rows || []).map((row) => `<li class="${row.me ? "is-me" : ""}"><span class="ag-rank-n">${row.rank}</span><span class="ag-rank-who">${esc(row.name)}${row.me ? " <small>(vous)</small>" : ""}</span><span class="ag-rank-bar" aria-hidden="true"><i style="width:${row.pct}%"></i></span><b>${row.pct} %</b><small>${row.now} sur ${row.total}</small></li>`).join("");
+    const mine = r.me ? `<p class="ag-rank-hint">${esc(r.hint || `Vous avez appelé tout de suite ${r.me.now} prospect${r.me.now > 1 ? "s" : ""} sur ${r.me.total} aujourd'hui (${r.me.pct} %).`)}</p>` : r.hint ? `<p class="ag-rank-hint">${esc(r.hint)}</p>` : "";
+    const foot = r.crm === false ? "Pour l'instant seuls les comptes de ce PC sont classés : le classement entre tous les PC s'affiche dès que le CRM est mis à jour."
+      : r.crm ? `Les chiffres des autres PC datent de ${ago(r.at)} (mis à jour toutes les 2 minutes).` : "Les chiffres des autres PC arrivent du CRM (il faut Internet).";
+    $("#agModal").innerHTML = `<div class="ag-scrim" data-ag="rank-close"></div><div class="ag-modal is-mid" role="dialog" aria-label="Classement du jour" data-ag-rank>
+      <div class="ag-modal-head"><h2>Classement du jour : qui appelle tout de suite</h2><button type="button" class="ag-btn is-ghost" data-ag="rank-close">Fermer</button></div>
+      <p class="ag-muted">La part de vos nouveaux prospects appelés tout de suite avec « Appeler maintenant » (votre première réponse à la fenêtre « nouveau prospect »), et non leur nombre : tout le monde ne reçoit pas le même nombre de prospects. À égalité, celui qui en a appelé le plus passe devant. Une fenêtre restée sans réponse ne compte ni pour ni contre.</p>
+      ${mine}
+      ${rows ? `<ol class="ag-rank">${rows}</ol>` : `<p class="ag-rank-empty">Personne n'a encore répondu à une fenêtre « nouveau prospect » aujourd'hui. Le premier appel immédiat ouvre le classement.</p>`}
+      <p class="ag-muted">Votre série d'appels immédiats : <b>×${stats.streak || 0}</b> (record ×${stats.best || 0}). ${esc(foot)}</p></div>`;
   }
 
   // One pill for the CRM: the 10-minute copy of the prospects and the 5-minute counts.
@@ -153,7 +212,9 @@ function showPanel(name) {
 
   async function refresh() {
     try {
-      const status = await call(`/api/agent/status?since=${encodeURIComponent(A.since)}`);
+      // In one of the Desk's windows (a status to note, an RDV, a message): the « nouveau prospect » window waits.
+      const inWindow = document.hasFocus() && window.deskBusy?.() === true;
+      const status = await call(`/api/agent/status?since=${encodeURIComponent(A.since)}${inWindow ? "&busy=1" : ""}`);
       const first = !A.status;
       // The app was updated or restarted since this page loaded: load the new code,
       // but never while the agent is typing (the next check tries again).
@@ -182,6 +243,7 @@ function showPanel(name) {
       const mediaChanged = files !== A.files;
       A.files = files;
       window.DESK_LOCAL_FILES = status.media || [];
+      window.DESK_LOCAL_VIDEO = status.locationVideo || null;
       if (first || !state) {
         $("#agSetup").hidden = true;
         A.screen = "";
@@ -198,18 +260,48 @@ function showPanel(name) {
       }
       (status.events || []).forEach((event) => {
         A.since = event.id > A.since ? event.id : A.since;
+        // A WhatsApp call started from the « nouveau prospect » window: the prospect's status
+        // window waits here, also when the app was only opened for it.
+        const callName = event.sim ? "Appel" : "Appel WhatsApp";
+        if (event.type === "alert-calling" && !first) {
+          A.alertLead = { id: event.leadId, tries: 0 };
+          toast(`${callName} de ${event.label} : lancement${event.usb ? " sur le téléphone (quelques secondes)" : ""}…`);
+        }
+        if (event.type === "alert-call" && (!first || Date.now() - Date.parse(event.at) < 5 * 60 * 1000)) {
+          A.alertLead = { id: event.leadId, tries: 0 };
+          toast(event.ok
+            ? (event.usb && !event.called ? "Sur le téléphone, touchez l'icône d'appel de WhatsApp. Notez le résultat ici après l'appel." : `${callName} lancé${event.usb ? " sur le téléphone" : ""} : ${event.label}. Notez le résultat ici après l'appel.`)
+            : `L'appel de ${event.label} n'a pas pu partir : ${event.message || "vérifiez le téléphone ou WhatsApp"}. ${event.callback ? "Le rappel reste dans « À rappeler »" : "Le prospect reste dans « Nouveaux »"}.`, event.ok ? "good" : "error");
+        }
+        // A call that came in and was taken: the caller's status window waits here.
+        if (event.type === "incoming-taken" && event.leadId && (!first || Date.now() - Date.parse(event.at) < 5 * 60 * 1000)) {
+          A.alertLead = { id: event.leadId, tries: 0 };
+          toast(`Appel de ${event.label} décroché${event.created ? " : ajouté à vos prospects" : ""}. Notez le résultat ici après l'appel.`, "good");
+        }
         if (first) return;
-        if (event.type === "new") toast(`Nouveau prospect WhatsApp capté : ${event.label}${event.code ? ` (code ${event.code})` : ""}`, "good");
+        if (event.type === "incoming-missed") {
+          const what = `Appel ${event.kind === "whatsapp" ? "WhatsApp " : ""}${event.refused ? "refusé" : "manqué"} de ${event.label}`;
+          toast(!event.leadId ? `${what}.` : event.created ? `${what} : ajouté dans « Nouveaux »${event.noNumber ? " (pas de numéro : demandez-le-lui dans WhatsApp)" : ""}.` : `${what} : il est dans « À rappeler ».`, "error");
+        }
+        if (event.type === "incoming-problem") toast(`Appel de ${event.label} : ${event.message || "répondez sur le téléphone"}`, "error");
+        if (event.type === "callback-later") toast(`Rappel de ${event.label} reporté à ${event.time}.`);
+        if (event.type === "new") toast(`Nouveau prospect WhatsApp capté : ${event.label}${event.code ? ` (code ${event.code})` : ""}${event.noNumber ? ". Pas de numéro : demandez-le-lui, puis saisissez-le dans la colonne Téléphone." : ""}`, "good");
         if (event.type === "recontact") toast(`${event.label} a réécrit sur WhatsApp : remis dans « Aujourd'hui »`);
         if (event.type === "saved") toast(`Message de « ${event.label} » (contact enregistré, numéro caché) : ouvrez « WhatsApp : à l'écoute » pour l'ajouter.`);
       });
       if (A.changedAt && status.changedAt !== A.changedAt && typeof window.deskReload === "function") window.deskReload();
+      if (A.alertLead && typeof window.deskShowStatus === "function") {
+        const want = A.alertLead;
+        window.deskShowStatus(want.id).then((shown) => { want.tries += 1; if ((shown || want.tries > 8) && A.alertLead === want) A.alertLead = null; }).catch(() => {});
+      }
       A.changedAt = status.changedAt;
       if (!first && mediaChanged) window.deskReload?.();
       renderBar();
       if (A.listenOpen) renderListen();
+      if (A.rankOpen) renderRank();
     } catch {
       $("#agPills").innerHTML = `<span class="ag-pill is-bad"><i></i>Application arrêtée : relancez « CMCG Agent »</span>`;
+      A.headExtra = ""; slim(false); // the bar comes back: it is what says so
     }
   }
 
@@ -385,6 +477,8 @@ function showPanel(name) {
   const IMP_KINDS = {
     old_rdv: { title: "Anciens RDV", label: "RDV", hint: "Les personnes de l'étiquette « RDV » : elles iront dans la liste « Anciens RDV ». Aucun RDV n'est créé dans le calendrier (date et présence inconnues)." },
     old_client: { title: "Anciens clients (payé)", label: "Paid", hint: "Les personnes de l'étiquette « Paid » : elles iront dans « Anciens clients ». Noté « déclaré » : aucun paiement n'est créé." },
+    // The whole chat list, no label: everybody she talked with before the app.
+    old_chat: { title: "Anciennes discussions", label: "Discussions", all: true, hint: "Toutes vos discussions WhatsApp d'avant l'application : elles iront dans « Anciennes discussions », sans « Nouveau » ni flamme. Les personnes déjà dans votre liste ne changent pas." },
   };
   async function openImport() {
     A.capture = { mode: "import", step: "kind", kind: "", label: "", images: [], items: [], busy: 0, error: "", grabbing: false, calib: null, imports: null, contacts: null, preview: null };
@@ -396,7 +490,8 @@ function showPanel(name) {
   // The number for one line read on the screen: read, typed, found in the contacts file, or known.
   const impPhone = (item) => (item.typed ?? "").trim() || item.phone || item.matched || (item.kind === "existing" ? item.lead?.phoneDisplay || "" : "") || "";
   function impRows(c) {
-    return c.items.filter((item) => item.pick && impPhone(item)).map((item) => ({ phone: impPhone(item), name: impName(item), lastAt: item.receivedAt || "" }));
+    // Old discussions: someone shown by a name, without a number, comes in under that name.
+    return c.items.filter((item) => item.pick && (impPhone(item) || (IMP_KINDS[c.kind]?.all && impName(item)))).map((item) => ({ phone: impPhone(item), name: impName(item), lastAt: item.receivedAt || "" }));
   }
   function importHtml(c) {
     const kind = IMP_KINDS[c.kind];
@@ -404,9 +499,9 @@ function showPanel(name) {
     if (c.step === "kind") {
       const past = (c.imports || []).slice(0, 8);
       return `${head}
-        <p class="ag-muted">Les anciens RDV et les anciens clients de vos étiquettes WhatsApp Business vont dans <b>leurs propres listes</b> : ils ne se mélangent pas avec les nouveaux prospects, ne comptent pas dans les chiffres du jour et ne sont jamais proposés par PROSPECT SUIVANT. Tout reste sur ce PC.</p>
-        <div class="ag-imp-kinds">${Object.entries(IMP_KINDS).map(([key, item]) => `<button type="button" class="ag-imp-kind ${c.kind === key ? "is-on" : ""}" data-ag="imp-kind" data-kind="${key}"><b>${esc(item.title)}</b><span>Étiquette « ${esc(item.label)} »</span><small>${esc(item.hint)}</small></button>`).join("")}</div>
-        ${kind ? `<label class="ag-field">Nom de l'étiquette dans WhatsApp<input type="text" data-ag-imp-label maxlength="40" value="${esc(c.label)}" /></label>` : ""}
+        <p class="ag-muted">Les anciens RDV, les anciens clients et toutes vos anciennes discussions WhatsApp vont dans <b>leurs propres listes</b> : ils ne se mélangent pas avec les nouveaux prospects (ni « Nouveau » ni flamme), ne comptent pas dans les chiffres du jour et ne sont jamais proposés par PROSPECT SUIVANT. Seul un message reçu pendant que l'écoute tourne est un nouveau prospect. Tout reste sur ce PC.</p>
+        <div class="ag-imp-kinds">${Object.entries(IMP_KINDS).map(([key, item]) => `<button type="button" class="ag-imp-kind ${c.kind === key ? "is-on" : ""}" data-ag="imp-kind" data-kind="${key}"><b>${esc(item.title)}</b><span>${item.all ? "Toute la liste des discussions" : `Étiquette « ${esc(item.label)} »`}</span><small>${esc(item.hint)}</small></button>`).join("")}</div>
+        ${kind && !kind.all ? `<label class="ag-field">Nom de l'étiquette dans WhatsApp<input type="text" data-ag-imp-label maxlength="40" value="${esc(c.label)}" /></label>` : ""}
         ${c.error ? `<div class="ag-error">${esc(c.error)}</div>` : ""}
         <div class="ag-foot"><span class="ag-muted">Vous pourrez annuler l'import en entier.</span><button type="button" class="ag-btn is-primary" data-ag="imp-start" ${kind ? "" : "disabled"}>Commencer</button></div>
         ${past.length ? `<h3 class="ag-imp-h3">Imports précédents</h3><table class="ag-table"><tbody>${past.map((item) => `<tr><td>${esc(new Date(item.at).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }))}</td><td>${esc(IMP_KINDS[item.kind]?.title || item.kind)} · « ${esc(item.label)} »</td><td>${item.created} ajouté(s), ${item.tagged} déjà là</td><td>${item.undoneAt ? `<span class="ag-muted">Annulé</span>` : `<button type="button" class="ag-btn is-ghost" data-ag="imp-undo" data-id="${esc(item.id)}">Annuler cet import</button>`}</td></tr>`).join("")}</tbody></table>` : ""}`;
@@ -418,7 +513,7 @@ function showPanel(name) {
     const p = c.preview;
     return `${head}
       <div class="ag-steps">
-        <div><b>1. Dans WhatsApp Business</b>Affichez l'étiquette « ${esc(c.label)} » : le filtre en haut de la liste des discussions (ou Menu ⋮ → Étiquettes). WhatsApp peut rester derrière cette fenêtre.</div>
+        <div><b>1. Dans WhatsApp</b>${kind?.all ? "Affichez la liste de toutes vos discussions, sans filtre, en commençant par le haut." : `Affichez l'étiquette « ${esc(c.label)} » : le filtre en haut de la liste des discussions (ou Menu ⋮ → Étiquettes).`} WhatsApp peut rester derrière cette fenêtre.</div>
         <div><b>2. Ici</b>« Lire l'écran » : les discussions visibles sont lues sur ce PC.</div>
         <div><b>3. Jusqu'en bas</b>Faites défiler la liste dans WhatsApp, puis « Lire la suite ». Recommencez jusqu'à la dernière discussion.</div>
       </div>
@@ -426,7 +521,7 @@ function showPanel(name) {
         ${A.status?.captureArea ? `<button type="button" class="ag-btn is-ghost" data-ag="reframe" ${c.grabbing ? "disabled" : ""}>Recadrer</button>` : ""}</div>`}
       ${c.error ? `<div class="ag-error">${esc(c.error)}</div>` : ""}
       ${c.items.length ? `<div class="ag-summary"><span>${c.items.length} discussion(s) lue(s)</span><span>${c.items.length - names.length} avec numéro</span><span>${names.length} nom(s) enregistré(s)${names.length ? ` · ${found} numéro(s) trouvé(s)` : ""}</span></div>` : ""}
-      ${names.length ? `<div class="ag-note"><b>${names.length} contact(s) enregistré(s) sous un nom</b> : WhatsApp n'affiche pas leur numéro. Donnez le fichier des contacts du téléphone, l'application y cherche ces noms (le fichier est lu sur ce PC et oublié aussitôt).
+      ${names.length ? `<div class="ag-note"><b>${names.length} contact(s) enregistré(s) sous un nom</b> : WhatsApp n'affiche pas leur numéro. ${kind?.all ? "Sans numéro, ils entrent sous leur nom WhatsApp (le numéro se saisit plus tard dans la colonne Téléphone). Pour avoir les numéros tout de suite : donnez" : "Donnez"} le fichier des contacts du téléphone, l'application y cherche ces noms (le fichier est lu sur ce PC et oublié aussitôt).
           <div class="ag-imp-file"><label class="ag-btn"><input type="file" accept=".vcf,.csv,text/vcard,text/csv" data-ag-contacts hidden />📇 Choisir le fichier des contacts (.vcf ou .csv)</label>
           <span class="ag-muted">Android : Contacts → ⋮ → Exporter → fichier .vcf, puis envoyez-le sur ce PC. Ou contacts.google.com → Exporter → CSV Google.</span></div>
           ${c.contacts ? `<div class="ag-muted">${c.contacts.contacts} contacts dans le fichier · ${Object.keys(c.contacts.matches).length} nom(s) trouvé(s) · ${c.contacts.ambiguous.length} en double · ${c.contacts.missing.length} introuvable(s) : tapez leur numéro ci-dessous ou décochez-les.</div>` : ""}</div>` : ""}
@@ -438,7 +533,7 @@ function showPanel(name) {
           <td>${esc(item.timeLabel || "")}</td></tr>`).join("")}
       </tbody></table>` : ""}
       ${p ? `<div class="ag-imp-preview"><b>Vérification :</b> ${p.created} nouveau(x) dans « ${esc(kind?.title || "")} » · ${p.tagged} déjà dans votre liste (marqués) · ${p.already} déjà importé(s) · ${p.skipped.length} ignoré(s)${p.skipped.length ? ` (${esc(p.skipped.slice(0, 3).map((item) => `${item.name || item.phone} : ${item.reason}`).join(" ; "))}${p.skipped.length > 3 ? "…" : ""})` : ""}</div>` : ""}
-      <div class="ag-foot"><span class="ag-muted">${missing ? `${missing} coché(s) sans numéro : ignoré(s). ` : ""}Rien n'est envoyé au CRM.</span>
+      <div class="ag-foot"><span class="ag-muted">${missing ? (kind?.all ? `${missing} coché(s) sans numéro : importé(s) sous leur nom WhatsApp. ` : `${missing} coché(s) sans numéro : ignoré(s). `) : ""}Rien n'est envoyé au CRM.</span>
         <span><button type="button" class="ag-btn is-ghost" data-ag="imp-back">← Autre liste</button>
         ${p ? `<button type="button" class="ag-btn is-primary" data-ag="imp-save" ${rows.length ? "" : "disabled"}>Confirmer l'import</button>` : `<button type="button" class="ag-btn is-primary" data-ag="imp-check" ${rows.length && !c.grabbing ? "" : "disabled"}>Vérifier (${rows.length})</button>`}</span></div>`;
   }
@@ -483,9 +578,13 @@ function showPanel(name) {
   window.deskWaCall = (leadId) => call("/api/agent/wacall", { method: "POST", body: { leadId } });
   // Calls through the phone on the USB cable, when turned on in the settings of this PC.
   window.deskUsbOn = () => A.status?.usbCalls === true;
+  // With the phone on, messages leave through it too (texts, files, the message of an RDV), unless switched back in ⚙.
+  window.deskUsbMessagesOn = () => A.status?.usbMessages !== false;
   window.deskUsbCall = (leadId, whatsapp) => call("/api/agent/usb/call", { method: "POST", body: { leadId, whatsapp } });
   window.deskUsbHangUp = () => call("/api/agent/usb/hangup", { method: "POST", body: {} });
+  window.deskUsbChat = (leadId) => call("/api/agent/usb/chat", { method: "POST", body: { leadId } });
   // The phone sends its own position in WhatsApp; it records a voice message that the laptop starts, pauses and sends.
+  window.deskUsbMessage = (payload) => call("/api/agent/usb/message", { method: "POST", body: payload });
   window.deskUsbLocation = (leadId) => call("/api/agent/usb/location", { method: "POST", body: { leadId } });
   window.deskUsbVoice = (leadId, action) => call("/api/agent/usb/voice", { method: "POST", body: { leadId, action } });
   window.deskMediaOpen = () => call("/api/agent/media/open", { method: "POST", body: {} });
@@ -493,11 +592,88 @@ function showPanel(name) {
   // The RDV confirmation sent by the app itself (wacall.ps1 -Send): the text, then the
   // files, in the chat it has verified. Answers { sent, text, files, filesSeen, message }.
   window.deskWaSend = (payload) => call("/api/agent/wasend", { method: "POST", body: payload });
+  // ⚙ : her series of « Appeler maintenant », in a few words.
+  function alertSeries(stats) {
+    if (!stats) return "";
+    const answered = (stats.now || 0) + (stats.later || 0) + (stats.closed || 0);
+    return ` Series of the open account: <b>×${stats.streak || 0}</b> (record ${stats.best || 0})${answered ? `; today "now" ${stats.now || 0} time${stats.now === 1 ? "" : "s"} out of ${answered}` : ""}.`;
+  }
+  // ⚙ : the « appel entrant » window, on or off for this PC, and a try of it (nothing rings, nothing is answered).
+  async function incomingStep(test, button) {
+    const box = document.querySelector("[data-ag-incoming]");
+    const say = (html) => { if (box) box.innerHTML = html; };
+    button.disabled = true;
+    try {
+      if (test) {
+        say("<p>The window is on the screen: answer it (Space, <b>Répondre</b>, <b>Refuser</b>, or the cross).</p>");
+        const { answer } = await call("/api/agent/alert/incoming/test", { method: "POST", body: {} });
+        const heard = { call: "Répondre: on a real call the phone would pick up now.", close: "Refuser: on a real call the phone would cut it, and the prospect would go to « À rappeler ».",
+          hide: "Hidden: on a real call the phone would go on ringing.", timeout: "No answer: on a real call the window stays for as long as the phone rings." }[String(answer || "").split(":")[0]];
+        say(heard ? `<p><b>Test done.</b> ${heard} Nothing was answered and nothing was written.</p>` : "<p><b>The window could not be shown on this PC.</b> Windows PowerShell is needed (it is part of Windows 10 and 11).</p>");
+      } else {
+        const next = A.status?.alert?.incoming?.on === false;
+        const res = await call("/api/agent/alert/incoming", { method: "POST", body: { on: next } });
+        if (A.status) A.status.alert = { ...(A.status.alert || {}), incoming: { on: res.on } };
+        button.textContent = res.on ? "Turn off" : "Turn on";
+        say(`<p><b>${res.on ? "On." : "Off."}</b></p>`);
+      }
+    } catch (error) { say(`<p>${esc(error.message || "Error")}</p>`); }
+    button.disabled = false;
+  }
+  // ⚙ : the « c'est l'heure de rappeler » window, on or off for this PC, and a try of it (nobody is called, no callback moves).
+  async function callbackStep(test, button) {
+    const box = document.querySelector("[data-ag-callback]");
+    const say = (html) => { if (box) box.innerHTML = html; };
+    button.disabled = true;
+    try {
+      if (test) {
+        say("<p>The window is on the screen: answer it (Space, a button, <b>Autre durée</b>, or wait 45 seconds).</p>");
+        const { answer } = await call("/api/agent/alert/callback/test", { method: "POST", body: {} });
+        const [kind, value] = String(answer || "").split(":");
+        const minutes = Number(value) || 5;
+        const heard = { call: value === "alt" ? "The small call button: on a real callback the other kind of call would start now." : value === "space" ? "Space: on a real callback the call would start now." : "The big button: on a real callback the call would start now.",
+          later: `Put off ${minutes} minute${minutes === 1 ? "" : "s"}: a real callback would move by that much, and the window would come back then.`,
+          close: "Closed: a real callback would stay in the list « À rappeler », without a window.", timeout: "No answer in 45 seconds: on a real callback the window would come back 5 minutes later." }[kind];
+        say(heard ? `<p><b>Test done.</b> ${heard} Nobody was called and no callback changed.</p>` : "<p><b>The window could not be shown on this PC.</b> Windows PowerShell is needed (it is part of Windows 10 and 11).</p>");
+      } else {
+        const next = A.status?.alert?.callback?.on === false;
+        const res = await call("/api/agent/alert/callback", { method: "POST", body: { on: next } });
+        if (A.status) A.status.alert = { ...(A.status.alert || {}), callback: { on: res.on } };
+        button.textContent = res.on ? "Turn off" : "Turn on";
+        say(`<p><b>${res.on ? "On." : "Off."}</b></p>`);
+      }
+    } catch (error) { say(`<p>${esc(error.message || "Error")}</p>`); }
+    button.disabled = false;
+  }
+  // ⚙ : the « nouveau prospect » window, on or off for this PC, and a try of it (nobody is called).
+  async function alertStep(test, button) {
+    const box = document.querySelector("[data-ag-alert]");
+    const say = (html) => { if (box) box.innerHTML = html; };
+    button.disabled = true;
+    try {
+      if (test) {
+        say("<p>The window is on the screen: answer it (Space, a button, or wait 45 seconds).</p>");
+        const { answer } = await call("/api/agent/alert/test", { method: "POST", body: {} });
+        const kind = String(answer || "").split(":")[0];
+        const heard = { call: answer === "call:space" ? "Space: on a real prospect the WhatsApp call would start now." : "The big button: on a real prospect the WhatsApp call would start now.", later: "\"Dans 5 min\": on a real prospect the window would come back in 5 minutes.", close: "Closed: on a real prospect the window would not come back.", timeout: "No answer in 45 seconds: on a real prospect the window would come back in 5 minutes.", busy: "Another window of this kind is already on the screen." }[kind];
+        say(heard ? `<p><b>Test done.</b> ${heard} Nobody was called, and the series did not change.</p>` : "<p><b>The window could not be shown on this PC.</b> Windows PowerShell is needed (it is part of Windows 10 and 11).</p>");
+      } else {
+        const next = A.status?.alert?.on === false;
+        const res = await call("/api/agent/alert", { method: "POST", body: { on: next } });
+        if (A.status) A.status.alert = { ...(A.status.alert || {}), on: res.on };
+        button.textContent = res.on ? "Turn off" : "Turn on";
+        say(`<p><b>${res.on ? "On." : "Off."}</b>${alertSeries(A.status?.alert?.stats)}</p>`);
+      }
+    } catch (error) { say(`<p>${esc(error.message || "Error")}</p>`); }
+    button.disabled = false;
+  }
   // The agent's own quick messages, kept on this PC.
   window.deskQuick = {
     list: () => call("/api/agent/quick"),
     save: (message) => call("/api/agent/quick", { method: "POST", body: message }),
     remove: (id) => call(`/api/agent/quick/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    // The order she gives her messages and the centre's: the ids, as arranged.
+    order: (ids) => call("/api/agent/quick/order", { method: "POST", body: { ids } }),
   };
   const sizeLabel = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} Mo` : `${Math.max(1, Math.round(bytes / 1024))} Ko`);
   const kindIcon = (item) => (item.kind === "video" ? "🎬" : item.kind === "image" ? "🖼️" : item.kind === "audio" ? "🎤" : "📎");
@@ -517,6 +693,10 @@ function showPanel(name) {
       <div class="ag-folder"><code>${esc(s.mediaDir || "")}</code><button type="button" class="ag-btn" data-ag="media-open">Open folder</button><button type="button" class="ag-btn is-ghost" data-ag="media-folder">Change folder</button></div>
       ${media.length ? `<ul>${media.map((item) => `<li><span>${kindIcon(item)} <b>${esc(item.name)}</b> <small class="ag-muted">${esc(item.ext.toUpperCase())} · ${sizeLabel(item.size)}${item.tooBig ? " · too large (100 MB max.)" : ""}</small></span></li>`).join("")}</ul>` : `<p class="ag-muted">The folder is empty.</p>`}
       <form class="ag-media-form" data-ag-media><input name="file" type="file" required accept=".mp4,.mov,.m4v,.3gp,.jpg,.jpeg,.png,.webp,.pdf,.mp3,.m4a,.ogg,.opus,.wav,.aac" /><button type="submit" class="ag-btn">Copy to folder</button></form>
+      <h4 class="ag-sub">Location video</h4>
+      <p class="ag-muted">The video file sent by the message component « Vidéo de localisation ». It stays on this PC, wherever you keep it: WhatsApp on this PC sends that exact file to the prospect's chat, and nothing is ever picked in a phone's gallery. Link it once; replace the file or link another one whenever the video changes.</p>
+      <div class="ag-folder"><code>${s.locationVideo ? esc(s.locationVideo.path) : "Not linked yet"}</code><button type="button" class="ag-btn" data-ag="video-pick">Choose video…</button><button type="button" class="ag-btn is-ghost" data-ag="video-path">Paste a path</button>${s.locationVideo ? `<button type="button" class="ag-btn is-ghost" data-ag="video-unlink">Unlink</button>` : ""}</div>
+      ${s.locationVideo ? `<p class="${s.locationVideo.missing || s.locationVideo.tooBig ? "ag-error" : "ag-muted"}">${s.locationVideo.missing ? "This file is no longer there (moved or deleted): link the video again." : s.locationVideo.tooBig ? "This video is larger than 100 MB: WhatsApp would refuse it." : `Linked: ${esc(s.locationVideo.name)} · ${sizeLabel(s.locationVideo.size)}`}</p>` : ""}
     </section>`;
   }
 
@@ -584,7 +764,31 @@ function showPanel(name) {
         <p>The phone is plugged into this PC with a USB cable and dials when you click <b>Appeler</b>. Voice and microphone stay on the phone: pair the headset with the phone, not with the PC. Android only.</p>
         <p class="ag-muted">Once on the phone: Settings &gt; About phone &gt; tap "Build number" 7 times, then Developer options &gt; USB debugging. Plug it in and accept "Always allow from this computer".</p>
         <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="usb-toggle">${s.usbCalls ? "Turn off" : "Turn on"}</button><button type="button" class="ag-btn" data-ag="usb-check">Check the phone</button></div>
-        <div data-ag-usb aria-live="polite">${s.usbCalls ? "<p><b>On.</b></p>" : ""}</div></section>
+        <div data-ag-usb aria-live="polite">${s.usbCalls ? "<p><b>On.</b></p>" : ""}</div>
+        ${s.usbCalls ? `<h4 class="ag-sub">Messages</h4>
+        <p>${s.usbMessages !== false ? "<b>Sent by the phone.</b> Texts, files of the media folder, the location video and the message of an RDV leave through WhatsApp on the phone: nothing moves on this PC's screen, and the agent keeps working. Files are copied from this PC over the cable, never picked in the phone's gallery." : "<b>Sent by WhatsApp on this PC.</b> The app opens the chat in WhatsApp for Windows, pastes the text and the files and presses Enter: the mouse and the keyboard must be left alone meanwhile."}</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn" data-ag="usb-messages">${s.usbMessages !== false ? "Send with WhatsApp on this PC instead" : "Send through the phone"}</button></div>` : ""}</section>
+      <section class="ag-backup"><h3>New lead: "call now" window</h3>
+        <p>When a new WhatsApp prospect arrives and the agent is free (no call on the phone, no voice message being recorded, no window open in the app), a big <b>Appeler maintenant</b> window comes in front of every other program. A click, or the <b>Space</b> key whatever program is in front, starts the WhatsApp call${s.usbCalls ? " on the phone" : ""}. <b>Dans 5 min</b> asks again later, <b>Fermer</b> (or Esc) drops it for that prospect.</p>
+        <p class="ag-muted">Only for a prospect nobody has contacted yet. Nothing is called without that click or that key. Left unanswered, the window closes after 45 seconds and comes back 5 minutes later, 3 times at most.</p>
+        <p>To make "now" the answer worth giving, the window shows a clock running since the prospect wrote, and the agent's <b>series</b>: her answers <b>Appeler maintenant</b> in a row. <b>Dans 5 min</b> and <b>Fermer</b> put the series back to zero; a window nobody answered does not.</p>
+        <p>The agents are also <b>ranked</b> each day by the share of their new prospects they called at once (not by the number: they do not receive the same number of prospects). The ranking is in the app's top bar, in the window (with how many more immediate calls it takes to reach 1st place) and in the CRM (Agent reports). For it, this PC sends its agents' counts to the CRM: numbers only, nothing of the prospects.${s.alert?.ranking?.crm === false ? " <b>The CRM does not have the ranking yet</b> (it needs its update): only this PC's accounts are ranked for now." : ""}</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="alert-toggle">${s.alert?.on === false ? "Turn on" : "Turn off"}</button><button type="button" class="ag-btn" data-ag="alert-test">Show the window (test: no call)</button></div>
+        <div data-ag-alert aria-live="polite"><p><b>${s.alert?.on === false ? "Off." : "On."}</b>${alertSeries(s.alert?.stats)}</p></div>
+        <h4 class="ag-sub">Sound of a new lead</h4>
+        <p class="ag-muted">Played when the window appears. The app has its own cash-register sound; to hear another one (a sale notification you downloaded, for example), link that file here: it stays on this PC. wav, mp3, m4a, wma or aac, 5 MB at most.</p>
+        <div class="ag-folder"><code>${s.alert?.sound?.kind === "file" ? esc(s.alert.sound.path) : s.alert?.sound?.kind === "none" ? "No sound" : "The app's own sound"}</code><button type="button" class="ag-btn" data-ag="alert-sound-pick">Choose a sound…</button><button type="button" class="ag-btn is-ghost" data-ag="alert-sound-path">Paste a path</button>${s.alert?.sound?.kind !== "builtin" ? `<button type="button" class="ag-btn is-ghost" data-ag="alert-sound-builtin">App's own sound</button>` : ""}${s.alert?.sound?.kind !== "none" ? `<button type="button" class="ag-btn is-ghost" data-ag="alert-sound-none">No sound</button>` : ""}</div>
+        ${s.alert?.sound?.missing ? `<p class="ag-error">This file is no longer there (moved or deleted): the app's own sound plays until you link it again.</p>` : ""}</section>
+      <section class="ag-backup"><h3>Callback: "time to call back" window</h3>
+        <p>When an agent programs a callback (<b>À rappeler</b>: in 30 minutes, at an hour, tomorrow, on a date), the same big window comes in front of every other program when that time arrives: <b>Rappeler maintenant</b> (a click, or the <b>Space</b> key) starts the call${s.usbCalls ? " on the phone" : ""}. <b>Dans 5 min</b>, <b>Dans 10 min</b> or <b>Autre durée</b> (her own number of minutes) move the callback, and the window comes back then. <b>Fermer</b> (or Esc) leaves the callback in her list « À rappeler ».</p>
+        <p class="ag-muted">It waits while she is on a call or has a window open in the app. Left unanswered, it closes after 45 seconds and comes back 5 minutes later, 3 times at most. A callback more than 2 hours late gets no window: it is in the list « Rappels en retard ». The app must be running on this PC at that time.</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="callback-toggle">${s.alert?.callback?.on === false ? "Turn on" : "Turn off"}</button><button type="button" class="ag-btn" data-ag="callback-test">Show the window (test: no call)</button></div>
+        <div data-ag-callback aria-live="polite"><p><b>${s.alert?.callback?.on === false ? "Off." : "On."}</b></p></div></section>
+      <section class="ag-backup"><h3>Incoming calls: "the phone rings" window</h3>
+        <p>When the phone on the USB cable rings (a normal call or a WhatsApp call), a big window comes in front of every other program with the caller: the prospect's name, status and formation when the number is in the list. <b>Répondre</b> (a click, or the <b>Space</b> key) makes the phone pick up; <b>Refuser</b> cuts the call. As soon as the call is taken, on the laptop or on the phone itself, the prospect's status window opens. A caller who is not in the list is added as a prospect.</p>
+        <p class="ag-muted">A call that is not taken is written in the prospect's history, and the prospect goes to « À rappeler » (at once for a missed call, 10 minutes later for a refused one). The sound stays on the phone and its headset. ${s.usbCalls ? "" : "<b>It needs the calls through the phone (USB cable) to be on, above.</b>"}</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="incoming-toggle">${s.alert?.incoming?.on === false ? "Turn on" : "Turn off"}</button><button type="button" class="ag-btn" data-ag="incoming-test">Show the window (test: no call)</button></div>
+        <div data-ag-incoming aria-live="polite"><p><b>${s.alert?.incoming?.on === false ? "Off." : "On."}</b></p></div></section>
       <section class="ag-backup"><h3>Updates</h3>
         <p>This PC has version <b>${esc(s.version)}</b>. New versions are downloaded from the project's GitHub page: no file to carry from PC to PC.</p>
         <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="update-check">Check for updates</button></div>
@@ -737,6 +941,7 @@ function showPanel(name) {
     known: ["Déjà suivi : rien à faire", "k-known"],
     saved: ["Contact enregistré : saisissez son numéro", "k-name-only"],
     added: ["Ajouté", "k-new"],
+    "new-name": ["Nouveau prospect ajouté sous son nom WhatsApp : numéro à demander", "k-new"],
   };
   function openListen() { A.listenOpen = true; A.heardKey = ""; renderListen(true); }
   function renderListen(force = false) {
@@ -773,7 +978,7 @@ function showPanel(name) {
             ${item.outcome === "saved" ? `<form class="ag-heard-add" data-ag-heard="${esc(item.id)}"><input data-ag-heard-phone inputmode="tel" maxlength="20" placeholder="Son numéro : 06…" aria-label="Numéro de ${esc(item.who)}" /><button type="submit" class="ag-btn">Ajouter</button></form>`
               : item.leadId ? `<button type="button" class="ag-btn is-ghost" data-ag="open-lead" data-id="${esc(item.leadId)}">Ouvrir la fiche</button>` : ""}</td></tr>`).join("")}
       </tbody></table>` : `<p class="ag-muted">Rien entendu depuis le démarrage de l'application.</p>`}
-      <p class="ag-muted">Contact enregistré : WhatsApp montre son nom, pas son numéro. Ouvrez la discussion, copiez le numéro, puis « Ajouter ». Si ce n'est pas un prospect (famille, collègue…), ignorez-le. Cette liste reste sur ce PC, n'est jamais envoyée au CRM et s'efface quand l'application redémarre.</p>
+      <p class="ag-muted">Un nom sans numéro (elle écrit sous un nom WhatsApp, ou c'est un contact enregistré dans le téléphone) : elle devient un prospect sous ce nom. Demandez-lui son numéro dans WhatsApp, puis saisissez-le dans la colonne Téléphone de sa ligne. Si ce n'est pas un prospect (famille, collègue…), classez-la « Non qualifié ». Cette liste reste sur ce PC, n'est jamais envoyée au CRM et s'efface quand l'application redémarre.</p>
       <div class="ag-foot"><span class="ag-muted">Groupes et messages personnels apparaissent aussi ici : utilisez le numéro WhatsApp du travail.</span>
         <button type="button" class="ag-btn" data-ag="listen-toggle">${l.paused ? "Reprendre l'écoute" : "Mettre l'écoute en pause"}</button></div></div>`;
   }
@@ -890,6 +1095,7 @@ function showPanel(name) {
     const target = event.target.closest("[data-ag]");
     if (!target) return;
     const act = target.dataset.ag;
+    if (act === "menu") { toggleMenu(target); return; }
     if (act === "auth-mode") { renderAuth(target.dataset.mode); return; }
     if (act === "logout") {
       target.disabled = true;
@@ -909,7 +1115,7 @@ function showPanel(name) {
       if (row) { row.hidden = !row.hidden; if (!row.hidden) row.querySelector("input")?.focus(); }
       return;
     }
-    if (act === "setup-cancel") { $("#agSetup").hidden = true; A.screen = ""; showPanel("desk"); return; }
+    if (act === "setup-cancel") { $("#agSetup").hidden = true; A.screen = ""; showPanel("desk"); renderBar(); return; }
     if (act === "capture") { openCapture(); askNotifications(); return; }
     if (act === "import-list") { openImport(); return; }
     if (act === "imp-kind" && A.capture?.mode === "import") { const key = target.dataset.kind; A.capture.kind = key; A.capture.label = IMP_KINDS[key].label; A.capture.error = ""; renderCapture(); return; }
@@ -945,6 +1151,21 @@ function showPanel(name) {
       return;
     }
     if (act === "media-open") { call("/api/agent/media/open", { method: "POST", body: {} }).catch((error) => toast(error.message, "error")); return; }
+    if (act === "video-pick" || act === "video-path" || act === "video-unlink") {
+      let body = { path: "" };
+      if (act === "video-pick") { body = { pick: true }; toast("A Windows file window opens on this PC: choose the video."); }
+      if (act === "video-path") {
+        const typed = window.prompt("Full path of the location video (in the Explorer: Shift + right-click the file > Copy as path):", A.status?.locationVideo?.path || "");
+        if (!typed) return;
+        body = { path: typed };
+      }
+      try {
+        const done = await call("/api/agent/location-video", { method: "POST", body });
+        if (!done.cancelled) toast(done.locationVideo ? `Location video linked: ${done.locationVideo.name}` : "Location video unlinked.", "good");
+        await refresh(); openSettings();
+      } catch (error) { toast(error.message, "error"); }
+      return;
+    }
     if (act === "media-folder") {
       const path = window.prompt("Full path of the media folder (e.g. G:\\My Drive\\CMCG Media):", A.status?.mediaDir || "");
       if (!path) return;
@@ -953,10 +1174,37 @@ function showPanel(name) {
     }
     if (act === "listen-open") { openListen(); return; }
     if (act === "listen-close") { A.listenOpen = false; $("#agModal").innerHTML = ""; return; }
+    if (act === "rank-open") { openRank(); return; }
+    if (act === "rank-close") { A.rankOpen = false; $("#agModal").innerHTML = ""; return; }
     if (act === "open-lead") { A.listenOpen = false; $("#agModal").innerHTML = ""; window.location.hash = `#view=desk&lead=${target.dataset.id}`; return; }
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
     if (act === "usb-toggle" || act === "usb-check") { usbStep(act === "usb-toggle", target); return; }
+    if (act === "usb-messages") {
+      target.disabled = true;
+      call("/api/agent/usb/messages", { method: "POST", body: { on: A.status.usbMessages === false } })
+        .then((res) => { A.status.usbMessages = res.on; openSettings(); if (typeof window.deskReload === "function") window.deskReload(); })
+        .catch((error) => { target.disabled = false; toast(error.message || "Error", "error"); });
+      return;
+    }
+    if (act === "alert-toggle" || act === "alert-test") { alertStep(act === "alert-test", target); return; }
+    if (act === "callback-toggle" || act === "callback-test") { callbackStep(act === "callback-test", target); return; }
+    if (act === "incoming-toggle" || act === "incoming-test") { incomingStep(act === "incoming-test", target); return; }
+    if (act === "alert-sound-pick" || act === "alert-sound-path" || act === "alert-sound-builtin" || act === "alert-sound-none") {
+      let body = act === "alert-sound-none" ? { none: true } : { builtin: true };
+      if (act === "alert-sound-pick") { body = { pick: true }; toast("A Windows file window opens on this PC: choose the sound."); }
+      if (act === "alert-sound-path") {
+        const typed = window.prompt("Full path of the sound file (in the Explorer: Shift + right-click the file > Copy as path):", A.status?.alert?.sound?.path || "");
+        if (!typed) return;
+        body = { path: typed };
+      }
+      try {
+        const done = await call("/api/agent/alert/sound", { method: "POST", body });
+        if (!done.cancelled) toast(done.sound.kind === "file" ? `Sound linked: ${done.sound.name}` : done.sound.kind === "none" ? "No sound for the window." : "The app's own sound plays.", "good");
+        await refresh(); openSettings();
+      } catch (error) { toast(error.message, "error"); }
+      return;
+    }
     if (act === "update-check" || act === "update-install") { updateStep(act === "update-install", target); return; }
     if (act === "courses-open") { openCourses(); return; }
     if (act === "levels-open") { openList("levels"); return; }
@@ -1070,7 +1318,12 @@ function showPanel(name) {
     const digits = field.value.replace(/\D/g, "");
     if (digits.length >= 9 && !item.pick) { item.pick = true; const box = document.querySelector(`[data-ag-pick="${field.dataset.agPhone}"]`); if (box) box.checked = true; }
   });
+  // A choice in the menu, a click anywhere else, or Esc: the menu goes away.
+  document.addEventListener("click", (event) => {
+    if (document.body.classList.contains("ag-menu-open") && !event.target.closest("[data-ag='menu']")) toggleMenu(null, false);
+  }, true);
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && document.body.classList.contains("ag-menu-open")) toggleMenu(null, false);
     if (event.key === "Enter" && event.target.closest?.("[data-ag-course-new]")) { event.preventDefault(); addCourse(); }
     if (event.key === "Enter" && event.target.closest?.("[data-ag-status-new]")) { event.preventDefault(); addStatus(); }
   });

@@ -225,9 +225,20 @@ function applySync(state, keyAgent, body) {
   const position = new Map(state.crmLeads.map((lead, index) => [lead.id, index]));
   leadsIn.forEach((raw) => {
     const lead = plainData(raw);
+    // A number, or (she wrote on WhatsApp without showing one) the name WhatsApp gives her.
+    const numbered = /^\d{6,15}$/.test(String(lead?.phone || ""));
+    const nameOnly = !numbered && lead?.phone === "" && typeof lead.waName === "string" && Boolean(lead.waName.trim());
     const valid = lead && LEAD_ID_RE.test(String(lead.id || "")) && allowed.has(String(lead.agentId || ""))
-      && /^\d{6,15}$/.test(String(lead.phone || "")) && SYNC_STATUSES.has(lead.status);
+      && (numbered || nameOnly) && SYNC_STATUSES.has(lead.status);
     if (!valid) { out.leads.skipped += 1; return; }
+    // The second number and what each number serves: kept only when well formed.
+    if (lead.phone2 !== undefined && !(numbered && /^\d{6,15}$/.test(String(lead.phone2)) && lead.phone2 !== lead.phone)) { delete lead.phone2; delete lead.phone2Raw; }
+    if (lead.waName !== undefined) lead.waName = String(lead.waName).slice(0, 80);
+    if (lead.phoneUse !== undefined) {
+      const use = {};
+      ["wa", "call"].forEach((channel) => { const pick = Number(lead.phoneUse?.[channel]); if (pick === 1 || (pick === 2 && lead.phone2)) use[channel] = pick; });
+      if (Object.keys(use).length) lead.phoneUse = use; else delete lead.phoneUse;
+    }
     const index = position.get(lead.id);
     const existing = index === undefined ? null : state.crmLeads[index];
     if (existing && existing.origin !== "laptop") { out.leads.skipped += 1; return; }
@@ -415,6 +426,7 @@ function applyReport(state, agent, report) {
     snapshot: report.snapshot,
     health: report.health,
   };
+  if (previous.callNow) entry.callNow = previous.callNow; // sent apart (applyCallNow): a counts report does not erase it
   state.agentReports[agent.id] = entry;
   // Replace this agent's app outcomes inside the window (the app always resends the
   // whole window, so corrections and later registrations stay exact).
@@ -437,6 +449,45 @@ function applyReport(state, agent, report) {
   return { stored: true, activityRows: report.activity.length, outcomes: created };
 }
 
+// ---------- « Appeler maintenant » : the day's ranking between agents ----------
+// The laptop app shows a window when a new prospect arrives; each agent's answers to it are
+// counted on her laptop (agent-app/lib/alert.js): per prospect, called at once (now), put
+// off (later), closed, or left unanswered (missed), plus her series of « now » in a row.
+// A laptop sends those counts for its agents (numbers and a day, nothing else) and gets the
+// day's rows of every agent back, to rank them by the share called at once.
+const CALL_NOW_FIELDS = ["now", "later", "closed", "missed", "streak", "best"];
+const CALL_NOW_MAX_AGENTS = 30;
+function callNowRanking(state, today) {
+  normalizeAgentReports(state);
+  return (state.agents || []).filter((agent) => agent.active !== false).map((agent) => ({ agent, row: state.agentReports[agent.id]?.callNow }))
+    .filter(({ row }) => row && row.day === today)
+    .map(({ agent, row }) => ({ agentId: agent.id, name: cleanText(agent.name, 40) || "Agent", ...Object.fromEntries(CALL_NOW_FIELDS.map((field) => [field, row[field] || 0])), at: row.at || "" }));
+}
+function applyCallNow(state, keyAgent, body) {
+  onlyKeys(body, ["version", "day", "agents"], "Ranking");
+  if (body.version !== 1) throw new ReportError(400, "Unsupported ranking version");
+  const today = day(body.day, "day");
+  const rows = body.agents === undefined ? [] : body.agents;
+  if (!Array.isArray(rows)) throw new ReportError(400, "agents must be a list");
+  if (rows.length > CALL_NOW_MAX_AGENTS) throw new ReportError(400, `agents: at most ${CALL_NOW_MAX_AGENTS} per request`);
+  normalizeAgentReports(state);
+  const at = nowIso();
+  // changed: something to store (the laptops ask often, to see the others' numbers).
+  let changed = false;
+  rows.forEach((row) => {
+    onlyKeys(row, ["agentId", ...CALL_NOW_FIELDS], "ranking row");
+    const agent = agentForApp(state, keyAgent, typeof row.agentId === "string" ? row.agentId : "");
+    const counts = Object.fromEntries(CALL_NOW_FIELDS.map((field) => [field, count(row[field] ?? 0)]));
+    counts.best = Math.max(counts.best, counts.streak);
+    const before = state.agentReports[agent.id]?.callNow;
+    if (before && before.day === today && CALL_NOW_FIELDS.every((field) => before[field] === counts[field])) return;
+    const entry = state.agentReports[agent.id] || (state.agentReports[agent.id] = { activity: [], lostReasons: [] });
+    entry.callNow = { day: today, ...counts, at };
+    changed = true;
+  });
+  return { day: today, ranking: callNowRanking(state, today), changed };
+}
+
 // ---------- Admin view ----------
 function reportsView(state, { from = "", to = "" } = {}) {
   normalizeAgentReports(state);
@@ -447,6 +498,7 @@ function reportsView(state, { from = "", to = "" } = {}) {
       id: agent.id, name: agent.name, active: agent.active !== false,
       hasKey: Boolean(agent.appKeyHash), keyCreatedAt: agent.appKeyCreatedAt || "", lastReportAt: entry?.receivedAt || "",
       app: entry?.app || "", health: entry?.health || null, snapshot: entry?.snapshot || null,
+      callNow: entry?.callNow || null,
     };
   });
   const activity = [];
@@ -461,6 +513,6 @@ function reportsView(state, { from = "", to = "" } = {}) {
 module.exports = {
   ReportError, ACTIVITY_FIELDS, SNAPSHOT_FIELDS, KEY_PREFIX,
   normalizeAgentReports, createAppKey, revokeAppKey, agentForKey, bearerKey, sha256,
-  knownCodes, configFor, validateReport, applyReport, reportsView,
+  knownCodes, configFor, validateReport, applyReport, reportsView, applyCallNow, callNowRanking,
   registerAgent, laptopAgents, agentForApp, applySync, plainData, laptopCopiesFor, restoreFor,
 };
