@@ -138,12 +138,12 @@ function showPanel(name) {
     else if (l.listener === "unsupported") listen = `<button type="button" class="ag-pill is-warn" data-ag="listen-open"><i></i>Écoute indisponible sur ce PC : utilisez la capture</button>`;
     else listen = `<button type="button" class="ag-pill is-bad" data-ag="listen-open"><i></i>WhatsApp : écoute arrêtée (${esc(l.lastError || "…")})</button>`;
     const crm = crmPill(s);
-    $("#agPills").innerHTML = listen + crm + rankPill(s);
+    $("#agPills").innerHTML = modeSwitch(s) + listen + crm + rankPill(s);
     // At work, this bar is put away behind ☰ and the list of prospects gets the screen. The
     // Desk's own bar keeps the ranking, and whatever is not as it should be (listening stopped, CRM refused…).
     // (In few words there: the menu has the whole sentence.)
     const short = (pill) => pill.replace(/(<\/i>)([^<]*)(<\/button>)$/, (all, dot, text, end) => `${dot}${esc(unesc(text).replace(/\s*\([^)]*\)\s*$/, "").replace(/ : (envoi en attente|utilisez la capture|reconnectez|prévenez l'administrateur)$/, ""))}${end}`);
-    A.headExtra = rankPill(s) + [listen, crm].filter((pill) => /is-(bad|warn)/.test(pill)).map(short).join("");
+    A.headExtra = modeSwitch(s) + rankPill(s) + [listen, crm].filter((pill) => /is-(bad|warn)/.test(pill)).map(short).join("");
     slim(true);
   }
   const unesc = (text) => { const box = document.createElement("textarea"); box.innerHTML = text; return box.value; };
@@ -166,6 +166,58 @@ function showPanel(name) {
   }
   window.deskHeadExtra = () => A.headExtra || "";
   window.deskHeadMenu = () => `<button type="button" class="dk-icon-btn ag-menu-btn" data-ag="menu" aria-haspopup="true" aria-expanded="${document.body.classList.contains("ag-menu-open")}" aria-label="Menu : capture WhatsApp, import, réglages, se déconnecter" title="Menu : capture WhatsApp, import, réglages, se déconnecter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z"/></svg></button>`;
+
+  // Where calls and messages go, in the Desk's bar (always in view, one click): through the phone
+  // on the USB cable (sound on the phone and its headset), or through WhatsApp on this PC
+  // (sound on the headset plugged into the PC). Kept per PC: each agent has her own.
+  const MODE_ICON = {
+    phone: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm0 3v13h8V5H8Zm4 14.2a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>`,
+    pc: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-6v2h3v2H7v-2h3v-2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm0 2v9h16V6H4Z"/></svg>`,
+  };
+  function modeSwitch(s) {
+    const phone = s.usbCalls === true;
+    const one = (on, key, label, title) => `<button type="button" class="${on ? "is-on" : ""}" data-ag="mode-${key}" aria-pressed="${on}" title="${title}">${MODE_ICON[key]}${label}</button>`;
+    const state = phone ? s.phone || "" : "";
+    const lost = state && state !== "ready" ? `<button type="button" class="ag-pill is-bad ag-phone-lost" data-ag="phone-reconnect" title="${esc(PHONE_LOST[state]?.[1] || "")}"><i></i>${esc(A.phoneBusy ? "Recherche du téléphone…" : PHONE_LOST[state]?.[0] || "Téléphone : reconnecter")}</button>` : "";
+    // Said once when it changes, not at every look.
+    if (phone && A.phoneWas && state && state !== A.phoneWas) toast(state === "ready" ? "Téléphone reconnecté." : PHONE_LOST[state]?.[1] || "Téléphone débranché.", state === "ready" ? "good" : "error");
+    A.phoneWas = state;
+    return lost + `<span class="ag-mode${A.modeBusy ? " is-busy" : ""}" role="group" aria-label="Appels et messages : par le téléphone ou par ce PC">${one(phone, "phone", "Téléphone", "Appels et messages par le téléphone (câble USB) : le son reste sur le téléphone et son casque")}${one(!phone, "pc", "PC", "Appels et messages par WhatsApp sur ce PC : le son passe par le casque branché au PC")}</span>`;
+  }
+  const PHONE_LOST = {
+    none: ["Téléphone débranché : reconnecter", "Téléphone débranché : rebranchez le câble USB et déverrouillez le téléphone. Il est retrouvé tout seul ; sinon cliquez sur « reconnecter »."],
+    unauthorized: ["Téléphone : accepter sur l'écran", "Sur le téléphone, acceptez « Autoriser le débogage USB » (cochez « Toujours autoriser »)."],
+    several: ["Plusieurs téléphones branchés", "Laissez un seul téléphone branché sur ce PC."],
+  };
+  async function phoneReconnect() {
+    if (A.phoneBusy) return;
+    A.phoneBusy = true;
+    renderBar();
+    try {
+      const found = await call("/api/agent/usb/reconnect", { method: "POST", body: {} });
+      A.phoneBusy = false;
+      if (A.status) A.status.phone = found.phone;
+      if (found.phone === A.phoneWas && found.phone !== "ready") toast(PHONE_LOST[found.phone]?.[1] || "Téléphone introuvable.", "error");
+    } catch (error) { A.phoneBusy = false; toast(error.message || "Téléphone introuvable.", "error"); }
+    renderBar();
+  }
+  const MODE_PHONE_SAY = { ready: "Mode Téléphone : appels et messages par le téléphone.", unauthorized: "Mode Téléphone : déverrouillez le téléphone et acceptez « Autoriser le débogage USB ».", none: "Mode Téléphone : branchez le téléphone avec le câble USB et déverrouillez-le.", several: "Mode Téléphone : laissez un seul téléphone branché." };
+  async function setMode(phone) {
+    if (A.modeBusy || !A.status || (A.status.usbCalls === true) === phone) return;
+    A.modeBusy = true;
+    renderBar();
+    try {
+      const found = await call("/api/agent/usb", { method: "POST", body: { on: phone } });
+      A.status.usbCalls = found.on;
+      A.status.phone = found.on ? found.phone : "";
+      A.phoneWas = A.status.phone;
+      if (found.on) toast(MODE_PHONE_SAY[found.phone] || MODE_PHONE_SAY.ready, found.phone === "ready" ? "good" : "error");
+      else toast("Mode PC : les appels WhatsApp et les messages passent par WhatsApp sur ce PC, avec le casque du PC.", "good");
+    } catch (error) { toast(error.message || "Le mode n'a pas pu être changé.", "error"); }
+    A.modeBusy = false;
+    renderBar();
+    if (typeof window.deskReload === "function") window.deskReload();
+  }
 
   // The day's ranking between agents: who calls new prospects at once (by share, not by number).
   const placeOf = (rank) => (rank === 1 ? "1re" : `${rank}e`);
@@ -1179,6 +1231,8 @@ function showPanel(name) {
     if (act === "open-lead") { A.listenOpen = false; $("#agModal").innerHTML = ""; window.location.hash = `#view=desk&lead=${target.dataset.id}`; return; }
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
+    if (act === "phone-reconnect") { phoneReconnect(); return; }
+    if (act === "mode-phone" || act === "mode-pc") { setMode(act === "mode-phone"); return; }
     if (act === "usb-toggle" || act === "usb-check") { usbStep(act === "usb-toggle", target); return; }
     if (act === "usb-messages") {
       target.disabled = true;

@@ -157,6 +157,15 @@ Quand vous choisissez **À rappeler** avec une heure (dans 30 min, demain 15h00,
 - Ces réponses ne comptent ni dans votre série ni dans le classement.
 - **Réglages** (⚙ → *Callback: "time to call back" window*, en anglais) : *Turn off* / *Turn on* pour ce PC ; *Show the window (test: no call)* pour la voir sans appeler personne.
 
+### Téléphone ou PC : le bouton dans la barre
+
+En haut de l'écran des prospects, le bouton **Téléphone | PC** choisit par où passent les appels et les messages, pour ce PC seulement :
+
+- **Téléphone** : par le téléphone branché avec le câble USB. Le son reste sur le téléphone et son casque.
+- **PC** : par WhatsApp pour Windows, avec le casque branché au PC (WhatsApp pour Windows doit être relié au compte WhatsApp de l'agent : WhatsApp du téléphone > Appareils connectés). Seuls les appels WhatsApp passent par le casque du PC ; un appel normal (carte SIM) reste sur le téléphone.
+
+Si le téléphone est débranché en mode Téléphone, un bouton rouge **Téléphone débranché : reconnecter** apparaît à côté. Rebranchez le câble : il est retrouvé tout seul en quelques secondes. Sinon, cliquez sur ce bouton.
+
 ### Appel entrant : la fenêtre « Le téléphone sonne »
 
 Avec le téléphone branché en USB, quand il **sonne** (appel normal ou appel WhatsApp), une grande fenêtre bleue passe **devant tous les autres programmes** : le nom du prospect, son numéro, son statut et sa formation s'il est dans votre liste ; sinon le numéro seul.

@@ -1961,3 +1961,54 @@ test("Incoming calls: the phone rings and the window shows who; taken, the call 
   assert.equal(shown().length, 5, "no window");
   assert.equal(calls(karim.id).length, 3, "nothing written");
 });
+
+test("laptop app: Téléphone or PC from the bar, and a phone that is unplugged then back", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-agent-mode-"));
+  const wpn = path.join(dir, "wpndatabase.db");
+  const fake = fakeNotificationDb(wpn);
+  const home = path.join(dir, "agent-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: CODES, programs: [], desk: {}, reportEveryMinutes: 5, usbCalls: true, callbackAlert: false, newLeadAlert: false }));
+  const phone = path.join(dir, "adb.txt");
+  const port = await freePort();
+  const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: wpn, CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"),
+    CMCG_AGENT_FAKE_ALERT: path.join(dir, "alert.txt"), CMCG_AGENT_FAKE_ADB: phone, CMCG_AGENT_FAKE_ADB_DONE: "1", CMCG_AGENT_PHONE_SCAN_MS: "120",
+  }, "CMCG Agent");
+  t.after(() => { child.kill(); fake.db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  assert.equal(init.status, 200, init.data.error);
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  const status = async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data;
+  const phoneIs = (want) => waitFor(async () => (await status()).phone === want);
+
+  assert.ok(await phoneIs("ready"), "phone mode: the phone is seen");
+  // The cable is pulled: the bar is told; « reconnecter » looks again and says the same.
+  fs.writeFileSync(`${phone}.unplugged`, "1");
+  assert.ok(await phoneIs("none"), "unplugged is seen by itself");
+  let again = await json(`${app}/api/agent/usb/reconnect`, { method: "POST", headers: LOCAL, body: {} });
+  assert.equal(again.status, 200, again.data.error);
+  assert.equal(again.data.phone, "none");
+  // Plugged back: found without a click.
+  fs.rmSync(`${phone}.unplugged`);
+  assert.ok(await phoneIs("ready"), "plugged back is seen by itself");
+
+  // PC mode: nothing is asked of the phone any more, and nothing is said of it.
+  const pc = await json(`${app}/api/agent/usb`, { method: "POST", headers: LOCAL, body: { on: false } });
+  assert.equal(pc.status, 200, pc.data.error);
+  assert.equal(pc.data.on, false);
+  let now = await status();
+  assert.equal(now.usbCalls, false);
+  assert.equal(now.phone, "");
+  again = await json(`${app}/api/agent/usb/reconnect`, { method: "POST", headers: LOCAL, body: {} });
+  assert.equal(again.status, 409);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).usbCalls, false, "kept for the next start");
+
+  // Back to the phone.
+  const back = await json(`${app}/api/agent/usb`, { method: "POST", headers: LOCAL, body: { on: true } });
+  assert.equal(back.status, 200, back.data.error);
+  now = await status();
+  assert.equal(now.usbCalls, true);
+  assert.equal(now.phone, "ready");
+});

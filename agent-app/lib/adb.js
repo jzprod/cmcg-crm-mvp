@@ -48,6 +48,23 @@ async function status(home) {
   if (ready.length === 1) return { installed: true, phone: "ready" };
   return { installed: true, phone: rows.some((parts) => parts[1] === "unauthorized") ? "unauthorized" : "none" };
 }
+// The watcher's look (every few seconds): the same answer, without a line in the pretend phone's log.
+// A file "<pretend log>.unplugged" plays a phone that was unplugged.
+async function phone(home) {
+  if (pretend || fake()) return { installed: true, phone: fake() && fs.existsSync(`${fake()}.unplugged`) ? "none" : "ready" };
+  return status(home);
+}
+// « Reconnecter » : the phone tool is restarted (it sometimes keeps a dead link after the cable was pulled), then a look.
+async function reconnect(home) {
+  if (pretend || fake()) return phone(home);
+  if (!installed(home)) return { installed: false, phone: "none" };
+  await run(home, ["kill-server"], 10000);
+  await run(home, ["start-server"], 20000);
+  let found = await status(home);
+  // The phone takes a moment to come back after the restart.
+  for (let tries = 0; tries < 4 && found.phone === "none"; tries += 1) { await new Promise((resolve) => setTimeout(resolve, 1000)); found = await status(home); }
+  return found;
+}
 // Moroccan numbers as the phone dials them: 0612345678 -> +212612345678.
 function international(phone) {
   const digits = String(phone || "").replace(/\D/g, "");
@@ -764,4 +781,4 @@ const declineCall = (home, kind) => ringAct(home, kind, false);
 let line = Promise.resolve();
 const inTurn = (work) => (...args) => { const mine = line.then(() => work(...args)); line = mine.catch(() => {}); return mine; };
 
-module.exports = { setup, status, dial: inTurn(dial), openWhatsApp: inTurn(openWhatsApp), openChat: inTurn(openChat), sendLocation: inTurn(sendLocation), hangUp: inTurn(hangUp), voice: inTurn(voice), sendMessage: inTurn(sendMessage), chatBar, chatTail, newEnd, plainText, pretendPhone, shareTarget, sameChat, international, installed, callTarget, locationTarget, callStrip, endCallTarget, callService, callRunning, voiceControls, recordingIn, incoming, incomingOf, ringTarget, answerCall: inTurn(answerCall), declineCall: inTurn(declineCall) };
+module.exports = { setup, status, phone, reconnect: inTurn(reconnect), dial: inTurn(dial), openWhatsApp: inTurn(openWhatsApp), openChat: inTurn(openChat), sendLocation: inTurn(sendLocation), hangUp: inTurn(hangUp), voice: inTurn(voice), sendMessage: inTurn(sendMessage), chatBar, chatTail, newEnd, plainText, pretendPhone, shareTarget, sameChat, international, installed, callTarget, locationTarget, callStrip, endCallTarget, callService, callRunning, voiceControls, recordingIn, incoming, incomingOf, ringTarget, answerCall: inTurn(answerCall), declineCall: inTurn(declineCall) };

@@ -197,6 +197,15 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
 .dk-head-extra .ag-pill { display: inline-block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: inherit; vertical-align: middle; }
 .dk-head-extra .ag-pill i { display: inline-block; margin-right: 6px; vertical-align: 1px; }
 .dk-head-extra .ag-pill.is-rank { max-width: none; flex: none; }
+/* Téléphone | PC : where calls and messages go, one click, always in view. */
+.ag-mode { display: inline-flex; flex: none; padding: 2px; border: 1px solid var(--dk-line); border-radius: 999px; background: #fff; }
+.ag-mode button { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 3px 11px; border: 0; border-radius: 999px; background: transparent; color: var(--dk-ink-2); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background-color .15s, color .15s; }
+.ag-mode button svg { width: 14px; height: 14px; fill: currentColor; }
+.ag-mode button:hover { background: rgba(var(--dk-shade), .07); }
+.ag-mode button.is-on { background: var(--dk-pink-d); color: #fff; }
+.ag-mode button:focus-visible { outline: 2px solid var(--dk-pink-d); outline-offset: 2px; }
+.ag-mode.is-busy { opacity: .6; pointer-events: none; }
+.ag-slim.ag-menu-open .ag-mode { justify-self: start; }
 .ag-menu-btn { border: 1px solid var(--dk-line); background: #fff; }
 .ag-menu-btn svg { width: 18px; height: 18px; fill: currentColor; }
 .ag-menu-btn[aria-expanded="true"] { border-color: var(--dk-pink); color: var(--dk-pink-d); }

@@ -561,6 +561,15 @@ WhatsApp now lets someone write to a business under a user name, without showing
 - **What is imported is the list of people** (name or number, date of the last message), not every message of every conversation.
 - **Only a message received while the app listens makes a new prospect.** When an imported old discussion, untouched since, writes again, she becomes "Nouveau", received now, with the flame, the first-contact clock and the "call now" window (`recordRecontact` returns `fresh`). An old RDV, an old client, or an old discussion the agent worked on since comes back as "a réécrit". An old contact who writes always comes back, also within 24 hours of the import (before this version she stayed hidden that day).
 
+### Téléphone or PC: the switch in the bar
+
+The Desk's bar in the laptop app has a two-way switch, always in view (`modeSwitch` in `agent-app/public/agent.js`, kept per PC in `config.usbCalls`):
+
+- **Téléphone**: calls and messages go through the phone on the USB cable; the sound is on the phone and its headset.
+- **PC**: WhatsApp calls and messages go through WhatsApp for Windows on this PC; the sound is on the headset plugged into the PC. WhatsApp for Windows must be linked to the agent's WhatsApp account. A normal (SIM) call cannot have its sound on the PC through the cable; the "the phone rings" window is off in this mode (WhatsApp for Windows rings by itself).
+
+In Téléphone mode the app looks at the phone every 4 s (`scanPhone`, `Adb.phone`): status `phone` is `ready`, `none`, `unauthorized` or `several`. When it is not ready, a red button "Téléphone débranché : reconnecter" shows next to the switch; a cable put back is found by itself, and the button restarts the phone tool (`POST /api/agent/usb/reconnect`, `Adb.reconnect`). A new connection to the CRM keeps the mode and the windows' on/off choices.
+
 ### Incoming calls (phone on the USB cable)
 
 The laptop app looks at the plugged phone every two seconds (`scanRing` in `agent-app/server.js`, `incoming` in `agent-app/lib/adb.js`). It only reads what the phone says of itself:

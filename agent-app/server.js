@@ -404,6 +404,23 @@ const alerts = Alert.create({
 // the prospect's status window opens (an unknown caller is first added as a prospect).
 // Not taken: noted in the prospect's history, who goes to « À rappeler »; an unknown number
 // becomes a new prospect. Only what the phone says is written: rang, taken, or not.
+// The phone on the cable, looked at every few seconds: the bar says when it is unplugged, and
+// when it is back (a cable put back is found by itself; « Reconnecter » restarts the phone tool).
+const PHONE_SCAN_MS = Number(process.env.CMCG_AGENT_PHONE_SCAN_MS) || 4000;
+let phoneState = "";
+let phoneLooking = false;
+function phoneIs(found) {
+  const next = found.installed === false ? "none" : found.phone || "none";
+  if (next !== phoneState) { log(`phone: ${next}`); if (next === "ready") ringNextAt = 0; changedAt = Date.now(); }
+  phoneState = next;
+  return next;
+}
+async function scanPhone() {
+  if (config.usbCalls !== true) { phoneState = ""; return; }
+  if (phoneLooking) return;
+  phoneLooking = true;
+  try { phoneIs(await Adb.phone(homeDir())); } catch { /* the next look says */ } finally { phoneLooking = false; }
+}
 const incomingOn = () => config.usbCalls === true && config.incomingAlert !== false;
 const RING_SCAN_MS = Math.max(100, Number(process.env.CMCG_AGENT_RING_SCAN_MS) || 2000); // (the variable: tests)
 const RING_OFF_MS = 10 * 1000; // no phone answers: looked at less often
@@ -714,6 +731,8 @@ async function connectTo(crmUrl, key, fresh, adminLogin) {
   const sameCrm = config.crmUrl === crmUrl && config.agent?.id === fresh.agent.id;
   config = {
     ...(config.adminLogin ? { adminLogin: config.adminLogin } : {}), ...(config.laptopId ? { laptopId: config.laptopId } : {}),
+    // What was chosen on this PC stays through a new connection: phone or PC, the windows that are on or off.
+    ...Object.fromEntries(["usbCalls", "usbMessages", "newLeadAlert", "callbackAlert", "incomingAlert"].filter((name) => config[name] !== undefined).map((name) => [name, config[name]])),
     crmUrl, key, agent: fresh.agent, codes: fresh.codes || [], programs: fresh.programs || [], desk: fresh.desk || {},
     reportEveryMinutes: fresh.reportEveryMinutes || 5, syncEveryMinutes: fresh.syncEveryMinutes || 10, configAt: new Date().toISOString(),
   };
@@ -1077,6 +1096,7 @@ async function handleAgent(req, res, url, session) {
       seen: listener.seen,
       captureArea: Boolean(Winshot.cleanArea(state.capture.area)),
       usbCalls: config.usbCalls === true,
+      phone: config.usbCalls === true ? phoneState : "", // "ready" | "none" | "unauthorized" | "several" ("" : not looked at yet, or PC mode)
       usbMessages: config.usbMessages !== false, // with the phone on: messages leave through it too, unless switched back to WhatsApp on this PC
       alert: { on: alertOn(), ...alerts.status(), sound: alertSound(), stats: alertStats(), ranking: alertBoard(), callback: { on: callbackOn() }, incoming: { on: config.incomingAlert !== false, ringing: Boolean(ring) } },
     });
@@ -1352,7 +1372,15 @@ async function handleAgent(req, res, url, session) {
     config.usbCalls = body.on === true;
     store.writeConfig(config);
     changedAt = Date.now();
-    return send(res, 200, { on: config.usbCalls, ...(await Adb.status(homeDir())) });
+    const found = await Adb.status(homeDir());
+    if (config.usbCalls) phoneIs(found); else phoneState = "";
+    log(`mode: ${config.usbCalls ? "phone (USB cable)" : "this PC"}`);
+    return send(res, 200, { on: config.usbCalls, ...found });
+  }
+  if (method === "POST" && pathName === "/api/agent/usb/reconnect") {
+    if (config.usbCalls !== true) return send(res, 409, { error: "Le mode Téléphone n'est pas activé." });
+    const found = await Adb.reconnect(homeDir());
+    return send(res, 200, { phone: phoneIs(found) });
   }
   // Messages (texts, files, the message of an RDV) through the phone too, or through WhatsApp on this PC.
   if (method === "POST" && pathName === "/api/agent/usb/messages") {
@@ -1669,6 +1697,8 @@ server.listen(PORT, HOST, () => {
   setInterval(() => { sendRanking().catch(() => {}); }, RANKING_EVERY_MS).unref();
   setTimeout(() => { scanCallbacks(); setInterval(scanCallbacks, CALLBACK_SCAN_MS).unref(); }, CALLBACK_START_MS).unref();
   setInterval(() => { scanRing().catch(() => {}); }, RING_SCAN_MS).unref();
+  scanPhone();
+  setInterval(() => { scanPhone(); }, PHONE_SCAN_MS).unref();
   setInterval(() => { refreshConfig().catch(() => {}); }, 60 * 60 * 1000).unref();
 });
 
