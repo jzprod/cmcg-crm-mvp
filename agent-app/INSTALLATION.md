@@ -124,11 +124,12 @@ Cliquer sur un bouton d'appel **ne prouve pas** que l'appel a eu lieu : notez to
 Dès qu'un nouveau prospect écrit sur WhatsApp et que vous êtes libre, une grande fenêtre passe **devant tous les autres programmes**, avec un son : qui a écrit, depuis combien de temps (l'horloge tourne), et trois réponses.
 
 - **Appeler maintenant** (le grand bouton, ou la touche **Espace**, même si vous êtes dans un autre programme) : l'appel WhatsApp part, par le téléphone branché en USB quand il est activé, sinon par WhatsApp sur le PC. La fenêtre du résultat s'ouvre dans CMCG Agent. Avec le téléphone, comptez 7 à 15 secondes avant la sonnerie.
+- **Appel normal (carte SIM)** (le petit bouton, ou la touche **Entrée**), quand le téléphone est branché en USB : l'appel part par la carte SIM.
 - **Dans 5 min** : la fenêtre revient dans 5 minutes.
 - **Fermer** (ou Échap) : plus de fenêtre pour ce prospect. Il reste dans **Aujourd'hui**.
 
 À savoir :
-- Seulement pour un prospect que **personne n'a encore contacté**, arrivé depuis moins de 2 heures. Rien n'est appelé sans votre clic ou votre touche Espace.
+- Seulement pour un prospect que **personne n'a encore contacté**, arrivé depuis moins de 2 heures. Rien n'est appelé sans votre clic ou votre touche (Espace, Entrée).
 - La fenêtre attend si vous êtes en appel sur le téléphone, en train d'enregistrer un vocal, ou dans une fenêtre de l'application (statut, RDV, message). Elle attend aussi une pause quand vous tapez au clavier, pour qu'un Espace destiné à un autre programme ne lance pas d'appel.
 - Sans réponse, elle se ferme après 45 secondes et revient 5 minutes plus tard, 3 fois au plus.
 - **Votre série** : vos réponses « Appeler maintenant » à la suite. « Dans 5 min » et « Fermer » la remettent à zéro ; une fenêtre restée sans réponse, non. Après un appel, un écran « bravo » dit en combien de temps vous avez appelé.
@@ -145,7 +146,7 @@ Dès qu'un nouveau prospect écrit sur WhatsApp et que vous êtes libre, une gra
 
 Quand vous choisissez **À rappeler** avec une heure (dans 30 min, demain 15h00, une date…), l'application s'en souvient pour vous. À l'heure dite, la même grande fenêtre que pour un nouveau prospect passe **devant tous les autres programmes**, avec un son : qui rappeler, l'heure prévue, votre note.
 
-- **Rappeler maintenant** (le grand bouton, ou la touche **Espace**) : l'appel part comme votre dernier appel à ce prospect (WhatsApp, ou appel normal par le téléphone). Avec le téléphone branché, un petit bouton propose l'autre façon d'appeler. La fenêtre du résultat s'ouvre dans CMCG Agent.
+- **Rappeler maintenant** (le grand bouton) : l'appel part comme votre dernier appel à ce prospect (WhatsApp, ou appel normal par le téléphone). Avec le téléphone branché, un petit bouton propose l'autre façon d'appeler. Les touches sont toujours les mêmes : **Espace** = appel WhatsApp, **Entrée** = appel normal. La fenêtre du résultat s'ouvre dans CMCG Agent.
 - **Dans 5 min** ou **Dans 10 min** : le rappel est déplacé, la fenêtre revient à ce moment-là.
 - **Autre durée** : 15 min, 30 min, 1 h, ou le nombre de minutes que vous tapez (24 h au plus), puis **OK**.
 - **Fermer** (ou Échap) : plus de fenêtre pour cette heure. Le rappel **reste** dans votre liste « À rappeler ».
@@ -156,6 +157,15 @@ Quand vous choisissez **À rappeler** avec une heure (dans 30 min, demain 15h00,
 - Un rappel en retard de plus de 2 heures n'ouvre plus de fenêtre : il est dans « Rappels en retard ».
 - Ces réponses ne comptent ni dans votre série ni dans le classement.
 - **Réglages** (⚙ → *Callback: "time to call back" window*, en anglais) : *Turn off* / *Turn on* pour ce PC ; *Show the window (test: no call)* pour la voir sans appeler personne.
+
+### Raccrocher depuis le PC : la touche Espace
+
+Pendant un appel, une petite fenêtre **Appel en cours** reste en bas de l'écran, devant les autres programmes, avec un bouton rouge **Raccrocher**. Le même bouton rouge apparaît en haut de l'application.
+
+- La touche **Espace** raccroche, appel normal ou appel WhatsApp.
+- Si vous êtes en train d'**écrire** (une note, une recherche, un message), Espace écrit un espace et ne raccroche pas : cliquez sur le bouton rouge. La touche ne marche pas non plus pendant les 2 à 3 premières secondes, pour ne pas couper l'appel que vous venez de lancer.
+- En mode **PC**, l'application clique sur le bouton rouge de la fenêtre d'appel de WhatsApp. Si elle ne le trouve pas, elle le dit : raccrochez dans WhatsApp.
+- La croix ferme la petite fenêtre ; l'appel continue.
 
 ### Téléphone ou PC : le bouton dans la barre
 
@@ -314,11 +324,15 @@ Dans le menu ☰ :
 - **⚙** : réglages (dossier des médias du centre, rappels Windows ; sauvegarde et clé pour l'administrateur).
 - **👥 Comptes** (administrateur seulement) et **Se déconnecter**.
 
+**Arabe** : le bouton **عربي** en haut de l'écran (et sur la page de connexion) passe toute l'application en arabe ; **Français** revient en arrière. Le choix est gardé pour votre compte sur ce PC. Les messages envoyés aux prospects, les noms et les notes ne sont pas traduits.
+
+**⚠ appelé il y a … : résultat à noter** sous un statut : un appel a été lancé et son résultat n'est pas noté. Cliquez sur le statut pour le noter.
+
 **Couleurs** : à côté de la cloche, choisissez **Rose** ou **CMCG** (les couleurs du logo). Le choix reste sur ce PC.
 
-**Aujourd'hui** s'ouvre sur les **Résultats du jour** (nouveaux messages, ont réécrit, contactés, RDV pris, visites, inscriptions), puis les **Prospects du jour**, à traiter en premier, avec un onglet par situation (À contacter, À rappeler, Sans réponse / BV…). **Tous les prospects →** ouvre le tableau complet.
+**Aujourd'hui** s'ouvre sur les **Résultats du jour** (nouveaux messages, ont réécrit, contactés, RDV pris, visites, inscriptions), puis les **Prospects du jour**, à traiter en premier, avec un onglet par situation (À contacter, À rappeler, Intéressés, En attente, Sans réponse / BV…). **Tous les prospects →** ouvre le tableau complet.
 
-Au-dessus du tableau : les cartes de couleur (vos listes), le bouton **Mode focus** (activé d'office : il masque les prospects non qualifiés) et la flamme 🔥 sur les nouveaux prospects pas encore appelés. La pastille verte **Intro envoyée** marque les prospects à qui vous avez déjà envoyé votre présentation sur WhatsApp (ne leur écrivez pas une deuxième fois). Après un clic sur 💬 WhatsApp, la fenêtre du statut vous attend à votre retour dans l'application.
+Au-dessus du tableau : les cartes de couleur (vos listes ; chaque statut a la sienne, et **Qualifiés** réunit toutes les personnes qui ont répondu et ne sont pas classées « non qualifié »), une ligne fine avec les RDV passés dont la présence n'est pas notée, vos propres statuts et vos anciennes listes, le bouton **Mode focus** (activé d'office : il masque les prospects non qualifiés) et la flamme 🔥 sur les nouveaux prospects pas encore appelés. La pastille verte **Intro envoyée** marque les prospects à qui vous avez déjà envoyé votre présentation sur WhatsApp (ne leur écrivez pas une deuxième fois). Après un clic sur 💬 WhatsApp, la fenêtre du statut vous attend à votre retour dans l'application.
 
 Le reste est le **Sales Desk** habituel : Aujourd'hui, Agenda, RDV, fenêtre du prospect (bouton rose **Options** : appels, messages, RDV, rappel, note, statut, historique). Le guide du Sales Desk (`SALES_DESK_GUIDE_AGENTS.md`) s'applique tel quel.
 

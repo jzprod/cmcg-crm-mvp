@@ -8,7 +8,9 @@
 #   call:space | call:click   the big button (Space works even when another program has the keyboard)
 #   later                     "in 5 min"
 #   later:<minutes>           a callback put off: one of its delay buttons, or her own delay
-#   call:alt                  a callback: the other way to call (SIM instead of WhatsApp, or the reverse)
+#   call:enter                the big button by the Enter key, when Enter is its key
+#   call:alt                  the other way to call (SIM instead of WhatsApp, or the reverse), button or key
+# Space is always a WhatsApp call and Enter a normal one: "enter" says which button Enter presses.
 #   close                     the cross, "Fermer" or Esc
 #   hide                      a call that comes in (theme "incoming"): the cross or Esc; the window
 #                             leaves and the phone goes on ringing ("close" is then "Refuser")
@@ -62,23 +64,28 @@ public static class CmcgAlert {
   const int ID = 0x4C4D;
   static HwndSource source;
   public static event Action Space;
-  // Space for this window alone, whatever program has the keyboard, while the window is there.
-  public static bool Grab(IntPtr h) {
+  public static event Action Enter;
+  const int ID2 = 0x4C4F;
+  // Space (and Enter, when it calls too) for this window alone, whatever program has the keyboard, while the window is there.
+  public static bool Grab(IntPtr h, bool enter) {
     if (source != null) return true;
     source = HwndSource.FromHwnd(h);
     if (source == null) return false;
     source.AddHook(Hook);
+    if (enter) RegisterHotKey(h, ID2, 0x4000, 0x0D); // VK_RETURN
     if (RegisterHotKey(h, ID, 0x4000, 0x20)) return true; // no repeat, VK_SPACE
+    UnregisterHotKey(h, ID2);
     source.RemoveHook(Hook); source = null;
     return false;
   }
   public static void Release(IntPtr h) {
     if (source == null) return;
-    UnregisterHotKey(h, ID);
+    UnregisterHotKey(h, ID); UnregisterHotKey(h, ID2);
     source.RemoveHook(Hook); source = null;
   }
   static IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) {
     if (msg == 0x0312 && w.ToInt32() == ID) { handled = true; Action e = Space; if (e != null) e(); }
+    if (msg == 0x0312 && w.ToInt32() == ID2) { handled = true; Action e = Enter; if (e != null) e(); }
     return IntPtr.Zero;
   }
   // Milliseconds since the last key or mouse move, anywhere in Windows.
@@ -263,8 +270,9 @@ public static class CmcgAlert {
             </Grid>
           </Grid>
         </Grid>
-        <Button x:Name="Alt" Style="{StaticResource PlainButton}" Height="36" HorizontalAlignment="Center" Margin="0,-6,0,6" Visibility="Collapsed">
-          <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="14" Text="&#xE717;" VerticalAlignment="Center" Margin="0,1,8,0"/><TextBlock x:Name="AltText" VerticalAlignment="Center"/></StackPanel>
+        <Button x:Name="Alt" Style="{StaticResource SoftButton}" Foreground="#0B7A3E" FontSize="16" Height="46" HorizontalAlignment="Center" Margin="0,-6,0,10" Visibility="Collapsed">
+          <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="16" Text="&#xE717;" VerticalAlignment="Center" Margin="0,1,10,0"/><TextBlock x:Name="AltText" VerticalAlignment="Center"/>
+            <Border x:Name="AltKey" CornerRadius="8" Background="#E3F4EA" BorderBrush="#8CCBA6" BorderThickness="1.3" Padding="10,2,10,4" Margin="14,0,-6,0" VerticalAlignment="Center" Opacity="0.4" Visibility="Collapsed"><TextBlock x:Name="AltKeyText" FontSize="14" FontWeight="Bold"/></Border></StackPanel>
         </Button>
         <StackPanel x:Name="Choices" Orientation="Horizontal" HorizontalAlignment="Center">
           <Button x:Name="Later" Style="{StaticResource SoftButton}" Height="42">
@@ -344,7 +352,11 @@ if ($d.custom) {
   Text "CustomTitle" $d.custom.title; Text "CustomUnit" $d.custom.unit; Text "CustomOkText" $d.custom.ok; Text "CustomBackText" $d.custom.back
   for ($i = 0; $i -lt [Math]::Min(3, $chips.Count); $i++) { Text ("Chip{0}Text" -f ($i + 1)) $chips[$i].label; (Part ("Chip{0}" -f ($i + 1))).Visibility = "Visible" }
 }
-if ($d.alt) { Text "AltText" $d.alt; (Part "Alt").Visibility = "Visible" }
+if ($d.alt) { Text "AltText" $d.alt; (Part "Alt").Visibility = "Visible"; if ($d.altKey) { Text "AltKeyText" $d.altKey; (Part "AltKey").Visibility = "Visible" } }
+# What each key answers ("" : nothing). Enter works only when there is a normal call to make.
+$spaceSays = "call:space"; $enterSays = ""
+if ($d.enter -eq "call") { $enterSays = "call:enter"; $spaceSays = $(if ($d.alt) { "call:alt" } else { "" }) } elseif ($d.enter -eq "alt" -and $d.alt) { $enterSays = "call:alt" }
+if ($d.rtl) { (Part "Root").FlowDirection = "RightToLeft"; (Part "Clock").FlowDirection = "LeftToRight" }
 # A callback: the amber of the "A rappeler" status (the call button stays green).
 function Paint([string]$hex) { New-Object Windows.Media.SolidColorBrush([Windows.Media.ColorConverter]::ConvertFromString($hex)) }
 if ($d.theme -eq "callback") {
@@ -391,7 +403,7 @@ function ShowWon([int]$seconds) {
 }
 
 if ($Shot) {
-  (Part "Key").Opacity = 1
+  (Part "Key").Opacity = 1; (Part "AltKey").Opacity = 1
   if ($Won) { ShowWon 8 }
   if ($Custom -and $d.custom) { (Part "Choices").Visibility = "Collapsed"; (Part "Alt").Visibility = "Collapsed"; (Part "Lose").Visibility = "Collapsed"; (Part "CustomRow").Visibility = "Visible"; (Part "CustomBox").Text = "45" }
   $root = $win.Content
@@ -513,7 +525,7 @@ function CloseCustom {
   (Part "CustomRow").Visibility = "Collapsed"; (Part "Choices").Visibility = "Visible"
   if ($d.alt) { (Part "Alt").Visibility = "Visible" }
   if ($d.lose) { (Part "Lose").Visibility = "Visible" }
-  if ($script:armed) { try { [void][CmcgAlert]::Grab($script:handle) } catch {} }
+  if ($script:armed) { try { [void][CmcgAlert]::Grab($script:handle, [bool]$enterSays) } catch {} }
   Wait $timeoutSec
 }
 function CustomAnswer {
@@ -521,7 +533,8 @@ function CustomAnswer {
   if ([int]::TryParse(([string](Part "CustomBox").Text).Trim(), [ref]$minutes) -and $minutes -ge 1 -and $minutes -le $customMax) { Finish "later:$minutes" }
   else { (Part "CustomEdge").BorderBrush = Paint "#DC2626"; [void](Part "CustomBox").Focus() }
 }
-[CmcgAlert]::add_Space([Action]{ if ($script:armed -and -not $script:custom) { Finish "call:space" } })
+[CmcgAlert]::add_Space([Action]{ if ($script:armed -and -not $script:custom -and $spaceSays) { Finish $spaceSays } })
+[CmcgAlert]::add_Enter([Action]{ if ($script:armed -and -not $script:custom -and $enterSays) { Finish $enterSays } })
 (Part "Call").Add_Click({ Finish "call:click" })
 (Part "Alt").Add_Click({ Finish "call:alt" })
 (Part "Later").Add_Click({ if ($laters.Count -ge 1) { Finish ("later:{0}" -f (Num $laters[0].minutes 5 1 $customMax)) } else { Finish "later" } })
@@ -545,7 +558,8 @@ $win.Add_PreviewKeyDown({
     return
   }
   if ($e.Key -eq "Escape") { $e.Handled = $true; Finish $away }
-  elseif ($e.Key -eq "Space") { $e.Handled = $true; if ($script:armed -and -not $e.IsRepeat) { Finish "call:space" } }
+  elseif ($e.Key -eq "Space") { $e.Handled = $true; if ($script:armed -and -not $e.IsRepeat -and $spaceSays) { Finish $spaceSays } }
+  elseif ($e.Key -eq "Return") { $e.Handled = $true; if ($script:armed -and -not $e.IsRepeat -and $enterSays) { Finish $enterSays } }
 })
 $win.Add_MouseLeftButtonDown({ try { $win.DragMove() } catch {} })
 
@@ -557,9 +571,10 @@ $arm.Add_Tick({
   # Space for this window even when another program has the keyboard; refused by Windows
   # (another program holds it): Space still works while this window has the keyboard.
   $everywhere = $false
-  if (-not $script:custom) { try { $everywhere = [CmcgAlert]::Grab($script:handle) } catch {} }
+  if (-not $script:custom) { try { $everywhere = [CmcgAlert]::Grab($script:handle, [bool]$enterSays) } catch {} }
   if ($d.debug) { [Console]::Error.WriteLine("armed: space everywhere=$everywhere") }
   Animate (Part "Key") ([Windows.UIElement]::OpacityProperty) 0.4 1 220
+  Animate (Part "AltKey") ([Windows.UIElement]::OpacityProperty) 0.4 1 220
 })
 $end = New-Object Windows.Threading.DispatcherTimer
 $end.Interval = [TimeSpan]::FromSeconds($timeoutSec)

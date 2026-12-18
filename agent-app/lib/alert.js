@@ -171,6 +171,11 @@ function soundInfo(setting) {
   return { kind: "file", name: path.basename(value), path: value, missing: !there, play: there ? value : own.play, bravo: own.bravo, remind: own.remind };
 }
 
+// The same two keys in every window that calls: Space is a WhatsApp call, Enter a normal one,
+// whichever of the two is the big button. enter: "alt" or "call", what Enter does (Space does the other).
+const KEYS_WA = { key: "Espace", altKey: "Entrée", enter: "alt" };
+const KEYS_SIM = { key: "Entrée", altKey: "Espace", enter: "call" };
+
 // What the window shows. info: { name, phone (as displayed), code, message, at, usb, open };
 // stats: her series (statsOf); rank: rankTexts(); sound: soundInfo(); turn: which window of this session it is.
 function viewOf(info, { nowMs = Date.now(), test = false, cheer = "", turn = 0, stats = null, rank = null, sound = null } = {}) {
@@ -188,7 +193,9 @@ function viewOf(info, { nowMs = Date.now(), test = false, cheer = "", turn = 0, 
     sub: [name ? clean(info.phone, 30) : "", "WhatsApp", info.code ? `code pub ${clean(info.code, 30)}` : ""].filter(Boolean).join(" · "),
     // With colleagues to be ranked with, the line under the chips says what it takes to go up.
     quote: quote ? `« ${quote} »` : "", cheer: cheer || rank?.hint || cheerOf({ streak, best, turn }),
-    call: "Appeler maintenant", callSub: [info.usb ? "Appel WhatsApp par le téléphone" : "Appel WhatsApp", streak ? `série ×${streak + 1}` : ""].filter(Boolean).join(" · "), key: "Espace",
+    call: "Appeler maintenant", callSub: [info.usb ? "Appel WhatsApp par le téléphone" : "Appel WhatsApp", streak ? `série ×${streak + 1}` : ""].filter(Boolean).join(" · "), ...KEYS_WA,
+    // A normal call by the SIM card (phone on the USB cable only): Enter, answer "call:alt".
+    alt: info.alt ? ["Appel normal (carte SIM)", clean(info.altPhone, 30)].filter(Boolean).join(" · ") : "",
     later: "Dans 5 min", close: "Fermer", lose: streak ? "« Dans 5 min » ou « Fermer » remet la série à zéro" : "", note: test ? "ESSAI : aucun appel ne part" : "",
     streak, best, streakText: streak ? `Série ×${streak}` : "Série à lancer",
     todayText: answered ? `Aujourd'hui : ${Math.round((100 * now) / answered)} % (${now} sur ${answered})` : "",
@@ -228,7 +235,7 @@ function callbackViewOf(info, { nowMs = Date.now(), test = false, sound = null }
     sub: [name ? clean(info.phone, 30) : "", clean(info.formation, 40), info.code ? `code pub ${clean(info.code, 30)}` : ""].filter(Boolean).join(" · "),
     quote: note ? `Votre note : « ${note} »` : "",
     cheer: late >= 5 * 60 ? `Ce rappel était prévu${time ? ` à ${time}` : ""} : votre appel est attendu.` : `Vous avez promis de rappeler${time ? ` à ${time}` : ""} : c'est le moment.`,
-    call: "Rappeler maintenant", callSub: sim ? "Appel normal par le téléphone" : info.usb ? "Appel WhatsApp par le téléphone" : "Appel WhatsApp", key: "Espace",
+    call: "Rappeler maintenant", callSub: sim ? "Appel normal par le téléphone" : info.usb ? "Appel WhatsApp par le téléphone" : "Appel WhatsApp", ...(sim ? KEYS_SIM : KEYS_WA),
     // The other way to call (phone on the USB cable only): answer "call:alt".
     alt: info.alt ? (sim ? "Plutôt un appel WhatsApp" : "Plutôt un appel normal (carte SIM)") : "",
     // Later: one button per delay (answer "later:<minutes>"), and her own behind « Autre durée ».

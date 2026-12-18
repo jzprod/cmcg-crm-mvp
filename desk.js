@@ -150,6 +150,9 @@ const OUTCOMES = {
   other: "Autre",
 };
 const UNREACHED = new Set(["no_answer", "voicemail", "busy", "wa_intro"]);
+// « Intéressé » is a result, not a status of its own: the prospect is "contacted", like one whose RDV was
+// cancelled. Marked before interestedAt was kept: the last result is an answer and no RDV explains it.
+const isInterested = (lead, appts) => lead.status === "contacted" && !lead.waiting && Boolean(lead.interestedAt || (lead.outcome?.code === "answered" && !appts.length));
 // Intro on WhatsApp ("we received your request, tell us when we can call"): the agent
 // waits for the answer and does not contact the person again during that time.
 const INTRO_WAIT = 24 * 3600 * 1000;
@@ -486,8 +489,11 @@ function findDuplicates(state, rawPhone, { excludeId = "", actor = null } = {}) 
 }
 
 // ---------------------------------------------------------------- stage helpers
+// « Inscrit » noted, the centre has not checked it yet. The status is still the one from before, "new" for
+// someone who enrolled on the spot: nobody has to call this prospect any more.
+const registering = (lead) => lead.registration?.status === "pending" && lead.status !== "registered";
 function stageOf(lead) {
-  if (lead.status !== "registered" && lead.registration?.status === "pending") return "inscription";
+  if (registering(lead)) return "inscription";
   return STAGE_OF_STATUS[lead.status] || "nouveau";
 }
 function attempts(lead) { return (lead.history || []).filter((item) => item.type === "attempt"); }
@@ -512,7 +518,7 @@ function rdvChains(appts) {
   });
 }
 function computeNextAction(state, lead, nowMs = Date.now()) {
-  if (lead.registration?.status === "pending" && lead.status !== "registered") return { type: "verifier_inscription", dueAt: "" };
+  if (registering(lead)) return { type: "verifier_inscription", dueAt: "" };
   const appt = activeAppointment(state, lead.id);
   if (appt && Date.parse(appt.startAt) < nowMs - 30 * MINUTE) return { type: "presence", dueAt: appt.startAt, appointmentId: appt.id };
   const open = tasksOf(state, lead.id, { open: true }).sort((a, b) => (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
@@ -832,6 +838,7 @@ function reopenLead(state, lead, actor, reason = "") {
   if (kept.visitedAt) lead.visitedAt = kept.visitedAt;
   lead.lostReasonCode = "";
   lead.qualification = null;
+  delete lead.interestedAt;
   pushEvent(lead, "reopened", { from, to: back, reason: clean(reason, 120) }, actor);
   return back;
 }
@@ -968,6 +975,7 @@ function runAction(state, lead, action, payload, actor, nowMs) {
     }
     case "interested": {
       recordAttempt(lead, "answered", actor, note);
+      lead.interestedAt = nowIso(nowMs);
       if (["new", "no_answer", "callback"].includes(lead.status)) Leads.updateLead(state, lead, { status: "contacted" }, actor.by);
       const done = closeTasks(state, lead, ["callback", "follow_up"], "done", actor, "Rappel effectué : a répondu");
       if (done.length) pushEvent(lead, "callback_completed", { taskId: done[0].id }, actor);
@@ -1534,8 +1542,8 @@ function collectReminders(state, nowMs = Date.now(), { agentId = "" } = {}) {
 // ---------------------------------------------------------------- filters & queue
 const FILTERS = [
   ["tous", "Tous"], ["nouveaux", "Nouveaux"], ["a_contacter", "À contacter"], ["intro", "Intro WhatsApp"], ["a_rappeler", "À rappeler"],
-  ["rappels_retard", "Rappels en retard"], ["rdv_aujourdhui", "RDV aujourd'hui"], ["rdv_a_venir", "RDV à venir"],
-  ["rdv_manques", "RDV manqués"], ["visites", "Venus, pas inscrits"], ["inscrits", "Inscrits"], ["sans_reponse", "Sans réponse / BV"],
+  ["rappels_retard", "Rappels en retard"], ["qualifies", "Qualifiés"], ["interesses", "Intéressés"], ["localisation", "Localisation"], ["reflexion", "Va réfléchir"], ["rdv_aujourdhui", "RDV aujourd'hui"], ["rdv_a_venir", "RDV à venir"],
+  ["rdv_manques", "RDV manqués"], ["rdv_a_noter", "RDV passés : présence à noter"], ["visites", "Venus, pas inscrits"], ["inscrits", "Inscrits"], ["sans_reponse", "Sans réponse / BV"],
   ["non_interesses", "Non intéressés"], ["non_qualifies", "Non qualifiés"], ["hors_zone", "Hors zone"],
   ["anciens_rdv", "Anciens RDV"], ["anciens_clients", "Anciens clients"], ["anciennes_discussions", "Anciennes discussions"],
 ];
@@ -1549,15 +1557,23 @@ function flagsFor(state, lead, nowMs = Date.now(), cache = null) {
   const flags = ["tous"];
   const attemptsCount = cache ? (lead.callAttempts || 0) : attempts(lead).length;
   const active = appts.filter((appt) => APPT_ACTIVE.has(appt.status));
-  if (lead.status === "new" && !attemptsCount && !lead.callAttempts) flags.push("nouveaux");
+  if (lead.status === "new" && !attemptsCount && !lead.callAttempts && !registering(lead)) flags.push("nouveaux");
   // An intro sent on WhatsApp: not to be contacted again while the answer is awaited.
-  if (["new", "no_answer"].includes(lead.status) && !lead.doNotContact && !active.length && !introWaiting(lead, nowMs)) flags.push("a_contacter");
+  if (["new", "no_answer"].includes(lead.status) && !lead.doNotContact && !active.length && !introWaiting(lead, nowMs) && !registering(lead)) flags.push("a_contacter");
   if (introOf(lead) && !lead.introReplyAt && !lead.doNotContact) flags.push("intro");
   const callbacks = tasks.filter((task) => task.status === "open" && ["callback", "follow_up"].includes(task.type));
-  if (callbacks.length) flags.push("a_rappeler");
+  // (the status says it too: the reminder ticked off, the prospect stays in the list her label names)
+  if (callbacks.length || (lead.status === "callback" && !registering(lead) && !lead.doNotContact)) flags.push("a_rappeler");
   if (tasks.some((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) < nowMs)) flags.push("rappels_retard");
+  // « Qualifiés »: whoever answered and is not classed out, at any step up to « Inscrit ». Then one list per
+  // result of a conversation, so that what an agent marks is found above the table; "perso:<name>" for her own.
+  if (!LOST.has(lead.status) && !lead.doNotContact) {
+    if (["contacted", "booked", "visited", "registered"].includes(lead.status) || registering(lead) || (lead.status === "callback" && lead.lastContactAt)) flags.push("qualifies");
+    if (lead.status === "contacted") flags.push(WAITING[lead.waiting?.code] ? lead.waiting.code : lead.waiting?.code === "perso" && lead.waiting.label ? `perso:${String(lead.waiting.label).slice(0, 40)}` : "interesses");
+  }
   if (appts.some((appt) => appt.local?.slice(0, 10) === today && !["annule", "reporte"].includes(appt.status))) flags.push("rdv_aujourdhui");
   if (active.some((appt) => Date.parse(appt.startAt) > nowMs)) flags.push("rdv_a_venir");
+  if (active.some((appt) => Date.parse(appt.startAt) < nowMs - 30 * MINUTE)) flags.push("rdv_a_noter"); // came or not: nobody has said it yet
   const last = appts[appts.length - 1];
   if (last && last.status === "non_presente" && !active.length && lead.status !== "visited" && lead.status !== "registered") flags.push("rdv_manques");
   if (lead.status === "visited") flags.push("visites");
@@ -1619,7 +1635,7 @@ function buildQueue(state, actor, nowMs = Date.now()) {
     .forEach((task) => add(byId.get(task.leadId), 3, `Confirmer le RDV (${task.note || ""})`.replace(" ()", ""), { taskId: task.id }));
   // 4. New, never attempted: the messages of today first (oldest first), then the older
   // ones, oldest first: none is forgotten. A lead that asked to be called later waits for its time.
-  const fresh = leads.filter((lead) => lead.status === "new" && !lead.callAttempts && !(Date.parse(lead.dueAt || "") > nowMs))
+  const fresh = leads.filter((lead) => lead.status === "new" && !lead.callAttempts && !registering(lead) && !(Date.parse(lead.dueAt || "") > nowMs))
     .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   const today = casaDay(nowMs);
   fresh.filter((lead) => casaDay(lead.createdAt) === today)
@@ -1629,7 +1645,7 @@ function buildQueue(state, actor, nowMs = Date.now()) {
   // 5. Follow-ups: no future commitment, last contact long enough ago.
   const busy = new Set(tasks.filter((task) => task.dueAt && Date.parse(task.dueAt) > nowMs + 15 * MINUTE).map((task) => task.leadId));
   (state.deskAppointments || []).filter((appt) => APPT_ACTIVE.has(appt.status) && Date.parse(appt.startAt) >= nowMs - 30 * MINUTE).forEach((appt) => busy.add(appt.leadId));
-  leads.filter((lead) => ["no_answer", "contacted", "callback"].includes(lead.status) && !busy.has(lead.id))
+  leads.filter((lead) => ["no_answer", "contacted", "callback"].includes(lead.status) && !registering(lead) && !busy.has(lead.id))
     .map((lead) => ({ lead, last: Date.parse(lead.lastCallAt || lead.lastContactAt || lead.statusAt || lead.createdAt) || 0 }))
     .filter((row) => nowMs - row.last >= (introOf(row.lead) && !row.lead.introReplyAt ? INTRO_WAIT : cfg.followUp.minGapMinutes * MINUTE))
     .sort((a, b) => a.last - b.last)
@@ -1787,7 +1803,7 @@ function agentNumbers(state, leads, from, to, nowMs = Date.now()) {
   }).filter((value) => value !== null).sort((a, b) => a - b);
   return {
     assigned: leads.filter((lead) => !lead.imported && inRange(lead.assignedAt || lead.createdAt, from, to)).length,
-    awaitingFirstContact: leads.filter((lead) => !lead.imported && lead.status === "new" && !lead.callAttempts).length,
+    awaitingFirstContact: leads.filter((lead) => !lead.imported && lead.status === "new" && !lead.callAttempts && !registering(lead)).length,
     contacted,
     reached,
     callbacksCompleted: tasks.filter((task) => ["callback", "follow_up"].includes(task.type) && task.status === "done" && inRange(task.doneAt, from, to)).length,
@@ -2225,6 +2241,11 @@ function importPaperRows(state, text, actor, { dryRun = false } = {}) {
 }
 
 // ---------------------------------------------------------------- payload for the UI
+// The word for a prospect in discussion: the result the agent chose, « En discussion » when nothing says more.
+function talkLabel(state, lead) {
+  if (lead.waiting?.code) return WAITING[lead.waiting.code]?.short || lead.waiting.label || "En discussion";
+  return isInterested(lead, appointmentsOf(state, lead.id)) ? "Intéressé" : "En discussion";
+}
 function leadView(state, lead, nowMs, cache) {
   const view = {
     id: lead.id, rev: lead.rev || 0, phone: lead.phone, phoneDisplay: phoneDisplay(lead.phone), phoneRaw: lead.phoneRaw || "",
@@ -2236,13 +2257,14 @@ function leadView(state, lead, nowMs, cache) {
     status: lead.status, stage: stageOf(lead), outcome: lead.outcome || null, qualification: lead.qualification || null,
     waiting: lead.waiting?.code && WAITING[lead.waiting.code] ? { code: lead.waiting.code, at: lead.waiting.at, label: WAITING[lead.waiting.code].short }
       : lead.waiting?.code === "perso" && lead.waiting.label ? { code: "perso", at: lead.waiting.at, label: String(lead.waiting.label).slice(0, 40) } : null,
+    interested: isInterested(lead, cache ? cache.appts.get(lead.id) || [] : appointmentsOf(state, lead.id)),
     nextAction: computeNextAction(state, lead, nowMs), doNotContact: Boolean(lead.doNotContact),
     lost: LOST.has(lead.status) || Boolean(lead.doNotContact), // nothing left to work on: hidden by the focus mode
     archived: Boolean(lead.archived), imported: lead.imported || null, importTags: lead.importTags || [],
     intro: introOf(lead) ? { at: lead.outcome.at, repliedAt: lead.introReplyAt || "", waiting: introWaiting(lead, nowMs) } : null,
     registration: lead.registration || null, studentId: lead.studentId || "",
     agentId: lead.agentId || "", createdAt: lead.createdAt, updatedAt: lead.updatedAt, lastEditBy: lead.lastEditBy || "",
-    callAttempts: Number(lead.callAttempts || 0), lastCallAt: lead.lastCallAt || "", lostReason: lead.lostReason || "",
+    callAttempts: Number(lead.callAttempts || 0), lastCallAt: lead.lastCallAt || "", lastTapAt: lead.lastTapAt || "", lastContactAt: lead.lastContactAt || "", lostReason: lead.lostReason || "",
     flags: flagsFor(state, lead, nowMs, cache),
     lastMessage: lead.lastMessage || null,
     nextRdv: nextRdvOf(state, lead, nowMs, cache),
@@ -2337,5 +2359,5 @@ module.exports = {
   assignLead, verifyRegistration, paymentsFor, addNotice, noticesFor, collectReminders,
   flagsFor, buildQueue, agentDashboard, teamDashboard, marketingReport, spendInRange, updateConfig, parsePaperRows, importPaperRows,
   ADS_RULE, adsReport, adsNumbers, rdvChanges, rdvChains, rdvChangeGuard,
-  deskPayload, leadDetail,
+  deskPayload, leadDetail, talkLabel, registering,
 };

@@ -25,6 +25,11 @@ function showPanel(name) {
   document.getElementById("desk")?.classList.add("active");
 }
 
+// The language of the screens: kept in this browser (login page included), and on this PC for
+// the account (the windows that come over other programs speak it too).
+const deskLang = () => { try { return localStorage.getItem("cmcg-agent-lang") === "ar" ? "ar" : "fr"; } catch { return "fr"; } };
+if (deskLang() === "ar" && window.DeskAr) window.DeskAr.start();
+
 (() => {
   const A = { status: null, since: "", changedAt: 0, capture: null, notifyAsked: false, lastBeep: 0 };
   const $ = (selector) => document.querySelector(selector);
@@ -43,6 +48,7 @@ function showPanel(name) {
     if (minutes < 1440) return `il y a ${Math.round(minutes / 60)} h`;
     return `il y a ${Math.round(minutes / 1440)} j`;
   };
+  const inLang = (text) => (deskLang() === "ar" && window.DeskAr ? window.DeskAr.say(text) : text);
   const timeOf = (iso) => (iso ? new Date(iso).toLocaleTimeString("fr-MA", { hour: "2-digit", minute: "2-digit" }) : "");
 
   // ---------- Connection screen (once per PC, by the admin) ----------
@@ -138,12 +144,12 @@ function showPanel(name) {
     else if (l.listener === "unsupported") listen = `<button type="button" class="ag-pill is-warn" data-ag="listen-open"><i></i>Écoute indisponible sur ce PC : utilisez la capture</button>`;
     else listen = `<button type="button" class="ag-pill is-bad" data-ag="listen-open"><i></i>WhatsApp : écoute arrêtée (${esc(l.lastError || "…")})</button>`;
     const crm = crmPill(s);
-    $("#agPills").innerHTML = modeSwitch(s) + listen + crm + rankPill(s);
+    $("#agPills").innerHTML = callPill() + modeSwitch(s) + listen + crm + rankPill(s);
     // At work, this bar is put away behind ☰ and the list of prospects gets the screen. The
     // Desk's own bar keeps the ranking, and whatever is not as it should be (listening stopped, CRM refused…).
     // (In few words there: the menu has the whole sentence.)
     const short = (pill) => pill.replace(/(<\/i>)([^<]*)(<\/button>)$/, (all, dot, text, end) => `${dot}${esc(unesc(text).replace(/\s*\([^)]*\)\s*$/, "").replace(/ : (envoi en attente|utilisez la capture|reconnectez|prévenez l'administrateur)$/, ""))}${end}`);
-    A.headExtra = modeSwitch(s) + rankPill(s) + [listen, crm].filter((pill) => /is-(bad|warn)/.test(pill)).map(short).join("");
+    A.headExtra = callPill() + langButton() + modeSwitch(s) + rankPill(s) + [listen, crm].filter((pill) => /is-(bad|warn)/.test(pill)).map(short).join("");
     slim(true);
   }
   const unesc = (text) => { const box = document.createElement("textarea"); box.innerHTML = text; return box.value; };
@@ -151,7 +157,7 @@ function showPanel(name) {
     const active = on && !A.screen; // (a connection or login screen keeps the bar)
     document.body.classList.toggle("ag-slim", active);
     if (!active) toggleMenu(null, false);
-    document.querySelectorAll("[data-dk-head-extra]").forEach((slot) => { if (slot.innerHTML !== (A.headExtra || "")) slot.innerHTML = A.headExtra || ""; });
+    document.querySelectorAll("[data-dk-head-extra]").forEach((slot) => { if (slot.agShown !== (A.headExtra || "")) { slot.innerHTML = A.headExtra || ""; slot.agShown = A.headExtra || ""; } }); // (what was written, not what is there: it may be shown in Arabic)
   }
   // ☰ in the Desk's bar: the bar of the app (capture, import, accounts, settings, log out) as a small menu under it.
   function toggleMenu(button, open = !document.body.classList.contains("ag-menu-open")) {
@@ -170,6 +176,52 @@ function showPanel(name) {
   // Where calls and messages go, in the Desk's bar (always in view, one click): through the phone
   // on the USB cable (sound on the phone and its headset), or through WhatsApp on this PC
   // (sound on the headset plugged into the PC). Kept per PC: each agent has her own.
+  // One click: the whole app in Arabic, or back in French.
+  const otherLang = () => (deskLang() === "ar" ? ["fr", "Français", "Afficher l'application en français"] : ["ar", "عربي", "عرض التطبيق بالعربية"]);
+  const langButton = () => `<button type="button" class="ag-lang" data-ag="lang" data-ar-keep lang="${otherLang()[0]}" title="${esc(otherLang()[2])}">${otherLang()[1]}</button>`;
+  // The same button in the top line of the login page, and in the menu.
+  document.querySelectorAll('.ag-actions [data-ag="lang"]').forEach((button) => { [button.lang, button.textContent, button.title] = otherLang(); });
+  async function setLang(lang) {
+    try { localStorage.setItem("cmcg-agent-lang", lang); } catch { /* kept on the PC only */ }
+    if (A.status?.user) await call("/api/agent/lang", { method: "POST", body: { lang } }).catch(() => {});
+    window.location.reload();
+  }
+
+  // A call runs (on the phone, or in WhatsApp on this PC): a red button here, and Space hangs up
+  // unless she is typing. The small window over the other programs does the same there.
+  const callPill = () => (A.live ? `<button type="button" class="ag-pill is-call" data-ag="call-hang" title="Raccroche l'appel en cours (touche Espace)" ${A.hanging ? "disabled" : ""}><i></i>${A.hanging ? "On raccroche…" : "Raccrocher"}<kbd>Espace</kbd></button>` : "");
+  window.deskCallLive = () => Boolean(A.live);
+  const CALL_ARM_MS = 2500; // the key that has just started the call must not cut it
+  async function lookCall() {
+    if (!A.status?.user || document.hidden || A.looking) return;
+    A.looking = true;
+    try {
+      const { call: live } = await call("/api/agent/call");
+      const changed = Boolean(live) !== Boolean(A.live);
+      A.live = live;
+      if (changed) renderBar();
+    } catch { /* the next look says */ } finally { A.looking = false; }
+  }
+  async function hangNow() {
+    if (A.hanging || !A.live) return;
+    A.hanging = true; renderBar();
+    try {
+      const res = await window.deskUsbHangUp();
+      if (res.ok) A.live = null;
+      toast(res.ok ? "Raccroché. Notez le résultat de l'appel." : res.message || "L'appel n'a pas pu être raccroché.", res.ok ? "good" : "error");
+    } catch (error) { toast(error.message || "L'appel n'a pas pu être raccroché.", "error"); }
+    A.hanging = false; renderBar();
+  }
+  const typingIn = (item) => Boolean(item?.isContentEditable || item?.matches?.("textarea, select, input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])"));
+  const spaceOfCall = (event) => event.code === "Space" && A.live && !event.ctrlKey && !event.altKey && !event.metaKey && !typingIn(event.target);
+  document.addEventListener("keydown", (event) => {
+    if (!spaceOfCall(event)) return;
+    event.preventDefault(); event.stopPropagation();
+    if (!event.repeat && A.live.forMs + 1500 >= CALL_ARM_MS) hangNow();
+  }, true);
+  document.addEventListener("keyup", (event) => { if (spaceOfCall(event)) { event.preventDefault(); event.stopPropagation(); } }, true);
+  setInterval(lookCall, 1500);
+
   const MODE_ICON = {
     phone: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm0 3v13h8V5H8Zm4 14.2a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>`,
     pc: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-6v2h3v2H7v-2h3v-2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm0 2v9h16V6H4Z"/></svg>`,
@@ -335,6 +387,8 @@ function showPanel(name) {
           const what = `Appel ${event.kind === "whatsapp" ? "WhatsApp " : ""}${event.refused ? "refusé" : "manqué"} de ${event.label}`;
           toast(!event.leadId ? `${what}.` : event.created ? `${what} : ajouté dans « Nouveaux »${event.noNumber ? " (pas de numéro : demandez-le-lui dans WhatsApp)" : ""}.` : `${what} : il est dans « À rappeler ».`, "error");
         }
+        if (event.type === "call-hung" && !first) { toast("Raccroché. Notez le résultat de l'appel.", "good"); if (event.leadId) A.alertLead = { id: event.leadId, tries: 0 }; }
+        if (event.type === "call-problem" && !first) toast(event.message || "L'appel n'a pas pu être raccroché.", "error");
         if (event.type === "incoming-problem") toast(`Appel de ${event.label} : ${event.message || "répondez sur le téléphone"}`, "error");
         if (event.type === "callback-later") toast(`Rappel de ${event.label} reporté à ${event.time}.`);
         if (event.type === "new") toast(`Nouveau prospect WhatsApp capté : ${event.label}${event.code ? ` (code ${event.code})` : ""}${event.noNumber ? ". Pas de numéro : demandez-le-lui, puis saisissez-le dans la colonne Téléphone." : ""}`, "good");
@@ -364,7 +418,7 @@ function showPanel(name) {
       const { reminders: list } = await call("/api/agent/reminders");
       list.forEach((item) => {
         if ("Notification" in window && Notification.permission === "granted") {
-          const note = new Notification(item.title, { body: item.body, tag: `cmcg-${item.leadId}-${item.kind}`, requireInteraction: true });
+          const note = new Notification(inLang(item.title), { body: inLang(item.body), tag: `cmcg-${item.leadId}-${item.kind}`, requireInteraction: true });
           note.onclick = () => { window.focus(); window.location.hash = `#view=desk&lead=${item.leadId}`; note.close(); };
         }
         toast(`${item.title} · ${item.body}`);
@@ -452,7 +506,7 @@ function showPanel(name) {
             <td>${item.kind === "new" ? `<b>${esc(item.phoneDisplay || item.phone)}</b>${item.warning ? `<div class="ag-muted">${esc(item.warning)}</div>` : ""}`
               : item.kind === "existing" ? `${esc(item.lead?.phoneDisplay || "")}${item.byName ? `<div class="ag-muted">trouvé par le nom « ${esc(item.name)} »</div>` : ""}`
               : `<input type="text" data-ag-phone="${index}" value="${esc(item.typed ?? item.raw ?? "")}" placeholder="06…" />${item.name ? `<div class="ag-muted">${esc(item.name)} : ouvrez la discussion pour voir le numéro</div>` : `<div class="ag-muted">${esc(item.warning || "Vérifiez le numéro")}</div>`}`}</td>
-            <td class="ag-msg">${esc(item.preview || "")}</td>
+            <td class="ag-msg" data-ar-keep>${esc(item.preview || "")}</td>
             <td>${esc(item.timeLabel || "")}</td>
             <td>${esc(item.code || "")}</td></tr>`).join("")}
         </tbody></table>
@@ -1024,7 +1078,7 @@ function showPanel(name) {
         ${heard.map((item) => `<tr>
           <td>${esc(timeOf(item.at))}</td>
           <td><b>${esc(item.who || "?")}</b>${item.saved ? `<div class="ag-muted">contact enregistré</div>` : ""}</td>
-          <td class="ag-msg">${esc(item.preview || "")}</td>
+          <td class="ag-msg" data-ar-keep>${esc(item.preview || "")}</td>
           <td>${esc(item.code || "")}</td>
           <td><span class="ag-kind ${(OUTCOME[item.outcome] || OUTCOME.known)[1]}">${esc((OUTCOME[item.outcome] || OUTCOME.known)[0])}</span>
             ${item.outcome === "saved" ? `<form class="ag-heard-add" data-ag-heard="${esc(item.id)}"><input data-ag-heard-phone inputmode="tel" maxlength="20" placeholder="Son numéro : 06…" aria-label="Numéro de ${esc(item.who)}" /><button type="submit" class="ag-btn">Ajouter</button></form>`
@@ -1231,6 +1285,8 @@ function showPanel(name) {
     if (act === "open-lead") { A.listenOpen = false; $("#agModal").innerHTML = ""; window.location.hash = `#view=desk&lead=${target.dataset.id}`; return; }
     if (act === "modal-close") { $("#agModal").innerHTML = ""; return; }
     if (act === "settings") { openSettings(); return; }
+    if (act === "lang") { setLang(otherLang()[0]); return; }
+    if (act === "call-hang") { hangNow(); return; }
     if (act === "phone-reconnect") { phoneReconnect(); return; }
     if (act === "mode-phone" || act === "mode-pc") { setMode(act === "mode-phone"); return; }
     if (act === "usb-toggle" || act === "usb-check") { usbStep(act === "usb-toggle", target); return; }

@@ -12,7 +12,7 @@ $stage = Join-Path $root "dist\$name"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $stage "public") | Out-Null
 Copy-Item (Join-Path $root "desk.js"), (Join-Path $root "leads.js") $stage
-foreach ($item in @("desk-messages.js", "desk-ui.js", "desk.css", "styles.css", "theme.js", "cmcg-logo.png")) { Copy-Item (Join-Path $root "public\$item") (Join-Path $stage "public") }
+foreach ($item in @("desk-ar.js", "desk-ar-words.js", "desk-messages.js", "desk-ui.js", "desk.css", "styles.css", "theme.js", "cmcg-logo.png")) { Copy-Item (Join-Path $root "public\$item") (Join-Path $stage "public") }
 Copy-Item (Join-Path $root "agent-app") $stage -Recurse
 Remove-Item (Join-Path $stage "agent-app\pack.ps1") -Force
 Remove-Item (Join-Path $stage "agent-app\release.js") -Force

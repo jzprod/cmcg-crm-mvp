@@ -45,7 +45,7 @@ New-Item -ItemType Directory -Force -Path $target | Out-Null
 foreach ($item in @("desk.js", "leads.js")) { Copy-Item (Join-Path $source $item) (Join-Path $target $item) -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $target "public") | Out-Null
 # Same list as pack.ps1: the colours (theme.js) and the logo too, or the app falls back to pink.
-foreach ($item in @("desk-messages.js", "desk-ui.js", "desk.css", "styles.css", "theme.js", "cmcg-logo.png")) {
+foreach ($item in @("desk-ar.js", "desk-ar-words.js", "desk-messages.js", "desk-ui.js", "desk.css", "styles.css", "theme.js", "cmcg-logo.png")) {
   $file = Join-Path $source "public\$item"
   if (Test-Path $file) { Copy-Item $file (Join-Path $target "public\$item") -Force }
 }

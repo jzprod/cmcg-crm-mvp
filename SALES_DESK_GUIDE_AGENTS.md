@@ -24,8 +24,10 @@ Pour corriger une case, cliquez dessus et tapez : c'est enregistré automatiquem
 
 ### Les cartes en haut, le mode focus et la flamme
 
-- **Les cartes de couleur** au-dessus du tableau sont vos listes : Tous, Nouveaux, À contacter, **Intro WhatsApp**, À rappeler, Rappels en retard, RDV aujourd'hui, RDV à venir, RDV manqués, **Venus, pas inscrits**, Inscrits, Sans réponse / BV. Le grand chiffre est le nombre de prospects ; un clic affiche la liste.
-- **Mode focus** (bouton rose à côté de la recherche) : il est **activé d'office**. Il masque les prospects qui ne se qualifient pas, pour ne garder que ceux à travailler. Le bouton indique combien sont masqués. Cliquez dessus pour tout afficher (trois cartes s'ajoutent : Non intéressés, Non qualifiés, Hors zone) ; le lendemain, le mode focus est de nouveau activé.
+- **Les cartes de couleur** au-dessus du tableau sont vos listes : Tous, Nouveaux, À contacter, **Intro WhatsApp**, À rappeler, Rappels en retard, **Qualifiés**, **Intéressés**, **Localisation**, **Va réfléchir**, RDV aujourd'hui, RDV à venir, RDV manqués, **Venus, pas inscrits**, Inscrits, Sans réponse / BV. Le grand chiffre est le nombre de prospects ; un clic affiche la liste. Les cartes restent toujours à la même place.
+- **Retrouver un prospect** : il est dans la carte du statut que vous lui avez donné. La carte **Qualifiés** les réunit tous : les personnes qui ont répondu et que vous n'avez pas classées « non qualifié », de « Intéressé » jusqu'à « Inscrit ».
+- **La ligne fine sous les cartes** s'affiche dès qu'il y a quelqu'un dedans : **RDV passés : présence à noter** (l'heure du RDV est passée, dites si la personne est venue ou non), vos propres statuts (application CMCG Agent) et vos anciennes listes WhatsApp.
+- **Mode focus** (bouton rose à côté de la recherche) : il est **activé d'office**. Il masque les prospects qui ne se qualifient pas, pour ne garder que ceux à travailler. Le bouton indique combien sont masqués. Cliquez dessus pour tout afficher (Non intéressés, Non qualifiés et Hors zone s'ajoutent sur la ligne fine) ; le lendemain, le mode focus est de nouveau activé.
 - Si une recherche ne trouve rien alors que le prospect existe, une ligne rose vous dit qu'il est masqué par le mode focus, avec le bouton **Tout afficher**.
 - **La flamme** 🔥 à côté de « Nouveau » : ce prospect n'a pas encore été appelé. Elle bouge pendant la première heure (appelez vite), et le temps écoulé est écrit à côté (« 12 min », « 3 h », « 2 j »).
 - **Intro envoyée** (pastille verte avec une bulle cochée) : vous avez déjà envoyé votre message ou votre vocal de présentation à ce prospect sur WhatsApp, et vous attendez sa réponse. **Ne lui écrivez pas une deuxième fois.** Le prospect quitte « À contacter » et se range dans la carte **Intro WhatsApp** ; un petit ✓ vert apparaît aussi sur son bouton WhatsApp. Après 24 h sans réponse, la pastille devient orange (« Intro sans réponse ») et le prospect revient dans « À contacter » : appelez-le.
@@ -87,7 +89,7 @@ Trois boutons par prospect : 📞 **Appeler** (carte SIM), 📞 **WA** (**Appel 
   4. les nouveaux prospects : les messages d'aujourd'hui d'abord, puis les plus anciens ;
   5. les relances.
 - Un prospect en **Intro envoyée** n'est pas proposé pendant 24 h : vous attendez sa réponse. Ensuite il revient dans les relances (« Intro WhatsApp sans réponse : appeler »).
-- L'onglet **Aujourd'hui** commence par les **Résultats du jour** (nouveaux messages, contactés, RDV pris…) et les **Prospects du jour**, à traiter en premier (un onglet par situation : À contacter, À rappeler…). Ensuite la même liste que PROSPECT SUIVANT, par groupes : RDV du jour, en retard, à rappeler maintenant, confirmations, nouveaux. **Tous les prospects →** ouvre le tableau.
+- L'onglet **Aujourd'hui** commence par les **Résultats du jour** (nouveaux messages, contactés, RDV pris…) et les **Prospects du jour**, à traiter en premier (un onglet par situation : À contacter, À rappeler, Intéressés, En attente…). Ensuite la même liste que PROSPECT SUIVANT, par groupes : RDV du jour, en retard, à rappeler maintenant, confirmations, nouveaux. **Tous les prospects →** ouvre le tableau.
 - La **cloche** 🔔 regroupe vos rappels et les messages du responsable. Activez les notifications du téléphone pour être prévenue même CRM fermé.
 
 ## 4. Les RDV
@@ -155,4 +157,4 @@ Même écran, en cartes : la ligne d'ajout est en haut, et **PROSPECT SUIVANT** 
 - **Localisation** : « envoyez-moi la localisation, je vous dis quand je viens ». Envoyez-lui la localisation (bouton ✈ dans l'application), puis choisissez ce statut.
 - **Va réfléchir** : « laissez-moi réfléchir ».
 
-Les deux comptent comme **qualifiés**, restent « En discussion » et créent une **relance dans 2 jours** (dans Aujourd'hui). Dès qu'il fixe un RDV ou dit non, choisissez le nouveau statut : l'attente s'arrête.
+Les deux comptent comme **qualifiés**, ont chacun leur carte au-dessus du tableau et créent une **relance dans 2 jours** (dans Aujourd'hui). Dès qu'il fixe un RDV ou dit non, choisissez le nouveau statut : l'attente s'arrête.

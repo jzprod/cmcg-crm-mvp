@@ -27,8 +27,8 @@
 .ag-rank-who small, .ag-rank li > small { color: #64748b; font-weight: 400; font-size: 12.5px; }
 .ag-rank-bar { height: 10px; border-radius: 5px; background: #e2e8f0; overflow: hidden; }
 .ag-rank-bar i { display: block; height: 100%; border-radius: 5px; background: #0b7a3e; }
-.ag-rank li b { text-align: right; font-variant-numeric: tabular-nums; color: var(--dk-title); }
-.ag-rank li > small { text-align: right; font-variant-numeric: tabular-nums; }
+.ag-rank li b { text-align: end; font-variant-numeric: tabular-nums; color: var(--dk-title); }
+.ag-rank li > small { text-align: end; font-variant-numeric: tabular-nums; }
 .ag-rank-hint { margin: 12px 0 0; padding: 10px 14px; border-radius: 12px; background: #fff8dc; border: 1px solid #f1dc8f; color: #6b4700; font-weight: 600; font-size: 14.5px; }
 .ag-rank-empty { margin: 14px 0; padding: 14px; border-radius: 12px; background: #f6f8fb; color: #475569; font-size: 14px; }
 .ag-actions { display: flex; gap: 8px; }
@@ -67,7 +67,7 @@
 .ag-thumbs img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
 .ag-thumbs figcaption { position: absolute; inset: auto 0 0 0; padding: 2px 6px; background: rgba(15, 23, 42, .7); color: #fff; font-size: 11px; }
 .ag-table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 13.5px; }
-.ag-table th { padding: 7px 8px; text-align: left; color: #64748b; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid #e2e8f0; }
+.ag-table th { padding: 7px 8px; text-align: start; color: #64748b; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid #e2e8f0; }
 .ag-table td { padding: 7px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
 .ag-table input[type="text"] { width: 150px; min-height: 32px; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 7px; }
 .ag-kind { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
@@ -78,7 +78,7 @@
 .ag-msg { max-width: 360px; color: #475569; }
 .ag-muted { color: #64748b; font-size: 12.5px; }
 .ag-imp-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 14px 0 6px; }
-.ag-imp-kind { display: grid; gap: 4px; padding: 16px; border: 2px solid var(--dk-btn-line); border-radius: 16px; background: #fff; text-align: left; font: inherit; color: var(--dk-ink); cursor: pointer; }
+.ag-imp-kind { display: grid; gap: 4px; padding: 16px; border: 2px solid var(--dk-btn-line); border-radius: 16px; background: #fff; text-align: start; font: inherit; color: var(--dk-ink); cursor: pointer; }
 .ag-imp-kind b { font-size: 16px; }
 .ag-imp-kind span { color: var(--dk-pink-d); font-weight: 600; font-size: 13.5px; }
 .ag-imp-kind small { color: var(--dk-ink-2); font-size: 13px; line-height: 1.4; }
@@ -97,7 +97,7 @@
 .ag-dl { display: grid; grid-template-columns: 180px 1fr; gap: 6px 14px; margin: 10px 0; font-size: 14px; }
 .ag-dl dt { color: #64748b; }
 .ag-dl dd { margin: 0; color: var(--dk-title); word-break: break-all; }
-.ag-toasts { position: fixed; right: 16px; bottom: 16px; z-index: 90; display: grid; gap: 8px; }
+.ag-toasts { position: fixed; inset-inline-end: 16px; bottom: 16px; z-index: 90; display: grid; gap: 8px; }
 .ag-toast { max-width: 380px; padding: 10px 14px; border-radius: 12px; background: var(--dk-ink); color: #fff; box-shadow: 0 8px 24px rgba(var(--dk-shade), .28); font-size: 14px; }
 .ag-toast.is-error { background: #991b1b; }
 .ag-toast.is-good { background: #15803d; }
@@ -132,7 +132,7 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
 .ag-listen-state { margin: 4px 0 10px; font-weight: 600; }
 .ag-check { margin: 0 0 12px; padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; font-size: 13.5px; }
 .ag-check summary { cursor: pointer; font-weight: 700; color: var(--dk-title); }
-.ag-check ol { margin: 8px 0 4px; padding-left: 20px; }
+.ag-check ol { margin: 8px 0 4px; padding-inline-start: 20px; }
 .ag-check li { margin: 3px 0; }
 .ag-heard-add { display: flex; gap: 6px; margin-top: 6px; }
 .ag-heard-add input { width: 140px; min-height: 32px; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 7px; font: inherit; }
@@ -154,7 +154,7 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
 /* Admin: accounts of this PC */
 .ag-modal.is-mid { width: min(780px, 96vw); }
 .ag-table tr.is-on td { background: var(--dk-pink-bg); }
-.ag-acc-act { white-space: nowrap; text-align: right; }
+.ag-acc-act { white-space: nowrap; text-align: end; }
 .ag-inline { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 .ag-inline label { display: grid; gap: 4px; font-size: 13.5px; }
 .ag-inline input { min-height: 36px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 9px; font: inherit; }
@@ -186,16 +186,16 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
    and ☰ shows this bar as a small menu. The list of prospects gets the height. */
 .ag-slim .ag-bar { display: none; }
 .ag-slim .ag-main { padding-top: 8px; }
-.ag-slim.ag-menu-open .ag-bar { position: fixed; top: 64px; right: 16px; z-index: 80; display: grid; gap: 12px; width: min(340px, calc(100vw - 16px)); padding: 14px; border: 1px solid var(--dk-line); border-radius: 16px; background: #fff; box-shadow: 0 18px 48px rgba(var(--dk-shade), .24); }
+.ag-slim.ag-menu-open .ag-bar { position: fixed; top: 64px; inset-inline-end: 16px; z-index: 80; display: grid; gap: 12px; width: min(340px, calc(100vw - 16px)); padding: 14px; border: 1px solid var(--dk-line); border-radius: 16px; background: #fff; box-shadow: 0 18px 48px rgba(var(--dk-shade), .24); }
 .ag-slim.ag-menu-open .ag-pills, .ag-slim.ag-menu-open .ag-actions { display: grid; gap: 6px; }
-.ag-slim.ag-menu-open .ag-pill { justify-content: flex-start; padding: 7px 12px; border-radius: 11px; text-align: left; }
+.ag-slim.ag-menu-open .ag-pill { justify-content: flex-start; padding: 7px 12px; border-radius: 11px; text-align: start; }
 .ag-slim.ag-menu-open .ag-actions .ag-btn { justify-content: flex-start; min-height: 40px; }
 .ag-slim.ag-menu-open .ag-actions .ag-btn.is-ghost { border-color: var(--dk-line); }
 .ag-slim.ag-menu-open .ag-actions [data-ag="settings"]::after { content: "Réglages"; }
 .dk-head-extra { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; flex: 0 1 auto; }
 .dk-head-extra:empty { display: none; }
 .dk-head-extra .ag-pill { display: inline-block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: inherit; vertical-align: middle; }
-.dk-head-extra .ag-pill i { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.dk-head-extra .ag-pill i { display: inline-block; margin-inline-end: 6px; vertical-align: 1px; }
 .dk-head-extra .ag-pill.is-rank { max-width: none; flex: none; }
 /* Téléphone | PC : where calls and messages go, one click, always in view. */
 .ag-mode { display: inline-flex; flex: none; padding: 2px; border: 1px solid var(--dk-line); border-radius: 999px; background: #fff; }
@@ -212,3 +212,26 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid #cbd5e1; border-b
 /* The Desk's bar in the app: its tabs keep their room; the ranking and the warnings give way first. */
 .ag-body .dk-tabs { flex: 1 0 auto; }
 .ag-body .dk-head-actions { flex: 0 1 auto; min-width: 0; }
+
+/* عربي | Français: the language of the screens, in the bar; the whole app reads from right to left in Arabic. */
+.ag-lang { display: inline-flex; align-items: center; flex: none; min-height: 34px; padding: 3px 12px; border: 1px solid var(--dk-line); border-radius: 999px; background: #fff; color: var(--dk-ink-2); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.ag-lang:hover { border-color: var(--dk-pink); color: var(--dk-pink-d); }
+.ag-lang:focus-visible { outline: 2px solid var(--dk-pink-d); outline-offset: 2px; }
+html[lang="ar"] body, html[lang="ar"] button, html[lang="ar"] input, html[lang="ar"] select, html[lang="ar"] textarea { font-family: "Segoe UI", Tahoma, Arial, sans-serif; letter-spacing: 0; }
+html[lang="ar"] .dk-root *, html[lang="ar"] .ag-modal * { letter-spacing: 0; }
+html[lang="ar"] input[type="tel"], html[lang="ar"] input[type="url"], html[lang="ar"] input[data-field="phone"] { direction: ltr; text-align: end; }
+html[lang="ar"] textarea, html[lang="ar"] input[type="text"], html[lang="ar"] input:not([type]) { unicode-bidi: plaintext; }
+/* What was written to or by a prospect keeps the direction of its own language. */
+html[lang="ar"] :is(.dk-msg-preview, .dk-rdv-msg-view, .dk-first-msg, .dk-msg-item small, .dk-quick-tile-txt small) { unicode-bidi: plaintext; }
+html[lang="ar"] :is(select.dk-cell, select.dk-in) { background-position: left 3px center; }
+html[lang="ar"] .dk-next svg { transform: scaleX(-1); }
+html[lang="ar"] .dk-win .dk-pick.is-suggested::before { content: "مقترح"; }
+html[lang="ar"] .ag-slim.ag-menu-open .ag-actions [data-ag="settings"]::after { content: "الإعدادات"; }
+
+/* A call runs: Space (or this button) hangs up. */
+.ag-pill.is-call, .dk-head-extra .ag-pill.is-call { display: inline-flex; align-items: center; max-width: none; flex: none; border-color: #b91c1c; background: #dc2626; color: #fff; font-weight: 700; }
+.ag-pill.is-call i { background: #fff; animation: ag-call 1.2s ease-in-out infinite; }
+.ag-pill.is-call kbd { margin-inline-start: 4px; padding: 1px 7px; border: 1px solid rgba(255,255,255,.7); border-radius: 6px; background: rgba(255,255,255,.18); color: #fff; font: inherit; font-size: 11.5px; line-height: 1.4; }
+.ag-pill.is-call:disabled { opacity: .65; }
+@keyframes ag-call { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .ag-pill.is-call i { animation: none; } }

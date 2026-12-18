@@ -151,7 +151,7 @@ function buildReport(state, { codes = [], nowMs = Date.now(), health = {}, windo
     lostReasons: [...lost.entries()].map(([key, count]) => { const [day, reason] = key.split("|"); return { day, reason, count }; }),
     snapshot: {
       openLeads: open.length,
-      awaitingFirstContact: leads.filter((lead) => lead.status === "new" && !lead.callAttempts).length,
+      awaitingFirstContact: leads.filter((lead) => lead.status === "new" && !lead.callAttempts && lead.registration?.status !== "pending").length,
       overdueCallbacks: tasks.filter((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) < nowMs - 15 * 60000).length,
       unscheduledCallbacks: tasks.filter((task) => task.status === "open" && !task.dueAt).length,
       pendingRegistrations: leads.filter((lead) => lead.registration?.status === "pending").length,

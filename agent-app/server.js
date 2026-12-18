@@ -19,6 +19,8 @@ const { createStore, homeDir } = require("./lib/store");
 const Update = require("./lib/update");
 const Adb = require("./lib/adb");
 const Alert = require("./lib/alert");
+const CallBar = require("./lib/callbar");
+const DeskAr = require("../public/desk-ar");
 const Capture = require("./lib/capture");
 const Contacts = require("./lib/contacts");
 const Report = require("./lib/report");
@@ -176,9 +178,9 @@ const numberOf = (res, lead, channel) => {
 
 // ---------- « Nouveau prospect : appeler maintenant » (lib/alert.js, alert.ps1) ----------
 // On unless switched off in ⚙. Only for a prospect nobody has contacted: no result noted,
-// no call and no WhatsApp opened from the app.
+// no call and no WhatsApp opened from the app, not enrolled on the spot.
 const alertOn = () => config.newLeadAlert !== false;
-const neverContacted = (lead) => Boolean(lead && lead.desk && lead.status === "new" && Desk.phoneFor(lead, "wa") && !lead.doNotContact && !lead.lastContactAt && !lead.lastTapAt && !lead.lastWhatsappAt
+const neverContacted = (lead) => Boolean(lead && lead.desk && lead.status === "new" && !Desk.registering(lead) && Desk.phoneFor(lead, "wa") && !lead.doNotContact && !lead.lastContactAt && !lead.lastTapAt && !lead.lastWhatsappAt
   && !(lead.history || []).some((item) => item.type === "attempt"));
 // The app's page says she is in one of its windows (a status to note, an RDV, a message).
 // A window forgotten open does not hold the alert for ever.
@@ -192,6 +194,7 @@ async function alertCall(lead, { callback = false, sim = false } = {}) {
   const tag = callback ? { callback: true } : {};
   // Said at once: the phone needs several seconds before it rings, and her prospect's window can open meanwhile.
   pushEvent("alert-calling", lead, { usb: config.usbCalls === true, sim, ...tag });
+  callAsked(lead);
   let result;
   const number = Desk.phoneFor(lead, sim ? "call" : "wa"); // the number assigned to that kind of call
   if (!number) {
@@ -210,6 +213,7 @@ async function alertCall(lead, { callback = false, sim = false } = {}) {
     if (chat && (desktop.called || desktop.confirmed) && state.waNames[lead.id] !== chat) state.waNames[lead.id] = chat;
     log(`wacall (${from}): ${desktop.called ? `called (${desktop.verified})` : `not called (${desktop.reason})`}`);
     result = { usb: false, ok: desktop.called === true, called: desktop.called === true, message: desktop.message || "" };
+    pcCallStarted(lead, desktop);
   }
   // The history says a call was started only when the phone or WhatsApp took it; its result
   // is still hers to note. Not started: the prospect stays new, and the app says why.
@@ -376,7 +380,17 @@ function scanCallbacks() {
 }
 // The sound as the settings page sees it (what the window plays stays here).
 const alertSound = () => { const { play, bravo, remind, ...shown } = Alert.soundInfo(state.alertSound); return shown; };
+// The windows speak the language the agent chose in the app's bar (one choice per account).
+const langOf = (agentId = activeAgentId()) => (state.langs && Object.hasOwn(state.langs, agentId) && state.langs[agentId] === "ar" ? "ar" : "fr");
+const inHerLanguage = (view) => (langOf() === "ar" ? DeskAr.view(view) : view);
+// A normal (SIM) call can be offered: the phone is on the cable, and there is a number for it
+// (shown only when it is not the one already on the window).
+function simOffer(lead) {
+  const number = config.usbCalls === true ? Desk.phoneFor(lead, "call") : "";
+  return { alt: Boolean(number), altPhone: number && number !== Desk.phoneFor(lead, "wa") ? Desk.phoneDisplay(number) : "" };
+}
 const alerts = Alert.create({
+  show: (view) => Alert.showWindow(inHerLanguage(view)),
   enabled: () => alertOn() && configured(),
   stats: () => alertStats(),
   count: alertCount,
@@ -384,15 +398,16 @@ const alerts = Alert.create({
   sound: () => Alert.soundInfo(state.alertSound),
   leadOf: (id) => deskLeads().find((lead) => lead.id === id) || null,
   fresh: neverContacted,
-  describe: (lead) => ({ name: lead.name || "", phone: Desk.phoneDisplay(Desk.phoneFor(lead, "wa")), code: lead.adCode || "", message: lead.firstMessage || "", at: lead.firstReceivedAt || lead.createdAt || "", usb: config.usbCalls === true, open: path.join(__dirname, "open.vbs") }),
+  describe: (lead) => ({ name: lead.name || "", phone: Desk.phoneDisplay(Desk.phoneFor(lead, "wa")), code: lead.adCode || "", message: lead.firstMessage || "", at: lead.firstReceivedAt || lead.createdAt || "", usb: config.usbCalls === true, open: path.join(__dirname, "open.vbs"), ...simOffer(lead) }),
   busy: async () => {
     if (ring) return "incoming call";
+    if (live) return "call running";
     if (usbVoiceLead) return "voice message";
     if (pageBusy.until > Date.now() && Date.now() - pageBusy.since < PAGE_BUSY_MAX_MS) return "a window of the app";
     if (config.usbCalls === true) { try { if (await Adb.callRunning(homeDir())) return "call on the phone"; } catch { /* no phone: not on a call */ } }
     return "";
   },
-  call: (lead) => alertCall(lead),
+  call: (lead, how) => alertCall(lead, { sim: how === "call:alt" && config.usbCalls === true }),
   callbacks: { enabled: () => callbackOn() && configured(), find: (taskId) => dueCallback(taskId), describe: callbackInfo, call: callbackCall, snooze: callbackSnooze, settle: callbackSettle },
   log,
 });
@@ -455,7 +470,7 @@ function ringStart(seen) {
   pushEvent("incoming", lead, { kind: call.kind, label: ringWho(call, lead), known: Boolean(lead) });
   call.window = alerts.ring({
     kind: call.kind, name: lead ? lead.name || "" : number ? "" : call.title, phone: lead ? Desk.phoneDisplay(number || Desk.phoneFor(lead, call.kind === "whatsapp" ? "wa" : "call")) : Desk.phoneDisplay(number),
-    status: lead ? RING_STATUS[lead.status] || "" : "", formation: lead ? lead.formation || "" : "", known: Boolean(lead), open: path.join(__dirname, "open.vbs"),
+    status: lead ? (lead.status === "contacted" ? Desk.talkLabel(state, lead) : RING_STATUS[lead.status]) || "" : "", formation: lead ? lead.formation || "" : "", known: Boolean(lead), open: path.join(__dirname, "open.vbs"),
   });
   call.window.answer.then((answer) => ringAnswer(call, answer)).catch((error) => log(`incoming: ${error.message}`));
 }
@@ -519,28 +534,116 @@ function ringOver(call) {
   log(`incoming: the call was ${call.refused ? "refused" : "missed"} (${found ? (found.created ? "caller added as a new prospect" : "prospect put in the callbacks") : "nobody of the list"})`);
   pushEvent("incoming-missed", found ? found.lead : null, { kind: call.kind, label: ringWho(call, found ? found.lead : null), refused: call.refused, created: Boolean(found && found.created), noNumber: Boolean(found && !Desk.phoneFor(found.lead, "wa")) });
 }
+// ---------- The call that runs: hang up from the laptop (lib/callbar.js, callbar.ps1) ----------
+// A call that runs on the phone (USB cable), whoever started it, or in WhatsApp on this PC when
+// the app started it: a small window stays over every program, and Space or its button hangs up.
+// live: { where: "phone" | "pc", kind, leadId, label, startedAt, quiet, hanging, bar, hidden }
+let live = null;
+let lastAsked = { leadId: "", at: 0 }; // the prospect of the last call asked from the app
+let liveQuietUntil = 0;                // just hung up: the phone may say "running" a moment longer
+const CALL_ASKED_MS = 60 * 1000;       // from the click to the call seen on the phone, at most
+function callAsked(lead) { lastAsked = { leadId: lead.id, at: Date.now() }; liveQuietUntil = 0; }
+function openBar(call) {
+  if (call.bar || call.hidden) return;
+  call.bar = CallBar.open(inHerLanguage(CallBar.viewOf({ where: call.where, kind: call.kind, name: call.label, sinceSec: (Date.now() - call.startedAt) / 1000 })), (word) => barSays(call, word));
+}
+function closeBar(call) { const bar = call.bar; call.bar = null; if (bar) bar.close(); }
+function liveStart(where, kind, lead) {
+  live = { where, kind, leadId: lead ? lead.id : "", label: lead ? lead.name || Desk.phoneLabel(lead) : "", startedAt: Date.now(), quiet: 0, hanging: false, bar: null, hidden: false, waiting: null };
+  log(`call: one runs (${where === "pc" ? "WhatsApp on this PC" : kind === "whatsapp" ? "WhatsApp on the phone" : "SIM"})`);
+  openBar(live);
+}
+function liveOver(call, hung = false) {
+  if (live !== call) return;
+  live = null;
+  closeBar(call);
+  if (hung) liveQuietUntil = Date.now() + 5000;
+  log(`call: over${hung ? " (hung up from the laptop)" : ""}`);
+  if (call.waiting) call.waiting({ ok: hung, message: hung ? "" : "L'appel était déjà terminé." });
+}
+// What the window says: she hangs up (phone), or what it did itself (WhatsApp on this PC).
+function barSays(call, word) {
+  if (live !== call) return;
+  if (word.startsWith("hang:")) { hangUp(word.slice(5)).catch((error) => log(`call: ${error.message}`)); return; }
+  if (word === "hung") { if (!call.waiting) pushEvent("call-hung", deskLeads().find((item) => item.id === call.leadId)); liveOver(call, true); }
+  else if (word === "failed") {
+    const message = "L'appel n'a pas pu être raccroché d'ici : raccrochez dans la fenêtre d'appel de WhatsApp.";
+    log("call: not hung up (WhatsApp's red button was not found, or the call goes on)");
+    if (call.waiting) { const give = call.waiting; call.waiting = null; give({ ok: false, message }); } else pushEvent("call-problem", null, { message });
+  } else if (word === "over") liveOver(call);
+  else if (word === "hide") { call.hidden = true; closeBar(call); if (call.where === "pc") liveOver(call); }
+  else if (word === "gone") { call.bar = null; call.hidden = true; if (call.where === "pc") liveOver(call); } // no window: the app's own button is left
+}
+// Hangs up the call that runs. from: "space" | "click" (the window), or "app" (the page, which says the result itself).
+async function hangUp(from) {
+  const call = live;
+  if (call && call.where === "pc") {
+    if (call.waiting || !call.bar) return { ok: false, message: "Raccrochez dans la fenêtre d'appel de WhatsApp." };
+    return new Promise((resolve) => {
+      const give = (result) => { clearTimeout(guard); call.waiting = null; resolve(result); };
+      const guard = setTimeout(() => give({ ok: false, message: "WhatsApp n'a pas répondu : raccrochez dans sa fenêtre d'appel." }), 9000);
+      call.waiting = give;
+      call.bar.tell("hang");
+    });
+  }
+  if (call && call.hanging) return { ok: false, message: "On raccroche déjà…" };
+  if (call) call.hanging = true;
+  try {
+    let result = await Adb.hangUp(homeDir());
+    if (!result.ok && !call && config.usbCalls !== true) result = { ok: false, message: "Raccrochez dans la fenêtre d'appel de WhatsApp." }; // PC mode: no call of the phone
+    log(`usb hangup (${from}): ${result.ok ? `ended (${result.call || "call"})` : result.message || "nothing to end"}`);
+    if (result.ok && call) { if (from !== "app") pushEvent("call-hung", deskLeads().find((item) => item.id === call.leadId)); liveOver(call, true); }
+    if (!result.ok && live === call && call) { if (call.bar) call.bar.tell("failed"); if (from !== "app") pushEvent("call-problem", null, { message: result.message || "" }); }
+    return result;
+  } finally { if (call) call.hanging = false; }
+}
+// WhatsApp on this PC: only when its call window was seen (the window that can be hung up).
+function pcCallStarted(lead, result) {
+  if (result.called !== true || result.callWindow !== true) return;
+  if (live) liveOver(live);
+  liveStart("pc", "whatsapp", lead);
+}
+// What the phone says, at each look. While another call rings, its own window has the keys.
+const liveShown = () => (live ? { where: live.where, kind: live.kind, leadId: live.leadId, label: live.label, forMs: Date.now() - live.startedAt } : null);
+function livePhone(seen) {
+  if (live && live.where === "pc") return;
+  if (seen.off) { if (live) liveOver(live); return; }
+  if (ring && !ring.taken) { if (live) closeBar(live); return; }
+  if (seen.state === "talking") {
+    if (live) { live.quiet = 0; openBar(live); return; }
+    if (Date.now() < liveQuietUntil) return;
+    const id = ring ? ring.leadId : Date.now() - lastAsked.at < CALL_ASKED_MS ? lastAsked.leadId : "";
+    liveStart("phone", seen.kind, deskLeads().find((item) => item.id === id) || null);
+  } else if (live && !seen.state) { live.quiet += 1; if (live.quiet >= 2) liveOver(live); }
+}
 async function scanRing() {
   if (ringLooking || Date.now() < ringNextAt) return;
-  if (!incomingOn() || !configured()) { if (ring) { const call = ring; ring = null; if (call.window) call.window.close(); } return; }
+  if (!incomingOn() || !configured()) { if (ring) { const call = ring; ring = null; if (call.window) call.window.close(); } }
+  if (config.usbCalls !== true || !configured()) { if (live && live.where === "phone") liveOver(live); return; }
   ringLooking = true;
   try {
     const seen = await Adb.incoming(homeDir());
-    const call = ring;
-    // The phone no longer answers (unplugged): nothing can be said of that call, and nothing is written.
-    if (seen.off) { ringNextAt = Date.now() + RING_OFF_MS; if (call) { ring = null; if (call.window) call.window.close(); log("incoming: the phone no longer answers, the call is left as it is"); } return; }
-    if (!call) { if (seen.state === "ringing") ringStart(seen); return; }
-    if (seen.state === "ringing") { call.quiet = 0; call.talk = 0; return; }
-    if (seen.state === "talking") {
-      call.quiet = 0;
-      call.talk += 1;
-      // A normal call: the phone says so itself. WhatsApp: seen twice, its call may linger a moment after it was cut.
-      if (!call.taken && !call.refused && (seen.kind === "sim" || call.talk >= 2)) ringTaken(call);
-      return;
-    }
-    call.quiet += 1;
-    if (call.quiet >= 2) ringOver(call);
+    if (incomingOn()) ringSeen(seen);
+    else if (seen.off) ringNextAt = Date.now() + RING_OFF_MS;
+    livePhone(seen);
   } catch (error) { log(`incoming: ${error.message}`); }
   finally { ringLooking = false; }
+}
+function ringSeen(seen) {
+  const call = ring;
+  // The phone no longer answers (unplugged): nothing can be said of that call, and nothing is written.
+  if (seen.off) { ringNextAt = Date.now() + RING_OFF_MS; if (call) { ring = null; if (call.window) call.window.close(); log("incoming: the phone no longer answers, the call is left as it is"); } return; }
+  if (!call) { if (seen.state === "ringing") ringStart(seen); return; }
+  if (seen.state === "ringing") { call.quiet = 0; call.talk = 0; return; }
+  if (seen.state === "talking") {
+    call.quiet = 0;
+    call.talk += 1;
+    // A normal call: the phone says so itself. WhatsApp: seen twice, its call may linger a moment after it was cut.
+    if (!call.taken && !call.refused && (seen.kind === "sim" || call.talk >= 2)) ringTaken(call);
+    return;
+  }
+  call.quiet += 1;
+  if (call.quiet >= 2) ringOver(call);
 }
 
 // ---------- WhatsApp listener ----------
@@ -817,6 +920,8 @@ const STATIC = {
   "/agent.js": [path.join(PUBLIC, "agent.js"), "text/javascript; charset=utf-8"],
   "/agent.css": [path.join(PUBLIC, "agent.css"), "text/css; charset=utf-8"],
   "/desk-messages.js": [path.join(ROOT, "public", "desk-messages.js"), "text/javascript; charset=utf-8"],
+  "/desk-ar.js": [path.join(ROOT, "public", "desk-ar.js"), "text/javascript; charset=utf-8"],
+  "/desk-ar-words.js": [path.join(ROOT, "public", "desk-ar-words.js"), "text/javascript; charset=utf-8"],
   "/theme.js": [path.join(ROOT, "public", "theme.js"), "text/javascript; charset=utf-8"],
   "/cmcg-logo.png": [path.join(ROOT, "public", "cmcg-logo.png"), "image/png"],
   "/desk-ui.js": [path.join(ROOT, "public", "desk-ui.js"), "text/javascript; charset=utf-8"],
@@ -1095,6 +1200,7 @@ async function handleAgent(req, res, url, session) {
       heard: heard.slice(-30).reverse(),
       seen: listener.seen,
       captureArea: Boolean(Winshot.cleanArea(state.capture.area)),
+      lang: langOf(),
       usbCalls: config.usbCalls === true,
       phone: config.usbCalls === true ? phoneState : "", // "ready" | "none" | "unauthorized" | "several" ("" : not looked at yet, or PC mode)
       usbMessages: config.usbMessages !== false, // with the phone on: messages leave through it too, unless switched back to WhatsApp on this PC
@@ -1391,10 +1497,17 @@ async function handleAgent(req, res, url, session) {
     return send(res, 200, { on: config.usbMessages });
   }
   if (method === "POST" && pathName === "/api/agent/usb/hangup") {
-    const result = await Adb.hangUp(homeDir());
-    log(`usb hangup: ${result.ok ? `ended (${result.call || "call"})` : result.message || "nothing to end"}`);
-    return send(res, 200, result);
+    return send(res, 200, await hangUp("app"));
   }
+  if (method === "POST" && pathName === "/api/agent/lang") {
+    const lang = body.lang === "ar" ? "ar" : "fr";
+    const agentId = activeAgentId();
+    if (!state.langs || typeof state.langs !== "object" || Array.isArray(state.langs)) state.langs = {};
+    if (agentId && agentId !== "__proto__") { state.langs[agentId] = lang; save({ report: false }); }
+    return send(res, 200, { lang });
+  }
+  // Asked every second and a half by the page: is there a call that Space would hang up?
+  if (method === "GET" && pathName === "/api/agent/call") return send(res, 200, { call: liveShown() });
   // The phone's own position, or a voice message it records, sent in WhatsApp by the
   // phone itself. Noted in the prospect's history only when WhatsApp took it.
   if (method === "POST" && (pathName === "/api/agent/usb/location" || pathName === "/api/agent/usb/voice")) {
@@ -1427,6 +1540,7 @@ async function handleAgent(req, res, url, session) {
     // A WhatsApp call goes to her WhatsApp number, a normal call to her call number.
     const number = numberOf(res, lead, body.whatsapp === true ? "wa" : "call");
     if (!number) return;
+    callAsked(lead);
     const result = body.whatsapp === true ? await Adb.openWhatsApp(homeDir(), number) : await Adb.dial(homeDir(), number);
     log(`usb ${body.whatsapp === true ? "whatsapp" : "call"}: ${result.ok ? "sent to the phone" : result.message}`);
     return send(res, 200, result);
@@ -1454,6 +1568,7 @@ async function handleAgent(req, res, url, session) {
     state.waNames = state.waNames || {};
     const { chat, ...result } = await WaCall.callWhatsApp({ phone: number, name: lead.name, known: state.waNames[lead.id] || "", dryRun: body.test === true });
     if (chat && (result.called || result.confirmed) && state.waNames[lead.id] !== chat) { state.waNames[lead.id] = chat; save({ report: false }); }
+    if (body.test !== true) pcCallStarted(lead, result);
     log(`wacall: ${result.called ? `called (${result.verified})` : `not called (${result.reason}${result.verified ? `, ${result.verified}` : ""})`}`);
     return send(res, 200, result);
   }

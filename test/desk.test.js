@@ -1091,3 +1091,113 @@ test("Old discussions: the whole WhatsApp list comes in apart, never as new pros
   assert.deepEqual([undone.removed, undone.kept], [1, 2]);
   assert.equal(Desk.deskLeads(state).some((lead) => lead.waName === "Meryem K"), false);
 });
+
+// ---------------------------------------------------------------- the lists above the table
+// An agent marked someone « Intéressé » and could not find the prospect again: that status had no list.
+test("Lists above the table: whatever an agent marks is found in a list, and the qualified are all together", () => {
+  const state = makeState();
+  state.settings.desk.customStatuses = [{ id: "st_aaaaaaaaaa", label: "Vient avec une amie", days: 3 }];
+  let n = 0;
+  const marked = (...actions) => {
+    const { lead } = Desk.createProspect(state, { phone: `06120019${String(n += 1).padStart(2, "0")}`, city: "Tanger" }, wiam);
+    actions.forEach((body) => Desk.applyAction(state, lead, typeof body === "string" ? { action: body } : body, wiam));
+    return lead;
+  };
+  const view = (lead, nowMs) => Desk.deskPayload(state, wiam, nowMs).leads.find((item) => item.id === lead.id);
+  const rdv = { action: "rdv", at: `${tomorrow()}T15:00` };
+  // [what she clicks, the list it is in, among the qualified]
+  const CASES = [
+    ["interested", "interesses", true], ["location_wait", "localisation", true], ["thinking", "reflexion", true],
+    [{ action: "custom", statusId: "st_aaaaaaaaaa" }, "perso:Vient avec une amie", true],
+    [{ action: "callback", preset: "tomorrow" }, "a_rappeler", true], [rdv, "rdv_a_venir", true], ["visited", "visites", true], ["registered", "inscrits", true],
+    ["bv", "sans_reponse", false], ["no_answer", "sans_reponse", false], ["busy", "sans_reponse", false], ["wa_intro", "intro", false],
+    ["not_interested", "non_interesses", false], ["other_city", "hors_zone", false], ["wrong_number", "non_qualifies", false],
+    [{ action: "not_qualified", reason: "profil" }, "non_qualifies", false], ["ad_mistake", "non_qualifies", false],
+  ];
+  const tried = new Set(CASES.map(([body]) => body.action || body));
+  assert.deepEqual(Desk.ACTIONS.filter((action) => !tried.has(action)), ["reopen", "note"], "a status added later needs its list too");
+  const lists = new Set(Desk.FILTERS.map(([key]) => key));
+  CASES.forEach(([body, list, qualified]) => {
+    const name = body.action || body;
+    const { flags } = view(marked(body));
+    assert.ok(flags.includes(list), `${name}: in « ${list} » (${flags})`);
+    assert.ok(lists.has(list) || list.startsWith("perso:"), `${name}: « ${list} » is shown above the table`);
+    assert.equal(flags.includes("qualifies"), qualified, `${name}: ${qualified ? "among" : "not among"} the qualified`);
+  });
+  assert.deepEqual(view(marked()).flags, ["tous", "nouveaux", "a_contacter"], "nobody has talked to this one yet");
+
+  // Each result of a conversation has one list, and the label is the word she clicked.
+  const lead = marked("interested");
+  assert.deepEqual([view(lead).interested, Desk.talkLabel(state, lead)], [true, "Intéressé"]);
+  Desk.applyAction(state, lead, { action: "bv" }, wiam);
+  assert.deepEqual([view(lead).interested, view(lead).flags.includes("interesses"), view(lead).flags.includes("sans_reponse")], [true, true, true], "a later call not answered does not lose the result");
+  Desk.applyAction(state, lead, { action: "thinking" }, wiam);
+  assert.deepEqual([view(lead).interested, Desk.talkLabel(state, lead)], [false, "Réfléchit"]);
+  assert.deepEqual(view(lead).flags.filter((flag) => ["interesses", "localisation", "reflexion"].includes(flag)), ["reflexion"], "one list at a time");
+  Desk.applyAction(state, lead, { action: "not_interested" }, wiam);
+  assert.deepEqual(view(lead).flags.filter((flag) => ["qualifies", "interesses", "reflexion"].includes(flag)), [], "said no: out of these lists");
+  Desk.applyAction(state, lead, { action: "reopen" }, wiam);
+  assert.equal(view(lead).interested, false, "back to work: nothing is claimed any more");
+
+  // Marked before this was kept (an older version): still found.
+  const before = marked("interested");
+  delete before.interestedAt;
+  assert.deepEqual([view(before).interested, view(before).flags.includes("interesses")], [true, true]);
+  // An RDV cancelled: in discussion again, never « Intéressé » by itself, and still in a list.
+  const cancelled = marked({ ...rdv, at: `${tomorrow()}T17:00` });
+  Desk.updateAppointment(state, state.deskAppointments.find((appt) => appt.leadId === cancelled.id), { action: "cancel", rdvReason: "La personne ne peut plus venir" }, wiam);
+  assert.deepEqual([cancelled.status, view(cancelled).interested, Desk.talkLabel(state, cancelled), view(cancelled).flags.includes("interesses")], ["contacted", false, "En discussion", true]);
+  // « À rappeler » after a call nobody took says nothing about the person; asked not to be contacted: out.
+  const missed = marked();
+  Desk.logIncoming(state, missed, { answered: false }, wiam);
+  assert.deepEqual([view(missed).flags.includes("a_rappeler"), view(missed).flags.includes("qualifies")], [true, false]);
+  const left = marked("interested");
+  left.doNotContact = true;
+  assert.deepEqual(view(left).flags.filter((flag) => ["qualifies", "interesses"].includes(flag)), []);
+});
+
+test("Nobody gets lost with time: at any moment every prospect is in a list that says something about them", () => {
+  const state = makeState();
+  state.settings.desk.customStatuses = [{ id: "st_aaaaaaaaaa", label: "Attend son salaire", days: 0 }];
+  let n = 0;
+  const people = Desk.ACTIONS.filter((action) => !["reopen", "note"].includes(action)).concat("").map((action) => {
+    const { lead } = Desk.createProspect(state, { phone: `06120018${String(n += 1).padStart(2, "0")}`, city: "Tanger" }, wiam);
+    const extra = { rdv: { at: `${tomorrow()}T15:00` }, callback: { preset: "tomorrow" }, custom: { statusId: "st_aaaaaaaaaa" }, not_qualified: { reason: "profil" } }[action];
+    if (action) Desk.applyAction(state, lead, { action, ...extra }, wiam);
+    return { action: action || "new", id: lead.id };
+  });
+  const says = (flag) => !["tous", "qualifies"].includes(flag);
+  const look = (hours, what) => {
+    const leads = new Map(Desk.deskPayload(state, wiam, Date.now() + hours * HOUR).leads.map((lead) => [lead.id, lead]));
+    people.forEach(({ action, id }) => assert.ok(leads.get(id).flags.some(says), `${action}, ${what}: only in ${leads.get(id).flags}`));
+    return (action) => leads.get(people.find((item) => item.action === action).id).flags;
+  };
+  look(0, "now");
+  look(26, "a day later");
+  const later = look(72, "three days later");
+  assert.ok(later("rdv").includes("rdv_a_noter") && !later("rdv").includes("rdv_a_venir") && !later("rdv").includes("rdv_manques"), "the RDV is past and nobody said if the person came: not a missed RDV");
+  assert.ok(!later("bv").includes("rdv_a_noter"));
+  // Every reminder ticked off: the label « À rappeler » still has its list.
+  state.deskTasks.filter((task) => task.status === "open").forEach((task) => Desk.updateTask(state, task, { action: "done" }, wiam));
+  assert.ok(look(1, "reminders done")("callback").includes("a_rappeler"));
+  look(24 * 30, "a month later");
+  // The presence noted, the RDV leaves the list.
+  const met = state.deskAppointments[0];
+  Desk.updateAppointment(state, met, { action: "no_show" }, wiam, Date.now() + 72 * HOUR);
+  assert.deepEqual(Desk.flagsFor(state, state.crmLeads.find((lead) => lead.id === met.leadId), Date.now() + 72 * HOUR).filter((flag) => flag.startsWith("rdv_")), ["rdv_manques"]);
+});
+
+test("« Inscrit » noted for someone never called: nobody is asked to call this prospect any more", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612001990", city: "Tanger" }, wiam);
+  const listed = () => Desk.deskPayload(state, wiam).leads.find((item) => item.id === lead.id).flags;
+  const queued = () => Desk.buildQueue(state, wiam).some((item) => item.leadId === lead.id);
+  assert.deepEqual([listed().includes("nouveaux"), queued(), Desk.agentDashboard(state, wiam).today.awaitingFirstContact], [true, true, 1]);
+  Desk.applyAction(state, lead, { action: "registered" }, wiam);
+  assert.equal(lead.status, "new", "the centre has not checked the registration yet: the status does not change");
+  assert.deepEqual(listed(), ["tous", "qualifies", "inscrits"]);
+  assert.deepEqual([queued(), Desk.agentDashboard(state, wiam).today.awaitingFirstContact], [false, 0]);
+  // Refused by the centre: to be called like before.
+  Desk.verifyRegistration(state, lead, { decision: "reject", reason: "Pas de fiche" }, admin);
+  assert.deepEqual([listed().includes("nouveaux"), listed().includes("inscrits"), queued()], [true, false, true]);
+});

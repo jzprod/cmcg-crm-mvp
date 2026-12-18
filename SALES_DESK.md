@@ -527,7 +527,7 @@ From top to bottom: the results of the contact, **Ne se qualifie pas**, **Mes st
 ### The list of prospects gets the screen
 
 - **The app's own bar is hidden at work** (`agent-app/public/agent.js` `slim()`, `body.ag-slim`). What it held is behind one small ☰ button at the right of the Desk's bar: Capture WhatsApp, Importer une liste, Comptes, Réglages, Se déconnecter, and the state of the listener and of the CRM. The **ranking** stays in view in the Desk's bar. A coloured pill appears next to it only when something is wrong (listening stopped or paused, CRM refusing or out of reach). On the login, setup and settings screens the bar is shown as before.
-- **The status cards are one row**, whatever their number (`public/desk.css`, "cards" block: one grid row, equal columns, label on two lines at most). Measured with 15 cards: 83 px each at 1366 px wide, 78 px at 1280, none clipped.
+- **The status cards are one row** (`public/desk.css`, "cards" block: equal columns of at least 71 px, label on two lines at most): 16 cards, always there and always at the same place. The secondary lists (past RDV with no result, the agent's own statuses, the lost ones when focus mode is off, the old WhatsApp lists) are small labels on a thin line under them (`.dk-fside`), shown when not empty. Measured with every list filled at 1280, 1366, 1440, 1536 and 1920 px, in French and in Arabic: one row, no label clipped, no word broken.
 - The hint line under the search is shown only while the list has fewer than 3 prospects.
 - Measured at 1366×697 with the same data: the table started at 409 px from the top before, 262 px now with two warning pills (the bar is then two lines); with only the ranking pill the bar is one line. The second case was computed from the widths, not captured.
 
@@ -570,6 +570,16 @@ The Desk's bar in the laptop app has a two-way switch, always in view (`modeSwit
 
 In Téléphone mode the app looks at the phone every 4 s (`scanPhone`, `Adb.phone`): status `phone` is `ready`, `none`, `unauthorized` or `several`. When it is not ready, a red button "Téléphone débranché : reconnecter" shows next to the switch; a cable put back is found by itself, and the button restarts the phone tool (`POST /api/agent/usb/reconnect`, `Adb.reconnect`). A new connection to the CRM keeps the mode and the windows' on/off choices.
 
+### The app in Arabic
+
+One click on **عربي** / **Français** in the bar (also on the login page) changes the language of the whole laptop app: the Desk, the settings, and the windows of Windows. The screens stay written in French (settings in English); `public/desk-ar.js` replaces each text as it is shown, from the dictionary `public/desk-ar-words.js` (`{0}` is a value). A text that is missing there shows as it was written: **a new or changed text of the app needs its line in the dictionary**. Never translated: names, notes, what prospects write and the messages sent to them. The choice is kept in the browser and, for the windows, per account (`state.langs`, `POST /api/agent/lang`). The layout follows the reading direction (logical CSS properties). The CRM website does not load these files: it stays in French and English.
+
+### Two keys, and hanging up with Space
+
+In every window that calls, **Space is the WhatsApp call and Enter the normal (SIM) call**, whichever is the big button (`KEYS_WA`, `KEYS_SIM` in `agent-app/lib/alert.js`). Enter exists only with the phone on the cable.
+
+While a call runs, `agent-app/callbar.ps1` shows a small window over the other programs and the page a red button. Space hangs up, unless she is typing in a text box (the key keeps its space; in doubt it counts as typing) and not in the first 2.5 s. On the phone it goes through `Adb.hangUp`; in PC mode the window touches the red button of WhatsApp's call window and says "hung up" only once that window is gone. A call whose window was closed without a result shows "⚠ appelé il y a … : résultat à noter" under the status for a day.
+
 ### Incoming calls (phone on the USB cable)
 
 The laptop app looks at the plugged phone every two seconds (`scanRing` in `agent-app/server.js`, `incoming` in `agent-app/lib/adb.js`). It only reads what the phone says of itself:
@@ -586,6 +596,20 @@ While it rings, a window comes over every other program (`incomingViewOf` in `ag
 - The phone unplugged while it rings: the call is left as it is, nothing is written.
 - ⚙ → *Incoming calls: "the phone rings" window* turns it off for this PC (`config.incomingAlert`) and shows a test window. It needs the calls through the phone to be on.
 
+### Every status has its list
+
+"Intéressé" had no card: the prospect was only in "Tous". Same hole for "Localisation", "Va réfléchir" and the agents' own statuses.
+
+- `flagsFor` (`desk.js`) gives a prospect in discussion (`contacted`) one list per result: `localisation`, `reflexion`, `perso:<label>`, otherwise `interesses`. A test goes through every action of `ACTIONS`: a status added later without a list makes it fail.
+- **Qualifiés** (`qualifies`): answered and not classed out, from "Intéressé" to "Inscrit", with "À rappeler" when somebody was reached. It is a work list. The **Qualifiés** column of the marketing page keeps its own rule (the one that matches what is sent to Meta) and did not change.
+- The status reads "Intéressé" (`interestedAt`, set by the action, removed when the prospect is reopened) instead of "En discussion", also in the window of an incoming call. The stored status is still `contacted`.
+- **A past RDV nobody gave a result to** (`rdv_a_noter`, "RDV passés : présence à noter", same 30-minute rule as the queue) was in none of the RDV cards. It is not counted as missed: nobody has said so.
+- **"À rappeler"** also holds a prospect whose status says it after the reminder was ticked off.
+- A second test moves the clock (a day, three days, a month) and checks that every prospect is always in a list other than "Tous" and "Qualifiés".
+- **Aujourd'hui**: these prospects were counted under "À rappeler". They now have "Intéressés" and "En attente" (localisation, va réfléchir, own statuses).
+- **"Inscrit" noted for somebody never called**: the status stays "new" until the centre checks the registration, so the prospect was still in "Nouveaux", in "PROSPECT SUIVANT" and in the "call now" window. `registering()` takes them out; a refused registration puts them back.
+- In Arabic, the search also finds what is read on the screen (status, city, formation, level).
+
 ### Tests never reach this PC
 
 Two older tests started the app without a pretend "call now" window. Since that window exists, running the tests could show a real window for a made-up prospect on the screen of whoever works on the PC; their Space key answered it and the app under test then drove the real WhatsApp of that PC. `startProcess` in `test/agent-app.test.js` now gives every app started by a test a pretend window, a pretend WhatsApp (call, send, read) and a pretend clipboard unless the test names its own.
@@ -595,6 +619,8 @@ Two older tests started the app without a pretend "call now" window. Since that 
 "Check for updates" tries the update site three times before it gives up, and then says why (`agent-app/lib/update.js`).
 
 ### Tested, and not
+
+- **Languages, keys and lists (1.5.0)**: 243 tests pass. In the real page (headless Chrome, sandbox data, pretend phone), every screen was looked at in Arabic and in French; Space hung up the pretend phone's call, and typed a space in a field. **Not tried on a real phone or with the real WhatsApp**: Enter for a SIM call, Space to hang up, and the red button of WhatsApp's call window on the PC.
 
 - **Tests**: 230 pass (`npm test`). Incoming calls: what the phone says read as ringing / running / nothing (two SIM cards, a message's notification, the phone's list of past notifications), the right button found (never the « Répondre » of a message), the window taking the place of another and giving it back, and one run of the app with a pretend phone: taken on the phone, missed, answered from the laptop, refused, an unknown caller, switched off, a call she makes herself.
 - **Earlier**: 227 pass. New: two numbers and their uses, a WhatsApp name without a number (created, refused by every route that dials, number typed, the same person joined), old discussions (imported apart, one who writes becomes new, with her window), the CRM's sync of these fields. `test/alert.test.js` covers the engine (one window at a time, busy and 5 minutes, closed and unanswered, quiet after a call, series, first-answer counting, ranking arithmetic, sounds, the callback window's answers) and the real window's answer through Windows PowerShell; `test/agent-app.test.js` covers the routes, the CRM's counts, a round trip between a real CRM process and a laptop process, and a callback from its hour to the moved task; `test/phone-message.test.js` covers the text and file rules of a message through the phone, on a pretend phone.
