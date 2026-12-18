@@ -256,7 +256,7 @@ The laptop app's own routes, on `127.0.0.1` only (Host check, plus the `X-CMCG-D
 - **Undocumented Windows format.** The Windows notification database is not a documented Microsoft API, and a Windows update could change it. If it does, the listener reports `error` and the Agent reports page shows it. The screenshot sweep keeps working.
 - **Meta comparison.** Meta's "messaging conversations started" is not exactly the same thing as chats. The 85% and 60% thresholds are rules of thumb, and Meta data can lag by a day.
 - **Declared registrations.** A registration in the report is the agent's declaration, not a payment.
-- **The agent's own messages.** A chat the agent wrote to can rise to the top of WhatsApp's list. The sweep unticks known chats she opened from the app in the last 24 hours, but messages she sends directly from WhatsApp are not detected.
+- **The agent's own messages.** A chat the agent wrote to can rise to the top of WhatsApp's list. The sweep unticks known chats she opened from the app in the last 24 hours, but the sweep itself does not detect the messages she sends directly from WhatsApp (since 1.6.0 the follower does, for prospects of the list: "Last in touch on top").
 - **The log file** (`%LOCALAPPDATA%\CMCG-Agent\agent.log`) is not rotated.
 - **Logins live in the app's memory.** After a restart of the PC or the app, everyone logs in again. Accounts (scrypt hashes) are in the laptop's data file and its automatic backups; the downloaded backup leaves the hashes out, so after a restore the admin gives each agent a new password.
 - **One-way sync.** The CRM never sends a change back to the laptop. A registration verified or rejected in the CRM stays in the CRM's copy; the laptop still shows it as requested.
@@ -610,6 +610,30 @@ While it rings, a window comes over every other program (`incomingViewOf` in `ag
 - **"Inscrit" noted for somebody never called**: the status stays "new" until the centre checks the registration, so the prospect was still in "Nouveaux", in "PROSPECT SUIVANT" and in the "call now" window. `registering()` takes them out; a refused registration puts them back.
 - In Arabic, the search also finds what is read on the screen (status, city, formation, level).
 
+### Last in touch on top (CMCG Agent 1.6.0)
+
+The list is sorted by `lead.last.at`, as WhatsApp sorts its own: whoever was last in touch is on top, an old prospect included, so that a status is changed without searching. `Desk.lastExchange(lead)` gives `{ at, kind }`, the latest of: `in` (a message received), `ring` (an incoming call), `call` (a call started), `wa` (seen in WhatsApp's own list), `chat` (the conversation opened), `status`, `new`, `old`. The line says it in words (`touchBit`). While the mouse is on its way to a row and the list moves, the click is refused ("La liste vient de bouger") rather than given to the wrong prospect.
+
+**Unread messages.** `lead.inbox = { count, at, text }` is set by `Desk.noteMessage` and removed by `Desk.readInbox`: conversation opened, answered, read in WhatsApp, or "Marquer comme lu". It is a filter (`messages`), a reason in the next-prospect queue, and a red count on the row. The words stay on the laptop: `forCrm` (`agent-app/lib/sync.js`) sends the count and the hour. An answer can be typed in the status window; it leaves like every other message (phone or WhatsApp on the PC).
+
+**"Conversation WhatsApp"** in the status window is a plain `whatsapp://send?phone=` link to WhatsApp Desktop, whatever the Téléphone / PC mode. The window stays open with what she has filled in.
+
+**"Wrote again" window** (`agent-app/msgpop.ps1`, `lib/msgpop.js`): in the corner, for a prospect who comes back (a day without an exchange, an old discussion, an answer to the intro), never for each message of a conversation under way. It never takes the keyboard, waits while she is on a call or in a window of the app, shows the last to write first, and leaves after 25 s. `config.messageAlert`, `POST /api/agent/alert/message` (`/test`).
+
+**What is done in WhatsApp itself, or on the phone** (`agent-app/wawatch.ps1`, `lib/wawatch.js`). WhatsApp Desktop draws its window with WebView2. Once asked as a screen reader asks (`WM_GETOBJECT`, object 1), it describes its page to UI Automation, ids included, in the **raw view** only. The script reads two parts: `pane-side` (the list of conversations: name or number, time, unread count, first words) and the header of `main` (who the open conversation is with). It never reads the messages of the open conversation, clicks, types or opens anything, and writes no file; a test refuses the calls that would. It looks every 1.5 s while WhatsApp is in front, every 4 s otherwise.
+
+- The phone and WhatsApp Desktop show the same conversations, so a message or a WhatsApp call made on the phone is seen there too. The phone's own screen is never read.
+- `changes()` compares each row with what the app knows of that prospect. A later minute is an exchange: `Desk.noteChat(lead, { at, exchange: true })`. An unread mark that no notification announced for 15 s counts as a message. A mark that is gone for 4 s is a message read. A conversation that stays open in front for 4 s is `Desk.noteChat(lead)`.
+- Nothing of this goes in the history, changes a status, counts as an attempt or bumps `rev`: an exchange seen there does not say what was said, nor who called whom.
+- A row is matched by number. By name only on good evidence, because a contact saved as "Sara" may be a friend: the name WhatsApp itself shows for the prospect (`waName`, `state.waNames`, `state.chatNames`) or a full name, never a first name alone; not when two prospects share it, nor when the same list shows that prospect by the number. `state.chatNames` is learned when the app opens a conversation by number on this PC ("Conversation WhatsApp", "Répondre") and the agent stays on the name shown next: believed at once when it shares a word with the prospect's name, otherwise when seen twice. The notifications use it too (no second prospect for a contact saved under another name); a call started by the app never relies on it. Rows that are nobody's are dropped in memory; the log holds states only.
+- WhatsApp draws only the rows near the visible part of its list: while it is scrolled far down, changes at its top are seen when it comes back up.
+- `config.followChats`, `POST /api/agent/follow { on }`; `/api/agent/status` → `follow: { on, state, count }` with `none` (WhatsApp closed), `wait`, `nolist` (starting, or logged out), `ok`.
+- It depends on the structure of WhatsApp's page (`pane-side`, `main`, the grid's rows). If WhatsApp changes it, the state stays `nolist` or the rows come out empty: the list is then sorted by what the app itself knows, and nothing else breaks.
+
+**A normal call dialled on the phone itself**: when a SIM call that nobody asked from the app ends, `Adb.lastCall` reads the last line of the phone's call list. If it is a prospect of the list, the call is written as started (`via: "dialled"`, no result) and the status window waits.
+
+**The call bar** (`agent-app/callbar.ps1`) gives way: not drawn over the app's page (which has the same button), short and above the bottom of the chat list over WhatsApp's conversations (Space is never taken there), at the top of the screen when WhatsApp's call window is in front. It stays where she drags it. If it covers the red button it has to touch, it steps aside for that moment.
+
 ### Tests never reach this PC
 
 Two older tests started the app without a pretend "call now" window. Since that window exists, running the tests could show a real window for a made-up prospect on the screen of whoever works on the PC; their Space key answered it and the app under test then drove the real WhatsApp of that PC. `startProcess` in `test/agent-app.test.js` now gives every app started by a test a pretend window, a pretend WhatsApp (call, send, read) and a pretend clipboard unless the test names its own.
@@ -620,6 +644,7 @@ Two older tests started the app without a pretend "call now" window. Since that 
 
 ### Tested, and not
 
+- **Last in touch on top (1.6.0)**: the reader was run against the real WhatsApp Desktop 2.2648, **logged out** (closed, opened, "no list", closed: as expected), and against a page rebuilt from WhatsApp Web's public code (names, numbers, emoji, Arabic, times, unread counts, the open conversation's name; none of its messages). **Not tried yet**: real conversations in a WhatsApp Desktop that is logged in, the button that opens it, a call dialled on a real phone.
 - **Languages, keys and lists (1.5.0)**: 243 tests pass. In the real page (headless Chrome, sandbox data, pretend phone), every screen was looked at in Arabic and in French; Space hung up the pretend phone's call, and typed a space in a field. **Not tried on a real phone or with the real WhatsApp**: Enter for a SIM call, Space to hang up, and the red button of WhatsApp's call window on the PC.
 
 - **Tests**: 230 pass (`npm test`). Incoming calls: what the phone says read as ringing / running / nothing (two SIM cards, a message's notification, the phone's list of past notifications), the right button found (never the « Répondre » of a message), the window taking the place of another and giving it back, and one run of the app with a pretend phone: taken on the phone, missed, answered from the laptop, refused, an unknown caller, switched off, a call she makes herself.

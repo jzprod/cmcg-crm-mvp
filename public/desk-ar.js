@@ -16,7 +16,7 @@
     if (!/\{\d\}/.test(from)) { exact.set(clean(from), to); return; }
     const parts = clean(from).split(/\{\d+\}/);
     const letters = parts.join("").replace(/[^\p{L}]/gu, "").length;
-    patterns.push({ re: new RegExp(`^${parts.map(quote).join("(.*?)")}$`, "su"), to, weight: letters, start: parts[0] });
+    patterns.push({ re: new RegExp(`^${parts.map(quote).join("(.*?)")}$`, "su"), to, weight: letters, start: parts[0], own: from.includes(" · ") });
   });
   patterns.sort((a, b) => b.weight - a.weight); // the most precise sentence first
   const known = new Map();
@@ -32,6 +32,17 @@
     const month = MONTHS.find((item) => new RegExp(`^${item[0]}`, "iu").test(found[3]))[1];
     return `${found[1] ? `${DAYS[found[1].toLowerCase()]} ` : ""}${found[2].replace("1er", "1")} ${month}${found[4] || ""}${found[5] ? ` ${found[5]}` : ""}`;
   }
+  const french = (text) => (text.match(/\p{Script=Latin}+/gu) || []).length;
+  // Several pieces put side by side: each one for itself.
+  function apart(text, deep) {
+    for (const cut of [" · ", "\n", ", "]) {
+      if (!text.includes(cut)) continue;
+      const pieces = text.split(cut);
+      const said = pieces.map((piece) => say(piece, deep + 1));
+      if (said.some((piece, index) => piece !== pieces[index])) return said.join(cut === ", " ? "، " : cut);
+    }
+    return null;
+  }
   function look(text, deep) {
     if (exact.has(text)) return exact.get(text);
     const rank = /^(\d+)(?:e|re|ᵉ)$/.exec(text); // "1re", "2e"
@@ -43,15 +54,15 @@
       const found = item.re.exec(text);
       // Few words of its own: only around numbers or the app's own words, or it would catch what people write.
       if (found && item.weight < 6 && found.slice(1).some((part) => /\p{L}/u.test(part) && say(part, deep + 1) === part)) continue;
-      if (found) return item.to.replace(/\{(\d+)\}/g, (all, n) => { const part = found[Number(n) + 1] ?? ""; return deep > 3 || !part.trim() ? part : say(part, deep + 1); });
+      if (!found) continue;
+      const said = item.to.replace(/\{(\d+)\}/g, (all, n) => { const part = found[Number(n) + 1] ?? ""; return deep > 3 || !part.trim() ? part : say(part, deep + 1); });
+      // It fits only because a hole takes several pieces (« {0} j » on « Intéressé · dernier échange il y a 12 j »):
+      // the pieces for themselves, unless that leaves more French.
+      const each = found.slice(1).some((part) => part.includes(" · ")) ? apart(text, deep) : null;
+      return each !== null && french(each) + (item.own ? 1 : 0) <= french(said) ? each : said;
     }
-    // Several pieces put side by side: each one for itself.
-    for (const cut of [" · ", "\n", ", "]) {
-      if (!text.includes(cut)) continue;
-      const pieces = text.split(cut);
-      const said = pieces.map((piece) => say(piece, deep + 1));
-      if (said.some((piece, index) => piece !== pieces[index])) return said.join(cut === ", " ? "، " : cut);
-    }
+    const pieces = apart(text, deep);
+    if (pieces !== null) return pieces;
     // A mark in front or behind ("+ Ajouter", "Statut :", "« RDV »"): the words inside.
     const around = /^([^\p{L}\d]*)(.*?)([^\p{L}\d]*)$/su.exec(text);
     if (around && around[2] && around[2] !== text && deep < 5) { const inside = look(around[2], deep + 1); if (inside !== null) return around[1] + inside + around[3]; }

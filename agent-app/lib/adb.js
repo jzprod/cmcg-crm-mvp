@@ -730,6 +730,25 @@ async function incoming(home) {
   const result = await run(home, ["shell", RING_ASK], 8000);
   return result.out.split(/^==\s*$/m).length === 3 ? incomingOf(result.out) : { ...incomingOf(""), off: true };
 }
+// The last call in the phone's own list: whom she called when she dialled on the phone itself.
+// Read once, after such a call; the number is only compared with those of the prospects.
+const CALLS_ASK = "date +%s; content query --uri 'content://call_log/calls?limit=1' --projection number:type:date:duration --sort 'date DESC' 2>/dev/null | head -n 1";
+const CALL_KINDS = { 1: "in", 2: "out", 3: "missed", 5: "refused" };
+// { number, kind, agoMs (since it was made, on the phone's own clock), seconds } or null: the phone does not say.
+function lastCallOf(out) {
+  const text = String(out || "");
+  const now = Number((text.match(/^(\d{9,11})\s*$/m) || [])[1]) * 1000;
+  const row = (text.match(/^Row: 0 (.*)$/m) || [])[1] || "";
+  const field = (name) => (row.match(new RegExp(`(?:^|, )${name}=([^,]*)`)) || [])[1] || "";
+  const at = Number(field("date"));
+  if (!now || !at || !field("number")) return null;
+  return { number: field("number").replace(/[^\d+]/g, ""), kind: CALL_KINDS[field("type")] || "", agoMs: Math.max(0, now - at), seconds: Number(field("duration")) || 0 };
+}
+async function lastCall(home) {
+  if (fake()) { try { return lastCallOf(fs.readFileSync(`${fake()}.calls`, "utf8")); } catch { return null; } }
+  if (!pretend && !installed(home)) return null;
+  return lastCallOf((await run(home, ["shell", CALLS_ASK], 8000)).out);
+}
 // The two buttons of a WhatsApp call that rings: on its own screen, or on the strip the phone
 // shows above another screen. « Répondre » is also the button of a message's notification:
 // it is touched only beside a « Refuser », which only a call has.
@@ -781,4 +800,4 @@ const declineCall = (home, kind) => ringAct(home, kind, false);
 let line = Promise.resolve();
 const inTurn = (work) => (...args) => { const mine = line.then(() => work(...args)); line = mine.catch(() => {}); return mine; };
 
-module.exports = { setup, status, phone, reconnect: inTurn(reconnect), dial: inTurn(dial), openWhatsApp: inTurn(openWhatsApp), openChat: inTurn(openChat), sendLocation: inTurn(sendLocation), hangUp: inTurn(hangUp), voice: inTurn(voice), sendMessage: inTurn(sendMessage), chatBar, chatTail, newEnd, plainText, pretendPhone, shareTarget, sameChat, international, installed, callTarget, locationTarget, callStrip, endCallTarget, callService, callRunning, voiceControls, recordingIn, incoming, incomingOf, ringTarget, answerCall: inTurn(answerCall), declineCall: inTurn(declineCall) };
+module.exports = { lastCall, lastCallOf, setup, status, phone, reconnect: inTurn(reconnect), dial: inTurn(dial), openWhatsApp: inTurn(openWhatsApp), openChat: inTurn(openChat), sendLocation: inTurn(sendLocation), hangUp: inTurn(hangUp), voice: inTurn(voice), sendMessage: inTurn(sendMessage), chatBar, chatTail, newEnd, plainText, pretendPhone, shareTarget, sameChat, international, installed, callTarget, locationTarget, callStrip, endCallTarget, callService, callRunning, voiceControls, recordingIn, incoming, incomingOf, ringTarget, answerCall: inTurn(answerCall), declineCall: inTurn(declineCall) };

@@ -115,7 +115,7 @@
 .dk-chip.is-fire.is-old { background: var(--dk-new-bg); color: var(--dk-new); }
 .dk-chip.is-fire.is-old i { border-inline-start-color: rgba(var(--dk-new-rgb),.3); }
 /* The CRM page can be in Arabic (right-to-left): a French message keeps its own reading order. */
-.toast { unicode-bidi: plaintext; text-align: start; }
+.toast { unicode-bidi: plaintext; text-align: start; pointer-events: none; } /* a line of the list under it can be clicked */
 /* Intro already sent on WhatsApp: waiting (green), no answer after a day (amber), answered (solid green). */
 /* Imported from an old WhatsApp list: quiet, clearly "not a prospect being worked". */
 .dk-chip.is-past { gap: 5px; padding: 2px 9px 2px 7px; border: 1px dashed #94a3b8; background: #f8fafc; color: #334155; }
@@ -191,6 +191,8 @@
 .dk-focus.is-on .dk-focus-switch i { transform: translateX(16px); }
 .dk-focus-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 12px; border-radius: 12px; border: 1px dashed var(--dk-pink-line); background: var(--dk-pink-bg); color: var(--dk-ink-2); font-size: 13px; }
 .dk-focus-note svg { color: var(--dk-pink); }
+.dk-focus-note.is-wa { border-color: #a7e3bf; background: #f0fdf4; }
+.dk-focus-note.is-wa svg { color: #128c4b; }
 .dk-hint { margin: 2px 0 8px; color: var(--dk-mute); font-size: 12.5px; }
 .dk-bulk { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 12px; border-radius: 9px; background: var(--dk-blue-bg); color: var(--dk-blue); font-size: 13px; }
 .dk-bulk select { height: 32px; border-radius: 7px; border: 1px solid var(--dk-line); }
@@ -207,8 +209,8 @@
 .dk-table tr.is-open { background: var(--dk-pink-bg); }
 .dk-table tr.is-dnc td { color: var(--dk-mute); }
 .dk-table tr.is-lost .dk-cell { color: var(--dk-mute); }
-.dk-table tr.is-intro .dk-act.is-wa { position: relative; }
-.dk-table tr.is-intro .dk-act.is-wa::after { content: "✓"; position: absolute; top: 1px; inset-inline-end: 0; display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%; background: #15803d; color: #fff; font-size: 9px; font-weight: 800; line-height: 1; box-shadow: 0 0 0 2px #fff; }
+.dk-act.is-wa { position: relative; }
+.dk-table tr.is-intro .dk-act.is-wa:not(.has-msg)::after { content: "✓"; position: absolute; top: 1px; inset-inline-end: 0; display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%; background: #15803d; color: #fff; font-size: 9px; font-weight: 800; line-height: 1; box-shadow: 0 0 0 2px #fff; }
 /* RDV booked: a purple highlighter over the whole row, as on the paper sheets, the
    same in both themes, on the table and on the Aujourd'hui cards. Grey text turns
    darker there so everything stays readable (4.5:1 or more on this purple). */
@@ -516,6 +518,7 @@ button.dk-tile { font: inherit; cursor: pointer; }
 .dk-notif-item.is-amber { border-inline-start: 4px solid #f0a33a; }
 .dk-notif-item.is-blue { border-inline-start: 4px solid #5b84f0; }
 .dk-notif-item.is-info { border-inline-start: 4px solid var(--dk-sky-2); }
+.dk-notif-item.is-wa { border-inline-start: 4px solid #128c4b; }
 
 /* ---------- misc ---------- */
 .dk-empty { padding: 40px; text-align: center; background: #fff; border: 1px solid var(--dk-line); border-radius: 12px; }
@@ -1164,13 +1167,13 @@ button.dk-cstep:hover, button.dk-cstep:focus-visible { border-color: var(--t); b
    under them), so that the table of prospects gets the height of the screen. A card is never
    narrower than its longest word (« Localisation »): a narrow window gets a second row. */
 @media (min-width: 761px) {
-  .dk-filters { grid-template-columns: repeat(auto-fit, minmax(71px, 1fr)); gap: 5px; margin: 8px 0 6px; }
-  .dk-filters .dk-fcard { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; align-content: start; column-gap: 7px; row-gap: 3px; padding: 6px 5px; border-radius: 12px; }
+  .dk-filters { grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)); gap: 4px; margin: 8px 0 6px; }
+  .dk-filters .dk-fcard { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; align-content: start; column-gap: 6px; row-gap: 3px; padding: 6px 3px 6px 4px; border-radius: 12px; }
   .dk-filters .dk-fcard-ico { width: 26px; height: 26px; border-radius: 9px; }
   .desk-root .dk-filters .dk-fcard-ico svg { width: 15px; height: 15px; }
   .dk-filters .dk-fcard-txt { display: contents; }
   .dk-filters .dk-fcard-txt b { font-size: 17px; line-height: 26px; }
-  .dk-filters .dk-fcard-txt small { grid-column: 1 / -1; font-size: 11px; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .dk-filters .dk-fcard-txt small { grid-column: 1 / -1; font-size: 11px; line-height: 1.2; letter-spacing: -.015em; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 }
 
 /* Fixer un RDV: the formation first. */
@@ -1237,3 +1240,50 @@ span.dk-two { cursor: default; }
 /* Narrow cards, whatever makes them narrow (a small screen, or the CRM's page with its menu): smaller letters. */
 .dk-fbar { container-type: inline-size; }
 @media (min-width: 761px) { @container (max-width: 1290px) { .dk-filters .dk-fcard-txt small { font-size: 10.5px; letter-spacing: -.015em; } .dk-filters .dk-fcard { padding-inline: 4px; } } }
+
+/* ---------- WhatsApp: who wrote, and the way to answer ----------
+   The row of somebody who wrote is green until her message is opened, with the number of
+   messages on its WhatsApp button; an RDV row keeps its purple and takes the green edge. */
+.dk-act-n { position: absolute; top: -4px; inset-inline-end: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; background: #c81e1e; color: #fff; font: 800 10.5px/17px Inter, system-ui, sans-serif; text-align: center; box-shadow: 0 0 0 2px #fff; }
+.dk-act.is-wa.has-msg { background: #128c4b; color: #fff; }
+.dk-act.is-wa.has-msg:hover { background: #0e7a40; }
+.dk-need-no { position: relative; }
+.dk-table tbody tr.is-msg[data-row]:not(.is-rdv) { background: linear-gradient(90deg, #d8f7e3, #f3fcf6 62%); }
+.dk-table tbody tr.is-msg[data-row]:not(.is-rdv):hover { background: linear-gradient(90deg, #c9f2d7, #eaf9ef 62%); }
+.dk-table tbody tr.is-msg[data-row] > td:first-child, .dk-table tbody tr.is-msg[data-row]:hover > td:first-child { box-shadow: inset 4px 0 0 #128c4b; }
+.dk-table tr.is-msg.is-lost .dk-cell { color: var(--dk-ink); }
+.dk-said { display: flex; align-items: center; gap: 5px; min-width: 0; color: #166534; font-size: 12.5px; line-height: 1.35; }
+.desk-root .dk-said svg { width: 13px; height: 13px; }
+.dk-said b { flex: none; font-weight: 700; }
+.dk-said bdi { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dk-ink); }
+.dk-said bdi::before { content: "« "; } .dk-said bdi::after { content: " »"; }
+.dk-said.is-whole { flex-wrap: wrap; margin: 0 0 8px; padding: 8px 12px; border-radius: 12px; background: #f0fdf4; font-size: 14px; }
+.dk-said.is-whole bdi { white-space: normal; overflow-wrap: anywhere; }
+.dk-fcard.is-unread { border-color: #128c4b; background: #f0fdf4; }
+.dk-fcard.is-unread .dk-fcard-ico { background: #128c4b; color: #fff; }
+/* « Conversation WhatsApp »: at every step of the status window, always at the same place. */
+.dk-wa-open { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 15px 0 12px; border-radius: 12px; background: #128c4b; color: #fff; font-size: 14px; font-weight: 700; white-space: nowrap; text-decoration: none; cursor: pointer; box-shadow: 0 4px 12px rgba(18,140,75,.24); transition: background-color .15s; }
+.dk-wa-open:hover { background: #0e7a40; color: #fff; }
+.dk-wa-open:focus-visible { outline: 3px solid #86efac; outline-offset: 1px; }
+.desk-root .dk-wa-open svg { width: 19px; height: 19px; }
+/* In the window: her message, in the place of the question. */
+.dk-saidbar { flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 10px; padding: 7px 10px 7px 12px; border: 1px solid #a7e3bf; border-radius: 14px; background: #f0fdf4; }
+.dk-saidbar-ico { position: relative; flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: #128c4b; color: #fff; }
+.desk-root .dk-saidbar-ico svg { width: 20px; height: 20px; }
+.dk-saidbar > div { flex: 1; min-width: 0; }
+.dk-saidbar b { display: block; color: #166534; font-size: 13px; line-height: 1.25; }
+.dk-saidbar .dk-act-n { display: block; color: #fff; font-size: 10.5px; line-height: 17px; }
+.dk-saidbar p { margin: 0; color: var(--dk-ink); font-size: 14.5px; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.dk-saidbar .dk-btn, .dk-saidbar .dk-link { flex: none; }
+.dk-win .dk-saidbar + .dk-picks { margin-top: 0; }
+.dk-modal-body > .dk-saidbar { margin: 0 0 12px; }
+.dk-reply { display: flex; align-items: stretch; gap: 10px; margin: 0 0 12px; }
+.dk-reply textarea.dk-in { flex: 1; min-width: 0; height: auto; min-height: 58px; padding: 9px 12px; border: 1.5px solid #a7e3bf; border-radius: 14px; background: #fff; font: inherit; font-size: 15px; line-height: 1.4; resize: none; }
+.dk-reply textarea.dk-in:focus { border-color: #128c4b; box-shadow: 0 0 0 3px rgba(18,140,75,.16); }
+.dk-reply .dk-btn { align-self: stretch; min-width: 118px; justify-content: center; border-radius: 14px; font-size: 15px; }
+@media (max-width: 760px) {
+  .dk-win .dk-wa-open { height: 36px; padding: 0 11px; font-size: 13px; }
+  .dk-win .dk-pop-who + .dk-pop-now + .dk-wa-open span { max-width: 92px; overflow: hidden; text-overflow: ellipsis; }
+  .dk-saidbar { flex-wrap: wrap; }
+  .dk-reply { flex-direction: column; } .dk-reply .dk-btn { min-height: 44px; }
+}

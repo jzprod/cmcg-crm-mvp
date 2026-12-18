@@ -1201,3 +1201,87 @@ test("« Inscrit » noted for someone never called: nobody is asked to call this
   Desk.verifyRegistration(state, lead, { decision: "reject", reason: "Pas de fiche" }, admin);
   assert.deepEqual([listed().includes("nouveaux"), listed().includes("inscrits"), queued()], [true, false, true]);
 });
+
+// ---------------------------------------------------------------- the list follows WhatsApp's own
+test("The last in touch comes first, whichever side it came from: a message, a call, WhatsApp opened, a status", () => {
+  const state = makeState();
+  const t0 = Date.now() - 10 * 24 * HOUR;
+  const at = (hours) => new Date(t0 + hours * HOUR).toISOString();
+  const add = (phone, hours) => { const { lead } = Desk.createProspect(state, { phone, city: "Tanger" }, wiam); Object.assign(lead, { createdAt: at(hours), statusAt: at(hours), firstReceivedAt: at(hours) }); return lead; };
+  const [a, b, c, d] = ["0612003001", "0612003002", "0612003003", "0612003004"].map((phone, i) => add(phone, i));
+  const order = () => Desk.deskPayload(state, wiam).leads.sort((x, y) => Date.parse(y.last.at) - Date.parse(x.last.at)).map((lead) => lead.id);
+  const kind = (lead) => Desk.lastExchange(lead).kind;
+  assert.deepEqual(order(), [d, c, b, a].map((lead) => lead.id), "nobody in touch since: the newest first");
+  // The oldest writes: first, with her message.
+  assert.equal(Desk.recordRecontact(state, a, { at: at(100), message: "Bonjour, toujours une place ?", capture: "listener" }, wiam).heard, true);
+  assert.deepEqual([order()[0], kind(a)], [a.id, "in"]);
+  // Her discussion seen open in WhatsApp itself, then a WhatsApp message sent from the app, a call started, a call that came in.
+  Desk.noteChat(b, { at: at(101) }); assert.deepEqual([order()[0], kind(b)], [b.id, "chat"]);
+  assert.equal((b.history || []).some((item) => ["tap", "attempt", "contact"].includes(item.type)), false, "a discussion on the screen is not a contact");
+  Desk.logTap(state, c, "whatsapp", wiam); assert.deepEqual([order()[0], kind(c)], [c.id, "wa"]);
+  Object.assign(c, { lastWhatsappAt: at(102) });
+  Desk.logTap(state, d, "call", wiam); assert.deepEqual([order()[0], kind(d)], [d.id, "call"]);
+  Object.assign(d, { lastTapAt: at(103) });
+  Desk.logIncoming(state, a, { answered: false, callback: false }, wiam, t0 + 104 * HOUR); assert.deepEqual([order()[0], kind(a)], [a.id, "ring"]);
+  // A status noted is an exchange too.
+  Desk.applyAction(state, b, { action: "interested" }, wiam); assert.deepEqual([order()[0], kind(b)], [b.id, "status"]);
+  // Read late or twice, an older message moves nobody.
+  const was = JSON.stringify(a);
+  assert.equal(Desk.noteMessage(a, { at: at(50), message: "vieux" }), false);
+  assert.equal(Desk.noteMessage(a, { at: at(100), message: "Bonjour, toujours une place ?" }), false);
+  assert.equal(JSON.stringify(a), was);
+});
+
+test("Unread messages: counted until her discussion is opened or a status is noted; a newer one is never lost, and no status is refused because of one", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612003010", city: "Tanger" }, wiam);
+  Desk.applyAction(state, lead, { action: "thinking" }, wiam);
+  const view = () => Desk.deskPayload(state, wiam).leads.find((item) => item.id === lead.id);
+  const says = (message, plusMs) => Desk.recordRecontact(state, lead, { at: new Date(Date.now() + plusMs).toISOString(), message, capture: "listener" }, wiam, Date.now() + plusMs);
+  const rev = lead.rev;
+  // A conversation under way: no recontact, and both messages count.
+  assert.deepEqual([says("Bonjour", 1000), says("Vous êtes là ?", 2000)].map(({ recorded, heard }) => [recorded, heard]), [[false, true], [false, true]]);
+  assert.equal(lead.rev, rev, "a status window open meanwhile is not refused");
+  assert.deepEqual([view().inbox.count, view().inbox.text, view().flags.includes("messages")], [2, "Vous êtes là ?", true]);
+  assert.match(Desk.buildQueue(state, wiam)[0].reason, /^Message non lu, reçu il y a .* : répondre$/);
+  // Noted from a window that showed the second message while a third arrived: the third stays unread.
+  const shown = lead.inbox.at;
+  says("Alors ?", 3000);
+  Desk.applyAction(state, lead, { action: "interested", inboxAt: shown, rev: lead.rev }, wiam);
+  assert.equal(view().inbox.text, "Alors ?");
+  // Her discussion opened from the app; then one more message, « Marquer comme lu » (an older mark changes nothing).
+  Desk.logTap(state, lead, "whatsapp", wiam);
+  assert.equal(view().inbox, null);
+  says("Merci", 5000);
+  assert.equal(view().inbox.count, 1);
+  assert.equal(Desk.readInbox(lead, shown), false);
+  assert.equal(Desk.readInbox(lead, lead.inbox.at), true);
+  assert.deepEqual([view().inbox, view().flags.includes("messages")], [null, false]);
+  // A note alone, or a normal call, does not open WhatsApp.
+  says("Je passe demain", 6000);
+  Desk.applyAction(state, lead, { action: "note", note: "à voir" }, wiam);
+  Desk.logTap(state, lead, "call", wiam);
+  assert.equal(view().inbox.text, "Je passe demain");
+});
+
+test("Out of the lists and in touch again: shown among the others until the status is said, for a while", () => {
+  const state = makeState();
+  const { lead } = Desk.createProspect(state, { phone: "0612003020", city: "Tanger" }, wiam);
+  Desk.applyAction(state, lead, { action: "not_interested", reason: "prix" }, wiam);
+  const t = Date.now();
+  const MIN = 60 * 1000;
+  assert.equal(Desk.backInTouch(lead, t), false);
+  Desk.noteChat(lead, { at: new Date(t + 5 * MIN).toISOString() }, t + 5 * MIN);
+  assert.equal(Desk.backInTouch(lead, t + 5 * MIN), false, "« merci, bonne journée » just after the status");
+  Desk.noteChat(lead, { at: new Date(t + 60 * MIN).toISOString() }, t + 60 * MIN);
+  assert.deepEqual([60, 200, 260].map((min) => Desk.backInTouch(lead, t + min * MIN)), [true, true, false], "three hours");
+  // She writes: until somebody opens it, then until the status is said.
+  Desk.noteMessage(lead, { at: new Date(t + 300 * MIN).toISOString(), message: "Finalement oui" }, t + 300 * MIN);
+  assert.equal(Desk.backInTouch(lead, t + 3000 * MIN), true, "unread: as long as it takes");
+  Desk.readInbox(lead);
+  assert.deepEqual([Desk.backInTouch(lead, t + 310 * MIN), Desk.backInTouch(lead, t + 3000 * MIN)], [true, false]);
+  // Others are in their own lists: nothing to bring back.
+  const { lead: other } = Desk.createProspect(state, { phone: "0612003021", city: "Tanger" }, wiam);
+  Desk.noteMessage(other, { message: "Bonjour" });
+  assert.equal(Desk.backInTouch(other), false);
+});

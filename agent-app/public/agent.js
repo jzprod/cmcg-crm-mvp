@@ -375,7 +375,13 @@ if (deskLang() === "ar" && window.DeskAr) window.DeskAr.start();
           A.alertLead = { id: event.leadId, tries: 0 };
           toast(event.ok
             ? (event.usb && !event.called ? "Sur le téléphone, touchez l'icône d'appel de WhatsApp. Notez le résultat ici après l'appel." : `${callName} lancé${event.usb ? " sur le téléphone" : ""} : ${event.label}. Notez le résultat ici après l'appel.`)
-            : `L'appel de ${event.label} n'a pas pu partir : ${event.message || "vérifiez le téléphone ou WhatsApp"}. ${event.callback ? "Le rappel reste dans « À rappeler »" : "Le prospect reste dans « Nouveaux »"}.`, event.ok ? "good" : "error");
+            : `L'appel de ${event.label} n'a pas pu partir : ${event.message || "vérifiez le téléphone ou WhatsApp"}. ${event.callback ? "Le rappel reste dans « À rappeler »" : event.wrote ? "Le prospect reste en haut de la liste" : "Le prospect reste dans « Nouveaux »"}.`, event.ok ? "good" : "error");
+        }
+        // The « vous a réécrit » window: WhatsApp opened on her conversation, or the app was asked; her status waits here.
+        if (event.type === "message-open" && (!first || Date.now() - Date.parse(event.at) < 5 * 60 * 1000)) {
+          A.alertLead = { id: event.leadId, tries: 0 };
+          if (event.how === "reply") toast(`La conversation de ${event.label} s'ouvre dans WhatsApp. Son statut vous attend ici.`, "good");
+          if (event.how === "no-app") toast("WhatsApp ne s'ouvre pas sur ce PC : vérifiez qu'il est installé.", "error");
         }
         // A call that came in and was taken: the caller's status window waits here.
         if (event.type === "incoming-taken" && event.leadId && (!first || Date.now() - Date.parse(event.at) < 5 * 60 * 1000)) {
@@ -387,12 +393,13 @@ if (deskLang() === "ar" && window.DeskAr) window.DeskAr.start();
           const what = `Appel ${event.kind === "whatsapp" ? "WhatsApp " : ""}${event.refused ? "refusé" : "manqué"} de ${event.label}`;
           toast(!event.leadId ? `${what}.` : event.created ? `${what} : ajouté dans « Nouveaux »${event.noNumber ? " (pas de numéro : demandez-le-lui dans WhatsApp)" : ""}.` : `${what} : il est dans « À rappeler ».`, "error");
         }
+        if (event.type === "call-dialled" && !first) { toast(`Appel avec ${event.label || "le prospect"} terminé : notez le résultat.`, "good"); A.alertLead = { id: event.leadId, tries: 0 }; }
         if (event.type === "call-hung" && !first) { toast("Raccroché. Notez le résultat de l'appel.", "good"); if (event.leadId) A.alertLead = { id: event.leadId, tries: 0 }; }
         if (event.type === "call-problem" && !first) toast(event.message || "L'appel n'a pas pu être raccroché.", "error");
         if (event.type === "incoming-problem") toast(`Appel de ${event.label} : ${event.message || "répondez sur le téléphone"}`, "error");
         if (event.type === "callback-later") toast(`Rappel de ${event.label} reporté à ${event.time}.`);
         if (event.type === "new") toast(`Nouveau prospect WhatsApp capté : ${event.label}${event.code ? ` (code ${event.code})` : ""}${event.noNumber ? ". Pas de numéro : demandez-le-lui, puis saisissez-le dans la colonne Téléphone." : ""}`, "good");
-        if (event.type === "recontact") toast(`${event.label} a réécrit sur WhatsApp : remis dans « Aujourd'hui »`);
+        if (event.type === "recontact" && !event.window) toast(`${event.label} a réécrit sur WhatsApp : remis dans « Aujourd'hui »`);
         if (event.type === "saved") toast(`Message de « ${event.label} » (contact enregistré, numéro caché) : ouvrez « WhatsApp : à l'écoute » pour l'ajouter.`);
       });
       if (A.changedAt && status.changedAt !== A.changedAt && typeof window.deskReload === "function") window.deskReload();
@@ -726,6 +733,40 @@ if (deskLang() === "ar" && window.DeskAr) window.DeskAr.start();
     } catch (error) { say(`<p>${esc(error.message || "Error")}</p>`); }
     button.disabled = false;
   }
+  // ⚙ : the « vous a réécrit » window, on or off for this PC, and a try of it (WhatsApp is not opened, nobody is called).
+  // What the app sees of WhatsApp on this PC, in words.
+  const followSays = (f) => (f?.on === false ? "<b>Off.</b>" : `<b>On.</b> ${{ ok: `WhatsApp is read: ${f?.count || 0} conversations seen.`, none: "WhatsApp is not open on this PC.", nolist: "WhatsApp shows no conversation list: it is starting, or logged out.", wait: "WhatsApp is starting." }[f?.state] || "Waiting for the first look (20 seconds after the app starts)."}`);
+  async function followStep(button) {
+    const box = document.querySelector("[data-ag-follow]");
+    button.disabled = true;
+    try {
+      const { on } = await call("/api/agent/follow", { method: "POST", body: { on: A.status?.follow?.on === false } });
+      A.status.follow = { ...A.status.follow, on };
+      button.textContent = on ? "Turn off" : "Turn on";
+      if (box) box.innerHTML = `<p>${followSays({ on })}</p>`;
+    } catch (error) { toast(error.message, "error"); }
+    button.disabled = false;
+  }
+  async function messageStep(test, button) {
+    const box = document.querySelector("[data-ag-message]");
+    const say = (html) => { if (box) box.innerHTML = html; };
+    button.disabled = true;
+    try {
+      if (test) {
+        say("<p>The window is in the corner of the screen: answer it (<b>Répondre</b>, <b>Appeler</b>, a click on the name, or the cross).</p>");
+        const { answer } = await call("/api/agent/alert/message/test", { method: "POST", body: {} });
+        const heard = { reply: "Répondre: for a real prospect the conversation would open in WhatsApp on this PC.", call: "Appeler: for a real prospect the call would start now.", open: "The name: for a real prospect the app would come in front with the status to change.",
+          later: "Closed: a real prospect would stay on top of the list, with the unread message.", timeout: "No answer: a real prospect would stay on top of the list, with the unread message.", busy: "Another window of this kind is already on the screen." }[answer];
+        say(heard ? `<p><b>Test done.</b> ${heard} Nothing was opened and nothing was written.</p>` : "<p><b>The window could not be shown on this PC.</b> Windows PowerShell is needed (it is part of Windows 10 and 11).</p>");
+      } else {
+        const res = await call("/api/agent/alert/message", { method: "POST", body: { on: A.status?.alert?.message?.on === false } });
+        if (A.status) A.status.alert = { ...(A.status.alert || {}), message: { on: res.on } };
+        button.textContent = res.on ? "Turn off" : "Turn on";
+        say(`<p><b>${res.on ? "On." : "Off."}</b></p>`);
+      }
+    } catch (error) { say(`<p>${esc(error.message || "Error")}</p>`); }
+    button.disabled = false;
+  }
   // ⚙ : the « c'est l'heure de rappeler » window, on or off for this PC, and a try of it (nobody is called, no callback moves).
   async function callbackStep(test, button) {
     const box = document.querySelector("[data-ag-callback]");
@@ -890,6 +931,16 @@ if (deskLang() === "ar" && window.DeskAr) window.DeskAr.start();
         <p class="ag-muted">It waits while she is on a call or has a window open in the app. Left unanswered, it closes after 45 seconds and comes back 5 minutes later, 3 times at most. A callback more than 2 hours late gets no window: it is in the list « Rappels en retard ». The app must be running on this PC at that time.</p>
         <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="callback-toggle">${s.alert?.callback?.on === false ? "Turn on" : "Turn off"}</button><button type="button" class="ag-btn" data-ag="callback-test">Show the window (test: no call)</button></div>
         <div data-ag-callback aria-live="polite"><p><b>${s.alert?.callback?.on === false ? "Off." : "On."}</b></p></div></section>
+      <section class="ag-backup"><h3>Messages: "wrote again" window</h3>
+        <p>When a prospect of the list comes back on WhatsApp (after a day or more without an exchange, an old discussion, or an answer to the agent's intro), a small window appears in the corner of the screen with the name, the status and the message. <b>Répondre</b> opens that conversation in WhatsApp on this PC, <b>Appeler</b> starts the call, a click on the name shows the status in the app. It never takes the keyboard.</p>
+        <p class="ag-muted">Not for each message of a conversation under way: those only bring the prospect to the top of the list, with the number of unread messages. The window waits while she is on a call or has a window open in the app, and leaves after 25 seconds. WhatsApp on this PC must be running with its notifications on: that is how the app hears the messages.</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="message-toggle">${s.alert?.message?.on === false ? "Turn on" : "Turn off"}</button><button type="button" class="ag-btn" data-ag="message-test">Show the window (test)</button></div>
+        <div data-ag-message aria-live="polite"><p><b>${s.alert?.message?.on === false ? "Off." : "On."}</b></p></div></section>
+      <section class="ag-backup"><h3>WhatsApp: last conversations on top</h3>
+        <p>The app looks at the conversation list of WhatsApp on this PC. When an agent writes to a prospect, calls or opens the conversation there, or does it on the phone (WhatsApp shows the same conversations on both), that prospect comes to the <b>top of the list</b>: the status is changed without searching. A message read in WhatsApp is no longer counted as unread.</p>
+        <p class="ag-muted">Read only: nothing is clicked or written in WhatsApp. Only the time is kept, and only for prospects of the list; it is never counted as a contact or a result. WhatsApp must be open on this PC, or minimised, and logged in.</p>
+        <div class="ag-foot" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" class="ag-btn is-primary" data-ag="follow-toggle">${s.follow?.on === false ? "Turn on" : "Turn off"}</button></div>
+        <div data-ag-follow aria-live="polite"><p>${followSays(s.follow)}</p></div></section>
       <section class="ag-backup"><h3>Incoming calls: "the phone rings" window</h3>
         <p>When the phone on the USB cable rings (a normal call or a WhatsApp call), a big window comes in front of every other program with the caller: the prospect's name, status and formation when the number is in the list. <b>Répondre</b> (a click, or the <b>Space</b> key) makes the phone pick up; <b>Refuser</b> cuts the call. As soon as the call is taken, on the laptop or on the phone itself, the prospect's status window opens. A caller who is not in the list is added as a prospect.</p>
         <p class="ag-muted">A call that is not taken is written in the prospect's history, and the prospect goes to « À rappeler » (at once for a missed call, 10 minutes later for a refused one). The sound stays on the phone and its headset. ${s.usbCalls ? "" : "<b>It needs the calls through the phone (USB cable) to be on, above.</b>"}</p>
@@ -1299,6 +1350,8 @@ if (deskLang() === "ar" && window.DeskAr) window.DeskAr.start();
     }
     if (act === "alert-toggle" || act === "alert-test") { alertStep(act === "alert-test", target); return; }
     if (act === "callback-toggle" || act === "callback-test") { callbackStep(act === "callback-test", target); return; }
+    if (act === "message-toggle" || act === "message-test") { messageStep(act === "message-test", target); return; }
+    if (act === "follow-toggle") { followStep(target); return; }
     if (act === "incoming-toggle" || act === "incoming-test") { incomingStep(act === "incoming-test", target); return; }
     if (act === "alert-sound-pick" || act === "alert-sound-path" || act === "alert-sound-builtin" || act === "alert-sound-none") {
       let body = act === "alert-sound-none" ? { none: true } : { builtin: true };

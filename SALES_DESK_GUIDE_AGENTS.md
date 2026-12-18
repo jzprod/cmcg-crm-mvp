@@ -32,7 +32,8 @@ Pour corriger une case, cliquez dessus et tapez : c'est enregistré automatiquem
 - **La flamme** 🔥 à côté de « Nouveau » : ce prospect n'a pas encore été appelé. Elle bouge pendant la première heure (appelez vite), et le temps écoulé est écrit à côté (« 12 min », « 3 h », « 2 j »).
 - **Intro envoyée** (pastille verte avec une bulle cochée) : vous avez déjà envoyé votre message ou votre vocal de présentation à ce prospect sur WhatsApp, et vous attendez sa réponse. **Ne lui écrivez pas une deuxième fois.** Le prospect quitte « À contacter » et se range dans la carte **Intro WhatsApp** ; un petit ✓ vert apparaît aussi sur son bouton WhatsApp. Après 24 h sans réponse, la pastille devient orange (« Intro sans réponse ») et le prospect revient dans « À contacter » : appelez-le.
 - **A répondu sur WhatsApp** (pastille verte foncée) : dans l'application CMCG Agent, quand sa réponse arrive sur WhatsApp, la pastille change et un rappel « appeler » est créé. Si la réponse n'a pas été vue par l'application (pas de notification), changez le statut vous-même.
-- Le tableau est trié du **plus récent au plus ancien**.
+- **Le tableau est trié comme WhatsApp** : la dernière personne avec qui il s'est passé quelque chose est en haut, même si c'est un ancien prospect. Elle vous a écrit ou appelé, vous l'avez appelée, vous lui avez écrit, vous avez ouvert sa conversation ou changé son statut : elle remonte, et la ligne dit pourquoi (« a écrit il y a 5 min », « appel lancé il y a 2 min », « sur WhatsApp il y a 1 h »). **Plus besoin de la chercher pour changer son statut.** Dans l'application CMCG Agent, c'est pareil quand vous écrivez ou appelez directement **dans WhatsApp sur le PC, ou sur le téléphone**.
+- **Messages non lus** (application CMCG Agent) : les personnes qui vous ont écrit et dont personne n'a encore ouvert le message. Sur la ligne : un rond rouge avec le nombre de messages, et le début du dernier. Le compte s'efface quand vous ouvrez la conversation ou répondez, depuis l'application, WhatsApp ou le téléphone. Sinon : **Marquer comme lu**.
 - **Anciennes discussions** (application CMCG Agent) : les personnes avec qui vous avez discuté avant l'application, importées de WhatsApp. Elles n'ont ni « Nouveau » ni flamme. Si l'une d'elles vous réécrit, elle devient un nouveau prospect à ce moment-là.
 
 ## 2. Changer le statut après l'appel
@@ -74,6 +75,17 @@ Trois boutons par prospect : 📞 **Appeler** (carte SIM), 📞 **WA** (**Appel 
 - **Pendant l'appel** (application CMCG Agent, téléphone branché en USB) : la fenêtre du résultat s'ouvre dès que le téléphone compose. En haut, une barre : **Raccrocher** (appel normal ou appel WhatsApp), **Vocal** (le téléphone enregistre un message vocal WhatsApp : vous parlez, **Pause** / **Reprendre**, puis **Envoyer**, ou la corbeille pour l'effacer), **Localisation** (le téléphone envoie sa position actuelle dans WhatsApp) et un bouton pour chacun de vos messages rapides. Rien n'est noté comme envoyé tant que WhatsApp ne l'a pas pris. Si le téléphone pose une question (autorisation, GPS), répondez-y sur le téléphone puis recliquez. **Un seul appel à la fois** : tant qu'un appel est en cours, l'application refuse d'en lancer un autre, raccrochez d'abord. La **Localisation** et vos messages peuvent partir pendant l'appel ; le **Vocal** s'enregistre après avoir raccroché (WhatsApp n'enregistre pas pendant un appel), et pendant qu'un vocal est en cours la Localisation attend que vous l'ayez envoyé ou effacé. Comptez environ 5 secondes pour raccrocher un appel WhatsApp, 10 secondes pour démarrer un vocal, 15 secondes pour la localisation.
 - **Vos messages rapides** (« Tous les messages » → **＋ Nouveau message**) : donnez un nom au bouton, écrivez le texte, puis cliquez (ou glissez) les éléments à ajouter : prénom, nom, formation, date et heure du RDV, adresse, lien Maps, vidéo… Chaque élément est remplacé pour le prospect ; s'il manque (pas de RDV, pas d'adresse), sa ligne est laissée de côté. **Localisation actuelle** ajoute la position du téléphone, et les cases « Médias du dossier » joignent des fichiers du dossier « CMCG Médias ». L'aperçu montre ce que le prospect recevra.
 
+**Voir la conversation sans perdre la fenêtre.** Dans la fenêtre du statut, le bouton **Conversation WhatsApp** ouvre la conversation de ce prospect dans **WhatsApp sur le PC**, même quand vos appels passent par le téléphone. La fenêtre du statut reste ouverte avec tout ce que vous y avez déjà mis : lisez, répondez, revenez et choisissez le statut. S'il y a un message non lu, il est écrit en haut de cette fenêtre ; **Répondre** ouvre une case où vous écrivez, et **Entrée** envoie.
+
+**Un ancien prospect vous réécrit** (application CMCG Agent). Une petite fenêtre s'affiche dans le coin de l'écran, devant les autres programmes : son nom, son statut, depuis quand vous ne vous étiez plus parlé, et son message.
+
+- **Répondre** ouvre sa conversation dans WhatsApp sur le PC ;
+- **Appeler** lance l'appel ;
+- un clic sur le **nom** ouvre son statut dans l'application ;
+- la croix, ou rien du tout : elle part seule après 25 secondes. Le prospect reste en haut de la liste avec son message.
+
+Elle ne prend jamais le clavier et attend la fin de votre appel. Pour une conversation en cours, pas de fenêtre à chaque message : le prospect remonte seulement en haut de la liste.
+
 **Après WhatsApp aussi.** Quand vous cliquez sur 💬 **WhatsApp** (la discussion) ou sur le message de bienvenue, la fenêtre du statut vous attend à votre retour, avec la mention « De retour de WhatsApp » :
 
 - vous avez seulement envoyé votre présentation : cliquez **Intro WhatsApp** (la case est marquée « Suggéré » pour un nouveau prospect) ;
@@ -84,7 +96,7 @@ Trois boutons par prospect : 📞 **Appeler** (carte SIM), 📞 **WA** (**Appel 
 
 - Le bouton **PROSPECT SUIVANT** ouvre la bonne personne. L'ordre est :
   1. les rappels en retard ;
-  2. les rappels de maintenant ;
+  2. les messages WhatsApp non lus, puis les rappels de maintenant ;
   3. les confirmations de RDV ;
   4. les nouveaux prospects : les messages d'aujourd'hui d'abord, puis les plus anciens ;
   5. les relances.

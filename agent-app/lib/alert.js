@@ -163,12 +163,12 @@ function linkSound(file) {
 // file while it is there, the app's own when it has been moved or deleted.
 function soundInfo(setting) {
   const value = typeof setting === "string" ? setting : "";
-  if (value === NO_SOUND) return { kind: "none", name: "", path: "", missing: false, play: "", bravo: "", remind: "" };
-  const own = { play: path.join(SOUND_DIR, "nouveau-prospect.wav"), bravo: path.join(SOUND_DIR, "bravo.wav"), remind: path.join(SOUND_DIR, "rappel.wav") };
+  if (value === NO_SOUND) return { kind: "none", name: "", path: "", missing: false, play: "", bravo: "", remind: "", message: "" };
+  const own = { play: path.join(SOUND_DIR, "nouveau-prospect.wav"), bravo: path.join(SOUND_DIR, "bravo.wav"), remind: path.join(SOUND_DIR, "rappel.wav"), message: path.join(SOUND_DIR, "message.wav") };
   if (!value) return { kind: "builtin", name: "", path: "", missing: false, ...own };
   let there = false;
   try { there = fs.statSync(value).isFile(); } catch { /* moved or deleted */ }
-  return { kind: "file", name: path.basename(value), path: value, missing: !there, play: there ? value : own.play, bravo: own.bravo, remind: own.remind };
+  return { kind: "file", name: path.basename(value), path: value, missing: !there, play: there ? value : own.play, bravo: own.bravo, remind: own.remind, message: own.message };
 }
 
 // The same two keys in every window that calls: Space is a WhatsApp call, Enter a normal one,

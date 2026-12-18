@@ -465,7 +465,8 @@ test("New prospect window: the app's own sound, a sound file of this PC, or none
   // The app's own two sounds are there, in the plain format Windows plays without anything else.
   const own = Alert.soundInfo("");
   assert.deepEqual([own.kind, own.missing, path.basename(own.play), path.basename(own.bravo)], ["builtin", false, "nouveau-prospect.wav", "bravo.wav"]);
-  for (const file of [own.play, own.bravo]) {
+  assert.equal(path.basename(own.message), "message.wav", "somebody of the list writes again: a sound of its own");
+  for (const file of [own.play, own.bravo, own.message]) {
     const head = fs.readFileSync(file).subarray(0, 44);
     assert.deepEqual([head.toString("latin1", 0, 4), head.toString("latin1", 8, 12), head.readUInt16LE(20), head.readUInt16LE(34)], ["RIFF", "WAVE", 1, 16], `${path.basename(file)}: PCM, 16 bits`);
     assert.ok(fs.statSync(file).size > 20000 && fs.statSync(file).size < 400000);
@@ -488,7 +489,7 @@ test("New prospect window: the app's own sound, a sound file of this PC, or none
   fs.rmSync(mine);
   const gone = Alert.soundInfo(mine);
   assert.deepEqual([gone.kind, gone.missing, gone.play], ["file", true, own.play]);
-  assert.deepEqual(Alert.soundInfo("none"), { kind: "none", name: "", path: "", missing: false, play: "", bravo: "", remind: "" });
+  assert.deepEqual(Alert.soundInfo("none"), { kind: "none", name: "", path: "", missing: false, play: "", bravo: "", remind: "", message: "" });
   const info = { phone: "06 11 11 11 11", at: "" };
   assert.deepEqual([Alert.viewOf(info, { sound: own }).sound, Alert.viewOf(info, { sound: own }).winSound], [own.play, own.bravo]);
   assert.deepEqual([Alert.viewOf(info, { sound: Alert.soundInfo("none") }).sound, Alert.viewOf(info).winSound], ["", ""]);

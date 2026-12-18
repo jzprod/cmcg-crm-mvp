@@ -136,8 +136,52 @@
       D.loading = false;
     }
     if (D.again) { D.again = false; return load({ quiet }); }
-    if (quiet && editing()) { D.pendingRender = true; return; }
+    if (!quiet) { render(); return; }
+    if (editing() && !saidNews()) { D.pendingRender = true; return; }
+    if (aiming()) { D.pendingRender = true; renderSoon(); return; }
+    renderQuiet();
+  }
+  // Nothing is typed in the window where a status is chosen: her message shows there as soon as it arrives.
+  function saidNews() {
+    if (D.pop?.step !== "pick" || D.pop.busy || D.pop.sending || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return false;
+    const said = byId().get(D.pop.leadId)?.inbox;
+    return Boolean(said) && said.at !== D.pop.inboxAt;
+  }
+  // The list follows the messages: it moves by itself, but not while the mouse is going to one of
+  // its lines. And when it has just moved under a mouse that was still, the next click is not taken
+  // for a click on the line that has come there (someone else would be called).
+  const AIM_MS = 1500;
+  const HELD_MS = 700;
+  const mouse = { x: -1, y: -1, at: 0 };
+  let slidAt = 0;
+  let calmTimer = null;
+  document.addEventListener("pointermove", (event) => {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    mouse.x = event.clientX; mouse.y = event.clientY;
+    if (event.target?.closest?.(".dk-sheet")) mouse.at = Date.now();
+  }, { passive: true });
+  document.addEventListener("click", (event) => {
+    if (!event.detail || Date.now() - slidAt > HELD_MS || !event.target?.closest?.(".dk-sheet tr[data-row]")) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    toast("La liste vient de bouger : cliquez à nouveau.");
+  }, true);
+  const aiming = () => Date.now() - mouse.at < AIM_MS && !document.hidden && Boolean(root()?.querySelector(".dk-sheet"));
+  const rowUnder = () => document.elementFromPoint(mouse.x, mouse.y)?.closest?.("tr[data-row]")?.dataset.row || "";
+  function renderSoon() {
+    clearTimeout(calmTimer);
+    calmTimer = setTimeout(() => { if (!D.pendingRender || editing()) return; if (aiming()) renderSoon(); else renderQuiet(); }, HELD_MS);
+  }
+  // Further down the list, the lines she is reading keep their place on the screen.
+  function renderQuiet() {
+    const sheet = root()?.querySelector(".dk-sheet");
+    const under = sheet ? rowUnder() : "";
+    const top = sheet ? sheet.getBoundingClientRect().top : 0;
+    const seen = sheet && sheet.scrollTop > 8 ? [...sheet.querySelectorAll("tr[data-row]")].map((row) => ({ id: row.dataset.row, y: row.getBoundingClientRect().top })).filter((row) => row.y >= top).slice(0, 9) : [];
     render();
+    const now = root()?.querySelector(".dk-sheet");
+    const slid = now ? seen.map((was) => { const row = now.querySelector(`tr[data-row="${CSS.escape(was.id)}"]`); return row ? row.getBoundingClientRect().top - was.y : null; }).filter((y) => y !== null).sort((a, b) => a - b) : [];
+    if (slid.length) now.scrollTop += slid[Math.floor(slid.length / 2)]; // most of them: one that went to the top does not take the list with it
+    if (under && rowUnder() !== under) slidAt = Date.now();
   }
   function index() {
     const data = D.data;
@@ -407,14 +451,70 @@
     window.deskQuick.list().then(takeQm).catch((error) => { D.qm.error = error.message; })
       .finally(() => { D.qm.loading = false; if (D.pop && ["pick", "quick", "rdv"].includes(D.pop.step)) { keepRdvTyped(); render(); } });
   }
-  async function openQuick(leadId, anchor, back = "") {
+  async function openQuick(leadId, anchor, back = "", answer = false) {
     D.qm = { items: D.qm?.items || [], order: D.qm?.order || [], loading: true, edit: null, error: "", manage: false };
     // From the status window: same window, and a way back to the result of the call.
-    if (back && D.pop?.leadId === leadId) { D.pop.step = "quick"; D.pop.back = back; D.pop.error = ""; render(); }
-    else openPop(leadId, "quick", anchor);
+    if (back && D.pop?.leadId === leadId) { Object.assign(D.pop, { step: "quick", back, answer, error: "" }); render(); }
+    else openPop(leadId, "quick", anchor, { answer });
+    focusReply();
     try { takeQm(await window.deskQuick.list()); } catch (error) { D.qm.error = error.message; }
     D.qm.loading = false;
-    if (D.pop?.step === "quick") render();
+    if (D.pop?.step === "quick") { render(); focusReply(); }
+  }
+  // ---- Who wrote, and the answer
+  const unreadOf = (lead) => (lead.inbox ? Math.max(1, Number(lead.inbox.count) || 1) : 0);
+  const unreadBadge = (lead) => { const n = unreadOf(lead); return n ? `<b class="dk-act-n" aria-hidden="true">${n > 9 ? "9+" : n}</b>` : ""; };
+  const unreadTitle = (lead) => { const n = unreadOf(lead); return n ? `${n} message${n > 1 ? "s" : ""} non lu${n > 1 ? "s" : ""}. ` : ""; };
+  // Under the status, on her line of the list: what she wrote, until somebody opens it.
+  const saidHtml = (lead) => (lead.inbox ? `<span class="dk-said">${ICON.wa}<b>a écrit ${esc(ago(lead.inbox.at))}</b>${lead.inbox.text ? asWritten(lead.inbox.text) : ""}</span>` : "");
+  // Her conversation in WhatsApp on this PC, whatever the mode. The window she clicks in stays
+  // as it is, with what is typed in it: nothing is closed and nothing is drawn again.
+  const waOpen = (lead, label = "Conversation WhatsApp", cls = "dk-wa-open") => (lead.doNotContact || !waNo(lead) ? ""
+    : `<a class="${cls}" href="${esc(waHref(lead))}"${waTarget()} data-dk-wa-open="${lead.id}" title="${waMode() === "app" ? "Ouvre la conversation dans WhatsApp sur ce PC. Cette fenêtre reste ouverte." : "Ouvre la conversation dans WhatsApp. Cette fenêtre reste ouverte."}">${ICON.wa}<span>${label}</span></a>`);
+  function saidBar(lead) {
+    if (!lead.inbox) return "";
+    const answer = quickOn() && !lead.fromLaptop && !lead.doNotContact && waNo(lead)
+      ? `<button type="button" class="dk-btn is-msg" data-dk-quick="${lead.id}" data-back="pick" data-answer="1">${ICON.send} Répondre</button>` : waOpen(lead, "Répondre", "dk-btn is-msg");
+    return `<div class="dk-saidbar"><span class="dk-saidbar-ico">${ICON.wa}${unreadOf(lead) > 1 ? unreadBadge(lead) : ""}</span><div><b>A écrit ${esc(ago(lead.inbox.at))}</b>${lead.inbox.text ? `<p>« ${asWritten(lead.inbox.text)} »</p>` : ""}</div>${answer}${window.DESK_LOCAL && !lead.fromLaptop ? `<button type="button" class="dk-link" data-dk="said-read" data-id="${lead.id}" title="Déjà lu, ou déjà répondu dans WhatsApp">Marquer comme lu</button>` : ""}</div>`;
+  }
+  const replyHtml = () => {
+    const leaving = D.pop?.sending === "reply";
+    return `<div class="dk-reply"><textarea class="dk-in" data-dk-reply rows="2" maxlength="2000" placeholder="Écrivez votre réponse… (Entrée pour envoyer)" aria-label="Votre réponse" ${leaving ? "disabled" : ""}>${esc(D.pop?.reply || "")}</textarea><button type="button" class="dk-btn is-msg" data-dk="reply-send" ${leaving ? "disabled" : ""}>${ICON.send} ${leaving ? "Envoi…" : "Envoyer"}</button></div>`;
+  };
+  // Only when she came to answer: a call that runs keeps Space to hang up.
+  function focusReply() {
+    const box = D.pop?.step === "quick" && D.pop.answer ? root()?.querySelector("[data-dk-reply]") : null;
+    if (!box || box.disabled || document.activeElement === box) return;
+    box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+  }
+  document.addEventListener("input", (event) => { if (D.pop && event.target.matches?.("[data-dk-reply]")) D.pop.reply = event.target.value; });
+  async function sendReply() {
+    const leadId = D.pop?.leadId;
+    const lead = byId().get(leadId);
+    const text = (root()?.querySelector("[data-dk-reply]")?.value || "").trim();
+    if (!lead || lead.doNotContact || D.pop.sending) return;
+    if (!text) { root()?.querySelector("[data-dk-reply]")?.focus(); return; }
+    const here = () => D.pop?.leadId === leadId && D.pop.sending === "reply";
+    Object.assign(D.pop, { reply: text, sending: "reply", error: "" });
+    render();
+    toast(sendingNote("Réponse"));
+    let wrong = "";
+    try {
+      const res = await waSend({ leadId, template: "perso", label: "Réponse", text, fileIds: [] });
+      if (res.sent) { afterTap(leadId, res); toast(res.textSeen === false ? "Réponse envoyée : à vérifier dans WhatsApp." : "Réponse envoyée sur WhatsApp ✓", "good"); } else wrong = res.message || "L'envoi automatique n'a pas pu se faire.";
+    } catch (error) { wrong = error.message || "erreur"; }
+    if (wrong) toast(`Pas envoyé : ${wrong}`, "error");
+    if (!here()) return;
+    D.pop.sending = "";
+    if (wrong) D.pop.error = `Pas envoyé : ${wrong}`; else Object.assign(D.pop, { reply: "", answer: false, step: "pick" }); // the status is still to be said
+    render(); focusReply();
+  }
+  // Read on the phone, or answered there: nothing is left to open. Only what is on her screen is marked.
+  async function markRead(leads) {
+    const items = leads.filter((lead) => lead?.inbox && !lead.fromLaptop).map((lead) => ({ id: lead.id, at: lead.inbox.at }));
+    if (!items.length) return;
+    await deskApi("/read", { method: "POST", body: { items } });
+    await load();
   }
   // What leaves with the text: the phone's position, the files of the media folder.
   // Laptop app: a message (text, files, location video) leaves through the phone on the USB
@@ -512,11 +612,13 @@
     }
     const own = q.items || [];
     const center = centreShown();
+    const answer = lead.doNotContact ? "" : `${lead.inbox ? saidHtml(lead).replace('class="dk-said"', 'class="dk-said is-whole"') : ""}${replyHtml()}`;
     const how = byPhone() ? "Un clic : le téléphone branché en USB envoie le message sur WhatsApp (texte, puis fichiers copiés depuis ce PC). Quelques secondes par fichier."
       : "Un clic : l'application ouvre la discussion du prospect dans WhatsApp, vérifie que c'est bien lui, colle le texte et les fichiers puis envoie. Ne touchez ni la souris ni le clavier pendant quelques secondes.";
     // To send: every message is a button, all on one screen.
     if (!q.manage) {
       return `${q.error ? `<p class="dk-pop-warn">${esc(q.error)}</p>` : ""}
+        ${answer}
         <div class="dk-quick-head">${backLink || "<span></span>"}<div class="dk-quick-tools">${own.length ? `<button type="button" class="dk-btn" data-dk-qm="manage">${ICON.note} Modifier mes messages</button>` : ""}<button type="button" class="dk-btn" data-dk-qm="new">＋ Nouveau message</button></div></div>
         ${q.loading ? `<p class="dk-muted">Chargement…</p>` : own.length ? `<h5 class="dk-quick-h">Mes messages</h5><div class="dk-quick-grid">${own.map((m) => quickTile(lead, m, true)).join("")}</div>`
           : `<p class="dk-muted">Pas encore de message à vous. Créez ceux que vous envoyez souvent : localisation, horaires, prix… Chacun devient un bouton ici et dans la fenêtre du statut.</p>`}
@@ -791,6 +893,12 @@
     area.remove();
     return ok;
   }
+  // A call started, a discussion opened: she is the last one in touch, on top of the list the next time it is drawn.
+  function touched(leadId, res) {
+    if (!res?.lead) return;
+    applyLead(res.lead);
+    if (D.pop?.step === "pick" && D.pop.leadId === leadId && !D.pop.busy) render(); else D.pendingRender = true;
+  }
   // The tap answer carries the refreshed prospect: the suggestion moves on (a sent
   // confirmation is not suggested again) and the history shows the message.
   function afterTap(leadId, res) {
@@ -836,6 +944,15 @@
     if (lead.waiting && lead.status === "contacted") return "teal";
     return TONE[lead.status] || "neutral";
   }
+  // What put this prospect at this place of the list: the last exchange, whichever side it came from.
+  const TOUCHED = { in: "a écrit", ring: "a appelé", call: "appel lancé", wa: "sur WhatsApp", chat: "discussion ouverte" };
+  function touchBit(lead) {
+    const { kind = "", at = "" } = lead.last || {};
+    if (!TOUCHED[kind] || lead.inbox || fireOf(lead)) return "";
+    if (kind === "call" && unnoted(lead)) return ""; // said already: « résultat à noter »
+    if (kind === "in" ? Date.parse(at) <= Date.parse(lead.intro?.repliedAt || 0) : Date.now() - Date.parse(at) > 24 * 3600000) return "";
+    return `${TOUCHED[kind]} ${ago(at)}`;
+  }
   function statusSub(lead) {
     const bits = [];
     const appt = activeAppt(lead.id);
@@ -846,7 +963,8 @@
     if (UNREACHED_OUTCOME(lead) && (lead.status === "contacted" || (appt && lead.status === "booked"))) bits.push(lead.outcome.code === "voicemail" ? "dernier appel : BV" : "dernier appel : sans réponse");
     if (unnoted(lead)) bits.push(`⚠ appelé ${ago(lead.lastTapAt)} : résultat à noter`);
     if (lead.callAttempts > 1 && ["no_answer", "callback"].includes(lead.status)) bits.push(`${lead.callAttempts} essais`);
-    if (!fireOf(lead) && Date.parse(lead.lastRecontactAt || 0) > Math.max(Date.parse(lead.lastCallAt || 0) || 0, Date.parse(lead.lastContactAt || 0) || 0, Date.parse(lead.createdAt || 0) || 0)) bits.push(`a réécrit ${ago(lead.lastRecontactAt)}`);
+    const last = touchBit(lead);
+    if (last) bits.push(last);
     if (lead.status === "not_interested" && lead.lostReason) bits.push(lead.lostReason);
     if (lead.doNotContact) bits.push("Ne plus contacter");
     if (lead.archived) bits.push(`WhatsApp « ${lead.imported?.label || ""} »${lead.imported?.kind === "old_client" ? " · payé (déclaré)" : ""}`);
@@ -911,17 +1029,18 @@
   // search results, after the others): never among the prospects being worked.
   const ARCHIVE_FILTERS = ["anciens_rdv", "anciens_clients", "anciennes_discussions"];
   const showArchive = () => ARCHIVE_FILTERS.includes(D.filter);
+  // lead.back: closed or old, and in touch again (desk.js backInTouch): among the others until her status is said.
   const inFocus = (leads) => {
-    const list = showArchive() ? leads : leads.filter((lead) => !lead.archived);
-    return focusOn() ? list.filter((lead) => !lead.lost) : list;
+    const list = showArchive() ? leads : leads.filter((lead) => !lead.archived || lead.back);
+    return focusOn() ? list.filter((lead) => !lead.lost || lead.back) : list;
   };
-  const hiddenCount = () => (focusOn() ? scoped().filter((lead) => lead.lost && !lead.archived).length : 0);
+  const hiddenCount = () => (focusOn() ? scoped().filter((lead) => lead.lost && !lead.archived && !lead.back).length : 0);
   function counts() {
     const out = {};
     (D.data?.vocab.filters || []).forEach(([key]) => { out[key] = 0; });
     scoped().forEach((lead) => {
-      if (focusOn() && lead.lost) return;
-      lead.flags.forEach((flag) => { if (!lead.archived || ARCHIVE_FILTERS.includes(flag)) out[flag] = (out[flag] || 0) + 1; });
+      if (focusOn() && lead.lost && !lead.back) return;
+      lead.flags.forEach((flag) => { if (!lead.archived || lead.back || ARCHIVE_FILTERS.includes(flag)) out[flag] = (out[flag] || 0) + 1; });
     });
     return out;
   }
@@ -943,16 +1062,18 @@
       return text.includes(query);
     });
   }
-  // The most recent prospect first.
+  // As in WhatsApp: the last one in touch first, whoever wrote or called, from the app, from
+  // WhatsApp or from the phone (desk.js lastExchange).
+  const lastMs = (lead) => Date.parse(lead.last?.at || lead.createdAt || 0) || 0;
+  const byLast = (a, b) => lastMs(b) - lastMs(a) || String(b.createdAt).localeCompare(String(a.createdAt));
   function filtered() {
-    if (showArchive()) return matches(inFocus(scoped())).sort((a, b) => String(b.imported?.lastAt || b.createdAt).localeCompare(String(a.imported?.lastAt || a.createdAt)));
-    const list = matches(inFocus(scoped())).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const list = matches(inFocus(scoped())).sort(byLast);
     // A search also finds old contacts, listed after the prospects being worked.
-    if (!D.search.trim()) return list;
-    return list.concat(matches(scoped().filter((lead) => lead.archived)).sort((a, b) => String(b.imported?.lastAt || "").localeCompare(String(a.imported?.lastAt || ""))));
+    if (showArchive() || !D.search.trim()) return list;
+    return list.concat(matches(scoped().filter((lead) => lead.archived && !lead.back)).sort(byLast));
   }
   // A search that finds nothing must say when the answer is only hidden by the focus mode.
-  function hiddenMatches() { return focusOn() && D.search.trim() ? matches(scoped().filter((lead) => lead.lost)).length : 0; }
+  function hiddenMatches() { return focusOn() && D.search.trim() ? matches(scoped().filter((lead) => lead.lost && !lead.back)).length : 0; }
 
   // ---------------------------------------------------------------- shell
   function render() {
@@ -1055,7 +1176,7 @@
   };
   // Look of the cards above the table: a picture and a tint for each list.
   const FILTER_LOOK = {
-    tous: ["users", "pink"], nouveaux: ["fire", "hot"], a_contacter: ["call", "sky"], intro: ["waSent", "wa"], a_rappeler: ["clock", "amber"], rappels_retard: ["alarm", "red"],
+    tous: ["users", "pink"], messages: ["wa", "wa"], nouveaux: ["fire", "hot"], a_contacter: ["call", "sky"], intro: ["waSent", "wa"], a_rappeler: ["clock", "amber"], rappels_retard: ["alarm", "red"],
     qualifies: ["star", "green"], interesses: ["heart", "sky"], localisation: ["pin", "teal"], reflexion: ["hourglass", "teal"],
     rdv_aujourdhui: ["cal", "indigo"], rdv_a_venir: ["calNext", "violet"], rdv_manques: ["calOff", "orange"], rdv_a_noter: ["cal", "red"], visites: ["visit", "teal"], inscrits: ["school", "green"],
     sans_reponse: ["voicemail", "slate"], non_interesses: ["thumbDown", "grey"], non_qualifies: ["minus", "grey"], hors_zone: ["pin", "grey"],
@@ -1082,11 +1203,11 @@
   function contactLinks(lead, { labels = false } = {}) {
     if (lead.doNotContact) return `<span class="dk-dnc" title="Le prospect a demandé à ne plus être contacté">Ne plus contacter</span>`;
     // Known by her WhatsApp name only: nothing can be dialled, and WhatsApp has no link to a name.
-    if (noNumber(lead)) return `<button type="button" class="dk-need-no" data-dk-need-no="${lead.id}" title="Elle a écrit sur WhatsApp sans montrer son numéro. Répondez-lui dans WhatsApp sur le téléphone, demandez son numéro, puis saisissez-le ici.">${ICON.wa}<span>N° à demander</span></button>`;
+    if (noNumber(lead)) return `<button type="button" class="dk-need-no" data-dk-need-no="${lead.id}" title="Elle a écrit sur WhatsApp sans montrer son numéro. Répondez-lui dans WhatsApp sur le téléphone, demandez son numéro, puis saisissez-le ici.">${ICON.wa}<span>N° à demander</span>${unreadBadge(lead)}</button>`;
     return `<a class="dk-act is-call" href="${telHref(lead)}" data-dk-tap="call" data-id="${lead.id}" aria-label="Appeler ${esc(lead.name)}" title="Appel téléphonique (carte SIM)">${ICON.call}${labels ? "<span>Appeler</span>" : ""}</a>`
       // WhatsApp has no "call" link: the chat opens and the agent clicks its call icon.
       + `<a class="dk-act is-wacall" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="wacall" data-id="${lead.id}" aria-label="Appel WhatsApp ${esc(lead.name)}" title="${waMode() === "app" ? "Appel WhatsApp : l'application ouvre la discussion et lance l'appel" : "Appel WhatsApp : la discussion s'ouvre, cliquez sur l'icône d'appel"}">${ICON.call}${labels ? "<span>Appel WhatsApp</span>" : "<i>WA</i>"}</a>`
-      + `<a class="dk-act is-wa" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}" aria-label="WhatsApp ${esc(lead.name)}" title="${byPhone() ? "Discussion WhatsApp, ouverte sur le téléphone" : "Discussion WhatsApp"}">${ICON.wa}${labels ? "<span>WhatsApp</span>" : ""}</a>`;
+      + `<a class="dk-act is-wa${lead.inbox ? " has-msg" : ""}" href="${esc(waHref(lead))}"${waTarget()} data-dk-tap="whatsapp" data-id="${lead.id}" aria-label="WhatsApp ${esc(lead.name)}" title="${unreadTitle(lead)}${byPhone() ? "Discussion WhatsApp, ouverte sur le téléphone" : "Discussion WhatsApp"}">${ICON.wa}${labels ? "<span>WhatsApp</span>" : ""}${unreadBadge(lead)}</a>`;
   }
 
   // ---------------------------------------------------------------- VIEW A: Tableau des prospects
@@ -1098,13 +1219,13 @@
   const isSideList = (key) => key === TO_NOTE || key.startsWith(OWN) || LOST_FILTERS.includes(key) || ARCHIVE_FILTERS.includes(key);
   const ownLists = (c) => Object.keys(c).filter((key) => key.startsWith(OWN)).concat(D.filter.startsWith(OWN) && !c[D.filter] ? [D.filter] : [])
     .sort((a, b) => a.localeCompare(b, "fr")).map((key) => [key, key.slice(OWN.length)]);
-  const FILTER_TITLE = { qualifies: "Ont répondu et ne sont pas classés « non qualifié » : intéressés, localisation, va réfléchir, à rappeler, RDV, venus, inscrits" };
+  const FILTER_TITLE = { messages: "Ont écrit sur WhatsApp et personne n'a encore ouvert leur message", qualifies: "Ont répondu et ne sont pas classés « non qualifié » : intéressés, localisation, va réfléchir, à rappeler, RDV, venus, inscrits" };
   function filterBar() {
     const c = counts();
     const card = ([key, label]) => {
       const [icon, tone] = FILTER_LOOK[key] || ["tag", key.startsWith(OWN) ? "teal" : "grey"];
       const n = c[key] || 0;
-      return `<button type="button" role="tab" aria-selected="${D.filter === key}" class="dk-fcard is-${tone}${D.filter === key ? " is-active" : ""}${n ? "" : " is-zero"}${["rappels_retard", TO_NOTE].includes(key) && n ? " is-alert" : ""}" data-dk-filter="${esc(key)}"${FILTER_TITLE[key] ? ` title="${esc(FILTER_TITLE[key])}"` : ""}><span class="dk-fcard-ico">${ICON[icon]}</span><span class="dk-fcard-txt"><b>${n}</b><small>${esc(label)}</small></span></button>`;
+      return `<button type="button" role="tab" aria-selected="${D.filter === key}" class="dk-fcard is-${tone}${D.filter === key ? " is-active" : ""}${n ? "" : " is-zero"}${["rappels_retard", TO_NOTE].includes(key) && n ? " is-alert" : ""}${key === "messages" && n ? " is-unread" : ""}" data-dk-filter="${esc(key)}"${FILTER_TITLE[key] ? ` title="${esc(FILTER_TITLE[key])}"` : ""}><span class="dk-fcard-ico">${ICON[icon]}</span><span class="dk-fcard-txt"><b>${n}</b><small>${esc(label)}</small></span></button>`;
     };
     const lists = D.data.vocab.filters.filter(([key]) => !(focusOn() && LOST_FILTERS.includes(key)));
     const side = [...lists.filter(([key]) => key === TO_NOTE), ...ownLists(c), ...lists.filter(([key]) => key !== TO_NOTE && isSideList(key))].filter(([key]) => c[key] || D.filter === key);
@@ -1138,8 +1259,10 @@
     const bulk = sup() && D.data.me.canReassign && D.selected.size
       ? `<div class="dk-bulk"><b>${D.selected.size}</b> sélectionné(s) · Réattribuer à <select data-dk-bulk-agent>${D.data.agents.filter((agent) => agent.active).map((agent) => `<option value="${esc(agent.id)}">${esc(agent.name)}</option>`).join("")}</select><button type="button" class="dk-btn" data-dk="bulk-assign">Réattribuer</button><button type="button" class="dk-link" data-dk="bulk-clear">Effacer</button></div>` : "";
     const hiddenHits = hiddenMatches();
+    const unopened = D.filter === "messages" && window.DESK_LOCAL ? rows.filter((lead) => lead.inbox && !lead.fromLaptop).length : 0;
     const empty = D.search || D.filter !== "tous" ? "Aucun prospect pour ce filtre." : hiddenCount() ? "Aucun prospect à travailler pour l'instant. Les prospects non qualifiés sont masqués par le mode focus." : "Aucun prospect pour l'instant : saisissez le premier sur la ligne du haut.";
     return `${filterBar()}${bulk}${hiddenHits ? `<div class="dk-focus-note">${ICON.target}<span><b>${hiddenHits}</b> prospect${hiddenHits > 1 ? "s" : ""} non qualifié${hiddenHits > 1 ? "s" : ""} correspond${hiddenHits > 1 ? "ent" : ""} à cette recherche, masqué${hiddenHits > 1 ? "s" : ""} par le mode focus.</span><button type="button" class="dk-link" data-dk="focus">Tout afficher</button></div>` : ""}
+    ${unopened > 1 ? `<div class="dk-focus-note is-wa">${ICON.wa}<span>Ouvrez la discussion ou répondez : le message n'est plus compté. Déjà fait sur le téléphone ?</span><button type="button" class="dk-link" data-dk="said-read-all">Tout marquer comme lu</button></div>` : ""}
     ${D.data.leads.length < 3 ? `<p class="dk-hint">Saisissez comme sur la fiche papier. <b>Entrée</b> enregistre la ligne et passe à la suivante. Cliquez le statut pour RDV, BV, À rappeler…</p>` : ""}
     <div class="dk-sheet" role="region" aria-label="Tableau des prospects" tabindex="-1">
       <table class="dk-table">
@@ -1174,6 +1297,11 @@
     const studentLines = students.map((item) => `<li>Déjà étudiant : <b>${esc(item.name)}</b>${item.registeredAt ? ` (inscrit le ${esc(item.registeredAt)})` : ""}. Vous pouvez quand même l'ajouter pour une autre formation.</li>`).join("");
     return `<div class="dk-dupe ${leads.length ? "is-block" : "is-info"}"><strong>${leads.length ? "Ce numéro existe déjà : pas de doublon." : "Information"}</strong><ul>${lines}${studentLines}</ul>${info.warning ? `<p class="dk-muted">${esc(info.warning)}</p>` : ""}</div>`;
   }
+  // The status, and what to know about it. An unread message takes the place of the rest (an RDV apart): the line keeps its height.
+  const statusCell = (lead) => {
+    const sub = lead.inbox && !activeAppt(lead.id) && !lead.doNotContact ? "" : statusSub(lead);
+    return `<button type="button" class="dk-status" data-dk-status="${lead.id}" aria-label="Changer le statut">${chip(lead)}${saidHtml(lead)}<small>${esc(sub)}</small>${lead.notes && !lead.inbox ? `<em data-ar-keep>${esc(lead.notes)}</em>` : ""}</button>`;
+  };
   function rowHtml(lead, number) {
     const state = D.saving[lead.id] || "";
     const extra = extraCols().map((key) => {
@@ -1185,7 +1313,7 @@
     const cell = (field, value, attrs = "") => `<input class="dk-cell" data-field="${field}" data-id="${lead.id}" value="${esc(value)}" ${attrs}${lead.fromLaptop ? " readonly" : ""} />`;
     const pick = (field, value, list, placeholder, label) => choiceSelect("dk-cell", `data-field="${field}" data-id="${lead.id}"${lead.fromLaptop ? " disabled" : ""}`, value, list, placeholder, label);
     const fire = fireOf(lead);
-    return `<tr data-row="${lead.id}" class="${D.drawerId === lead.id ? "is-open" : ""}${lead.doNotContact ? " is-dnc" : ""}${lead.lost ? " is-lost" : ""}${lead.intro?.waiting ? " is-intro" : ""}${lead.status === "booked" ? " is-rdv" : ""}${fire ? ` is-fresh is-${fire.heat}` : ""}">
+    return `<tr data-row="${lead.id}" class="${D.drawerId === lead.id ? "is-open" : ""}${lead.doNotContact ? " is-dnc" : ""}${lead.lost ? " is-lost" : ""}${lead.intro?.waiting ? " is-intro" : ""}${lead.status === "booked" ? " is-rdv" : ""}${lead.inbox ? " is-msg" : ""}${fire ? ` is-fresh is-${fire.heat}` : ""}">
       ${sup() && D.data.me.canReassign ? `<td class="c-sel"><input type="checkbox" data-dk-sel="${lead.id}" ${D.selected.has(lead.id) ? "checked" : ""} aria-label="Sélectionner" /></td>` : ""}
       <td class="c-no"><button type="button" class="dk-no" data-dk-open="${lead.id}" title="Ouvrir la fiche">${number}</button><span class="dk-save is-${state}" title="${state === "saving" ? "Enregistrement…" : state === "saved" ? "Enregistré" : state === "error" ? "Non enregistré" : state === "conflict" ? "Modifié par quelqu'un d'autre" : ""}"></span></td>
       <td class="${phoneTdClass(lead)}">${cell("phone", lead.phoneDisplay, `type="tel" inputmode="tel" aria-label="Téléphone"${phoneHint(lead)}`)}${phonesButton(lead)}</td>
@@ -1193,7 +1321,7 @@
       <td class="c-level">${pick("level", lead.level, D.data.config.levels, "Niveau…", "Niveau")}</td>
       <td class="c-form">${pick("formation", lead.formation, formationNames(), "Formation…", "Formation")}${lead.interests.length > 1 ? `<span class="dk-more-int" title="${esc(lead.interests.map((item) => item.formation).join(", "))}">+${lead.interests.length - 1}</span>` : ""}</td>
       <td class="c-city">${pick("city", lead.city, D.data.config.cities, "Ville…", "Ville")}</td>
-      <td class="c-status"><button type="button" class="dk-status" data-dk-status="${lead.id}" aria-label="Changer le statut">${chip(lead)}<small>${esc(statusSub(lead))}</small>${lead.notes ? `<em data-ar-keep>${esc(lead.notes)}</em>` : ""}</button></td>
+      <td class="c-status">${statusCell(lead)}</td>
       ${extra}
       <td class="c-act">${contactLinks(lead)}${quickButton(lead)}<button type="button" class="dk-act is-more" data-dk-open="${lead.id}" aria-label="Options du prospect" title="Options : messages, RDV, rappel, note, historique…">${ICON.more}</button></td>
     </tr>`;
@@ -1226,7 +1354,7 @@
       if (act && act.querySelector("[data-dk-need-no]") && !noNumber(lead)) act.querySelector("[data-dk-need-no]").outerHTML = contactLinks(lead);
     }
     const status = tr.querySelector(".c-status");
-    if (status) status.innerHTML = `<button type="button" class="dk-status" data-dk-status="${lead.id}" aria-label="Changer le statut">${chip(lead)}<small>${esc(statusSub(lead))}</small>${lead.notes ? `<em data-ar-keep>${esc(lead.notes)}</em>` : ""}</button>`;
+    if (status) status.innerHTML = statusCell(lead);
   }
   function setSaving(id, value) {
     D.saving[id] = value;
@@ -1465,17 +1593,18 @@
     const lead = byId().get(D.pop.leadId);
     if (!lead) return "";
     const step = D.pop.step;
-    const title = `<div class="dk-pop-head">${avatar(lead, "is-big")}<div class="dk-pop-who"><strong${lead.name ? " data-ar-keep" : ""}>${esc(lead.name || phoneText(lead))}</strong><small>${esc([lead.name ? phoneText(lead) : "", lead.formation, lead.city].filter(Boolean).join(" · "))}</small></div><span class="dk-pop-now">Statut actuel ${chip(lead)}</span><button type="button" class="dk-icon-btn" data-dk="pop-close" aria-label="Fermer">${ICON.close}</button></div>`;
+    const title = `<div class="dk-pop-head">${avatar(lead, "is-big")}<div class="dk-pop-who"><strong${lead.name ? " data-ar-keep" : ""}>${esc(lead.name || phoneText(lead))}</strong><small>${esc([lead.name ? phoneText(lead) : "", lead.formation, lead.city].filter(Boolean).join(" · "))}</small></div><span class="dk-pop-now">Statut actuel ${chip(lead)}</span>${waOpen(lead)}<button type="button" class="dk-icon-btn" data-dk="pop-close" aria-label="Fermer">${ICON.close}</button></div>`;
     const head = STEP_HEAD[step] ? `<div class="dk-step-head is-${STEP_HEAD[step][1]}"><span class="dk-pick-ico">${ICON[STEP_HEAD[step][0]]}</span><b>${STEP_HEAD[step][2]}</b></div>` : "";
     const err = D.pop.error ? `<p class="dk-pop-err">${esc(D.pop.error)}</p>` : "";
     const back = `<button type="button" class="dk-link" data-dk-step="pick">← Autre statut</button>`;
+    if (lead.inbox && ["pick", "quick"].includes(step)) D.pop.inboxAt = lead.inbox.at; // her message is on the screen: noting the status closes it too
     let body = "";
     if (step === "pick") {
       const fromWa = D.pop.from === "whatsapp";
       const suggestIntro = fromWa && (lead.status === "new" || (lead.status === "no_answer" && !lead.intro));
       // The intro is a first step: offered only while nobody has reached the prospect.
       const picks = PICKS.filter((pick) => pick[0] !== "wa_intro" || ["new", "no_answer"].includes(lead.status));
-      body = `${callBar(lead)}<p class="dk-pop-q">${fromWa ? `<span class="dk-pop-back">${ICON.wa} De retour de WhatsApp</span>` : ""}Que s'est-il passé avec ${esc(lead.name ? lead.name.split(/\s+/)[0] : "ce prospect")} ?</p>
+      body = `${callBar(lead)}${lead.inbox ? saidBar(lead) : `<p class="dk-pop-q">${fromWa ? `<span class="dk-pop-back">${ICON.wa} De retour de WhatsApp</span>` : ""}Que s'est-il passé avec ${esc(lead.name ? lead.name.split(/\s+/)[0] : "ce prospect")} ?</p>`}
         <div class="dk-picks${picks.length === 5 ? " is-five" : picks.length > 6 ? " is-many" : ""}">${picks.map((pick) => (pick[0] === "wa_intro" && suggestIntro ? pickButton(pick).replace('class="dk-pick ', 'class="dk-pick is-suggested ') : pickButton(pick))).join("")}</div>
         <div class="dk-picks-out"><h5>Ne se qualifie pas <small>sort de votre liste de travail</small></h5><div class="dk-picks is-out">${OUT_PICKS.map(pickButton).join("")}</div></div>
         ${minePicks()}
@@ -1639,7 +1768,7 @@
     if (!lead || D.pop?.busy) return null;
     if (D.pop) D.pop.busy = true;
     try {
-      const res = await deskApi(`/leads/${encodeURIComponent(leadId)}/action`, { method: "POST", body: { ...payload, rev: lead.rev } });
+      const res = await deskApi(`/leads/${encodeURIComponent(leadId)}/action`, { method: "POST", body: { ...payload, inboxAt: D.pop?.leadId === leadId ? D.pop.inboxAt || "" : "", rev: lead.rev } });
       const closed = !lead.lost && res.lead.lost;
       if (closed) { D.undo.push({ id: leadId, kind: "close", dnc: !lead.doNotContact && res.lead.doNotContact }); if (D.undo.length > 30) D.undo.shift(); }
       applyLead(res.lead);
@@ -1740,6 +1869,7 @@
         if (item.template && item.auto) return `Message « ${item.label || item.template} » envoyé dans WhatsApp par ${item.via === "phone" ? "le téléphone" : "l'application"} (${[item.auto.text ? "texte" : "", item.auto.files ? `${item.auto.files} fichier(s)${item.auto.filesSeen ? "" : ", à vérifier"}` : ""].filter(Boolean).join(" + ")})`;
         if (item.template) return `Message « ${item.label || item.template} » ouvert dans WhatsApp (envoi par l'agent, non confirmé)`;
         if (item.via === "whatsapp") return "Appel WhatsApp lancé depuis le CRM (résultat non confirmé)";
+        if (item.via === "dialled") return "Appel passé sur le téléphone (lu dans sa liste d'appels, résultat non confirmé)";
         if (item.via === "qr") return "Numéro affiché en QR code pour appeler depuis le téléphone (résultat non confirmé)";
         return item.channel === "whatsapp" ? "WhatsApp ouvert depuis le CRM (aucun message confirmé)" : "Appel lancé depuis le CRM (résultat non confirmé)";
       case "callback_scheduled": return item.unscheduled ? "Rappel à programmer (date à préciser)" : `Rappel programmé pour ${whenLabel(item.dueAt)}`;
@@ -1860,8 +1990,9 @@
         : `${reg?.status === "rejected" ? `<p>Inscription refusée${reg.reason ? ` : ${esc(reg.reason)}` : ""}.</p>` : `<p class="dk-muted">Pas encore inscrit. L'inscription se fait au centre, pas au téléphone.</p>`}`}</section>`;
     const historique = `<section class="dk-sec is-history"><h4>Historique</h4><ol class="dk-timeline">${[...d.history].reverse().map((item) => `<li class="is-${esc(item.type)}"><time>${esc(whenLabel(item.at))}</time><div><b>${esc(eventText(item))}</b>${item.note ? `<p${item.type === "note" ? " data-ar-keep" : ""}>${esc(item.note)}</p>` : ""}${item.reason && (item.type === "rdv_cancelled" || item.type === "rdv_rescheduled" || item.type === "rdv_attended") ? `<p class="dk-why">Explication : ${esc(item.reason)}</p>` : ""}<small>${esc(item.by || "")}${item.source && item.source !== "human" ? ` · ${item.source === "system" ? "automatique" : "intégration"}` : ""}</small></div></li>`).join("")}</ol></section>`;
     return `<div class="dk-scrim" data-dk="drawer-close"></div><aside class="dk-modal" role="dialog" aria-modal="true" aria-label="Options du prospect">
-      <header class="dk-modal-head">${avatar(lead, "is-big")}<div class="dk-modal-id"><h3${lead.name ? " data-ar-keep" : ""}>${esc(lead.name || "Sans nom")}</h3><p><b>${esc(phoneText(lead))}</b>${lead.phone2 ? `<b class="dk-ph2" title="${esc(usageTitle(lead))}">${esc(lead.phone2Display)}</b>` : ""}${chip(lead)}<span class="dk-muted">${esc(lead.archived ? statusSub(lead) : v.stages[lead.stage] || "")}</span></p>${lead.formation || lead.city || lead.level ? `<p class="dk-modal-meta">${[lead.formation, lead.city, lead.level].filter(Boolean).map(esc).join(" · ")}</p>` : ""}</div><button type="button" class="dk-icon-btn" data-dk="drawer-close" aria-label="Fermer">${ICON.close}</button></header>
+      <header class="dk-modal-head">${avatar(lead, "is-big")}<div class="dk-modal-id"><h3${lead.name ? " data-ar-keep" : ""}>${esc(lead.name || "Sans nom")}</h3><p><b>${esc(phoneText(lead))}</b>${lead.phone2 ? `<b class="dk-ph2" title="${esc(usageTitle(lead))}">${esc(lead.phone2Display)}</b>` : ""}${chip(lead)}<span class="dk-muted">${esc(lead.archived ? statusSub(lead) : v.stages[lead.stage] || "")}</span></p>${lead.formation || lead.city || lead.level ? `<p class="dk-modal-meta">${[lead.formation, lead.city, lead.level].filter(Boolean).map(esc).join(" · ")}</p>` : ""}</div>${waOpen(lead)}<button type="button" class="dk-icon-btn" data-dk="drawer-close" aria-label="Fermer">${ICON.close}</button></header>
       <div class="dk-modal-body" data-lead="${lead.id}">
+        ${saidBar(lead)}
         ${tilesHtml(lead)}
         ${centreHtml(lead)}
         <div class="dk-modal-cols"><div class="dk-modal-col">${messageBar(lead)}${fiche}${qualif}${inscription}</div><div class="dk-modal-col">${rdv}${rappels}${historique}</div></div>
@@ -1935,7 +2066,7 @@
     const q = D.data.queue.filter((item) => byId().has(item.leadId));
     const next = nextItem();
     const nextLead = next && byId().get(next.leadId);
-    const groups = [[1, "En retard", "is-red"], [2, "À rappeler maintenant", "is-amber"], [3, "Confirmations de RDV", "is-blue"], [4, "Nouveaux à contacter", ""], [5, "Relances", ""], [6, "Rappels sans date (à préciser)", "is-muted"]];
+    const groups = [[1, "En retard", "is-red"], [2, "À répondre ou à rappeler maintenant", "is-amber"], [3, "Confirmations de RDV", "is-blue"], [4, "Nouveaux à contacter", ""], [5, "Relances", ""], [6, "Rappels sans date (à préciser)", "is-muted"]];
     const t = today();
     const rdvToday = D.data.appointments.filter((appt) => appt.local.slice(0, 10) === t && !["annule", "reporte"].includes(appt.status)).sort((a, b) => a.local.localeCompare(b.local));
     const laterToday = D.data.tasks.filter((task) => task.status === "open" && task.dueAt && Date.parse(task.dueAt) > Date.now() + 15 * 60000 && casaLocal(task.dueAt).slice(0, 10) === t).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
@@ -1945,7 +2076,7 @@
       <section class="dk-hero">${nextLead ? `<div class="dk-hero-label">PROSPECT SUIVANT</div><div class="dk-hero-main">${avatar(nextLead, "is-big")}<div class="dk-hero-who"><h2${nextLead.name ? " data-ar-keep" : ""}>${esc(nextLead.name || phoneText(nextLead))}</h2><p>${esc(phoneText(nextLead))}${nextLead.formation ? ` · ${esc(nextLead.formation)}` : ""}${nextLead.city ? ` · ${esc(nextLead.city)}` : ""}</p><p class="dk-why"><b>Pourquoi maintenant :</b> ${esc(next.reason)}</p></div>
         <div class="dk-hero-actions">${contactLinks(nextLead, { labels: true })}${suggestedLink(nextLead, "dk-btn is-msg")}<button type="button" class="dk-btn is-primary" data-dk-status="${nextLead.id}">Statut</button><button type="button" class="dk-btn is-more" data-dk-open="${nextLead.id}">${ICON.more} Options</button><button type="button" class="dk-link" data-dk-skip="${nextLead.id}">Passer</button></div></div>`
         : `<div class="dk-hero-label">PROSPECT SUIVANT</div><h2>Tout est à jour 🎉</h2><p class="dk-muted">Aucun rappel en retard, aucun nouveau prospect en attente.</p>`}
-        <details class="dk-rules"><summary>Comment l'ordre est choisi</summary><ol><li>Engagements en retard (rappels, RDV passés à noter)</li><li>Rappels prévus maintenant</li><li>RDV à confirmer</li><li>Nouveaux prospects : <b>les messages d'aujourd'hui d'abord</b>, puis les plus anciens (aucun n'est oublié)</li><li>Relances : le plus long sans contact d'abord</li><li>Rappels « date à préciser »</li></ol></details>
+        <details class="dk-rules"><summary>Comment l'ordre est choisi</summary><ol><li>Engagements en retard (rappels, RDV passés à noter)</li><li>Messages WhatsApp non lus, puis rappels prévus maintenant</li><li>RDV à confirmer</li><li>Nouveaux prospects : <b>les messages d'aujourd'hui d'abord</b>, puis les plus anciens (aucun n'est oublié)</li><li>Relances : le plus long sans contact d'abord</li><li>Rappels « date à préciser »</li></ol></details>
       </section>
       ${section("RDV aujourd'hui", "is-blue", rdvToday.map((appt) => { const lead = byId().get(appt.leadId); return lead ? cardHtml(lead, `${appt.local.slice(11, 16)} · ${D.data.vocab.appointmentStatuses[appt.status]}${sup() ? ` · ${agentName(appt.agentId)}` : ""}`) : ""; }).join(""), rdvToday.length)}
       ${groups.map(([group, title, tone]) => { const items = q.filter((item) => item.group === group); return items.length || group <= 4 ? section(title, tone, items.slice(0, 40).map((item) => cardHtml(byId().get(item.leadId), item.reason)).join("") + (items.length > 40 ? `<p class="dk-muted">+ ${items.length - 40} autres : voir le tableau.</p>` : ""), items.length) : ""; }).join("")}
@@ -2251,6 +2382,8 @@
     const unassigned = sup() ? data.leads.filter((lead) => !lead.agentId && !["registered", "not_interested", "other_city", "not_qualified", "wrong_number"].includes(lead.status)).length : 0;
     const missed = data.leads.filter((lead) => lead.status === "no_answer" && !(D.tasksBy.get(lead.id) || []).length && Date.parse(lead.lastCallAt || lead.createdAt) < nowMs - 24 * 3600000).length;
     const items = [];
+    const said = data.leads.filter((lead) => lead.inbox).length;
+    if (said) items.push({ tone: "wa", text: said > 1 ? `${said} prospects ont écrit : messages non lus` : "1 prospect a écrit : message non lu", filter: "messages" });
     if (overdue.length) items.push({ tone: "red", text: `${overdue.length} rappel(s) en retard`, filter: "rappels_retard" });
     if (soon.length) items.push({ tone: "amber", text: `${soon.length} rappel(s) dans l'heure`, view: "today" });
     if (rdvSoon.length) items.push({ tone: "blue", text: `${rdvSoon.length} RDV dans les 24 h`, view: "calendar" });
@@ -2318,8 +2451,8 @@
         const channel = tap.dataset.dkTap;
         const tapped = byId().get(leadId);
         if (tapped && !(channel === "call" ? callNo(tapped) : waNo(tapped))) { event.preventDefault(); toast(NO_NUMBER, "error"); return; }
-        deskApi(`/leads/${encodeURIComponent(leadId)}/tap`, { method: "POST", body: { channel, template } })
-          .then((res) => { if (template) afterTap(leadId, res); }).catch(() => {});
+        deskApi(`/leads/${encodeURIComponent(leadId)}/tap`, { method: "POST", body: { channel, template, ...(waMode() === "app" && !byPhone() ? { pc: true } : {}) } })
+          .then((res) => { if (template) afterTap(leadId, res); else touched(leadId, res); }).catch(() => {});
         if (D.pop?.step === "rdv_send") setTimeout(() => { if (D.pop?.step === "rdv_send") closePop(); }, 400);
         if (template) {
           const message = messageById(template);
@@ -2375,6 +2508,16 @@
         if (channel === "whatsapp" && (!template || messageById(template)?.when === "new")) setTimeout(() => { if (!D.pop && byId().has(leadId)) openPop(leadId, "pick", null, { from: "whatsapp" }); }, 1200);
         return;
       }
+      // « Conversation WhatsApp »: the link itself opens it on this PC; here it is only noted.
+      const here = t.closest("[data-dk-wa-open]");
+      if (here) {
+        const leadId = here.dataset.dkWaOpen;
+        D.waOpenAt = Date.now(); // what she types next is for WhatsApp, not for the keys of this window
+        here.blur();
+        deskApi(`/leads/${encodeURIComponent(leadId)}/tap`, { method: "POST", body: { channel: "whatsapp", pc: true } }).then((res) => touched(leadId, res)).catch(() => {});
+        if (D.pop && waMode() === "app") toast("La conversation s'ouvre dans WhatsApp. Cette fenêtre vous attend ici.");
+        return;
+      }
       // Phone on the USB cable: a message or a file of the lists leaves in one click.
       const msgSend = t.closest("[data-dk-msg-send]");
       if (msgSend) { await sendQuick(msgSend.dataset.id, msgSend.dataset.dkMsgSend, false); return; }
@@ -2406,7 +2549,7 @@
       if (t.closest("[data-dk-theme]")) { window.CMCGTheme?.set(t.closest("[data-dk-theme]").dataset.dkTheme); syncThemeSwitch(); return; }
       if (t.closest("[data-dk-daybucket]")) { D.dayBucket = t.closest("[data-dk-daybucket]").dataset.dkDaybucket; D.dayMore = false; render(); return; }
       if (t.closest("[data-dk-filter]")) { D.filter = t.closest("[data-dk-filter]").dataset.dkFilter; D.limit = 100; if (D.view !== "table") D.view = "table"; render(); return; }
-      if (t.closest("[data-dk-quick]")) { const node = t.closest("[data-dk-quick]"); await openQuick(node.dataset.dkQuick, node, node.dataset.back || ""); return; }
+      if (t.closest("[data-dk-quick]")) { const node = t.closest("[data-dk-quick]"); await openQuick(node.dataset.dkQuick, node, node.dataset.back || "", node.dataset.answer === "1"); return; }
       if (await quickClick(t)) return;
       if (t.closest("[data-dk-status]")) { openPop(t.closest("[data-dk-status]").dataset.dkStatus, "pick", t.closest("[data-dk-status]")); return; }
       if (t.closest("[data-dk-phones]")) { openPop(t.closest("[data-dk-phones]").dataset.dkPhones, "phones", null); return; }
@@ -2646,6 +2789,9 @@
         } finally { button.disabled = false; }
         return;
       }
+      if (act === "reply-send") { await sendReply(); return; }
+      if (act === "said-read") { await markRead([byId().get(t.closest("[data-dk]").dataset.id)]); return; }
+      if (act === "said-read-all") { await markRead(filtered()); return; }
       if (act === "day-more") { D.dayMore = true; render(); return; }
       if (act === "int-add") {
         const input = root().querySelector("[data-dk-int-input]");
@@ -2778,12 +2924,14 @@
       setTimeout(() => root().querySelector(`tr[data-row="${CSS.escape(next?.dataset.row || "")}"] [data-field="${field}"]`)?.focus(), 0);
       return;
     }
-    if (D.pop?.step === "pick" && !["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (t.matches?.("[data-dk-reply]") && event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendReply(); return; }
+    if (D.pop?.step === "pick" && Date.now() - (D.waOpenAt || 0) > 6000 && !["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const pick = ALL_PICKS.find((item) => item[3] === event.key.toLowerCase());
       if (pick) { event.preventDefault(); root().querySelector(`[data-dk-pick="${pick[0]}"]`)?.click(); return; }
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !["INPUT", "TEXTAREA"].includes(t.tagName) && D.undo.length) { event.preventDefault(); undoLast(); }
   });
+  window.addEventListener("focus", () => { D.waOpenAt = 0; }); // back from WhatsApp: the keys are hers again
   document.addEventListener("focusout", (event) => {
     const cell = event.target;
     if (cell?.matches?.("select.dk-cell")) { if (keyedCell === cell) keyedCell = null; commitCell(cell); }

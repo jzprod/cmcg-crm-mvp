@@ -20,6 +20,8 @@ const Update = require("./lib/update");
 const Adb = require("./lib/adb");
 const Alert = require("./lib/alert");
 const CallBar = require("./lib/callbar");
+const MsgPop = require("./lib/msgpop");
+const WaWatch = require("./lib/wawatch");
 const DeskAr = require("../public/desk-ar");
 const Capture = require("./lib/capture");
 const Contacts = require("./lib/contacts");
@@ -160,13 +162,18 @@ const deskLeads = () => state.crmLeads.filter((lead) => lead.desk);
 const mine = (leadId, who) => { const lead = deskLeads().find((item) => item.id === String(leadId || "")); return lead && Desk.canSeeLead(lead, who) ? lead : null; };
 // By one of her two numbers.
 const leadByPhone = (phone) => deskLeads().find((lead) => lead.phone === phone || lead.phone2 === phone) || null;
-// By her name, by the name WhatsApp shows for her (a prospect without a number yet), or by
-// the chat name the app learned for her: only when exactly one prospect answers to it.
+// The name of her conversation, seen when the app opened it by the number (followLearn, below).
+const learnedName = (lead) => (state.chatNames?.[lead.id]?.sure ? state.chatNames[lead.id].name : "");
+// By the name WhatsApp shows for her (a prospect without a number yet, or a name the app
+// learned), else by her name in the list: only when exactly one prospect answers to it.
 const leadByName = (name) => {
   const key = fold(name);
   if (!key) return null;
-  const found = deskLeads().filter((lead) => fold(lead.name) === key || fold(lead.waName) === key || fold(state.waNames?.[lead.id]) === key);
-  return found.length === 1 ? found[0] : null;
+  for (const names of [(lead) => [lead.waName, state.waNames?.[lead.id], learnedName(lead)], (lead) => [lead.name]]) {
+    const found = deskLeads().filter((lead) => names(lead).some((item) => fold(item) === key));
+    if (found.length) return found.length === 1 ? found[0] : null;
+  }
+  return null;
 };
 // Her number for WhatsApp ("wa") or for a normal call ("call"): the one the agent assigned
 // to it, else the first there is. None yet (a WhatsApp name only): said to the agent, nothing is tried.
@@ -189,9 +196,9 @@ const PAGE_BUSY_MAX_MS = 3 * 60 * 1000;
 // By the phone on the USB cable when that is on, else by WhatsApp on this PC.
 // callback: asked from the « c'est l'heure de rappeler » window; sim: a normal call by the
 // phone's SIM card (phone on the USB cable only) instead of a WhatsApp call.
-async function alertCall(lead, { callback = false, sim = false } = {}) {
-  const from = callback ? "callback window" : "new prospect window";
-  const tag = callback ? { callback: true } : {};
+async function alertCall(lead, { callback = false, message = false, sim = false } = {}) {
+  const from = callback ? "callback window" : message ? "message window" : "new prospect window";
+  const tag = callback ? { callback: true } : message ? { wrote: true } : {};
   // Said at once: the phone needs several seconds before it rings, and her prospect's window can open meanwhile.
   pushEvent("alert-calling", lead, { usb: config.usbCalls === true, sim, ...tag });
   callAsked(lead);
@@ -379,7 +386,7 @@ function scanCallbacks() {
   Object.keys(marks).forEach((id) => { if (!open.has(id)) delete marks[id]; }); // closed callbacks: nothing to remember
 }
 // The sound as the settings page sees it (what the window plays stays here).
-const alertSound = () => { const { play, bravo, remind, ...shown } = Alert.soundInfo(state.alertSound); return shown; };
+const alertSound = () => { const { play, bravo, remind, message, ...shown } = Alert.soundInfo(state.alertSound); return shown; };
 // The windows speak the language the agent chose in the app's bar (one choice per account).
 const langOf = (agentId = activeAgentId()) => (state.langs && Object.hasOwn(state.langs, agentId) && state.langs[agentId] === "ar" ? "ar" : "fr");
 const inHerLanguage = (view) => (langOf() === "ar" ? DeskAr.view(view) : view);
@@ -388,6 +395,15 @@ const inHerLanguage = (view) => (langOf() === "ar" ? DeskAr.view(view) : view);
 function simOffer(lead) {
   const number = config.usbCalls === true ? Desk.phoneFor(lead, "call") : "";
   return { alt: Boolean(number), altPhone: number && number !== Desk.phoneFor(lead, "wa") ? Desk.phoneDisplay(number) : "" };
+}
+// Why no window may come now ("" : it may).
+async function agentBusy() {
+  if (ring) return "incoming call";
+  if (live) return "call running";
+  if (usbVoiceLead) return "voice message";
+  if (pageBusy.until > Date.now() && Date.now() - pageBusy.since < PAGE_BUSY_MAX_MS) return "a window of the app";
+  if (config.usbCalls === true) { try { if (await Adb.callRunning(homeDir())) return "call on the phone"; } catch { /* no phone: not on a call */ } }
+  return "";
 }
 const alerts = Alert.create({
   show: (view) => Alert.showWindow(inHerLanguage(view)),
@@ -399,18 +415,136 @@ const alerts = Alert.create({
   leadOf: (id) => deskLeads().find((lead) => lead.id === id) || null,
   fresh: neverContacted,
   describe: (lead) => ({ name: lead.name || "", phone: Desk.phoneDisplay(Desk.phoneFor(lead, "wa")), code: lead.adCode || "", message: lead.firstMessage || "", at: lead.firstReceivedAt || lead.createdAt || "", usb: config.usbCalls === true, open: path.join(__dirname, "open.vbs"), ...simOffer(lead) }),
-  busy: async () => {
-    if (ring) return "incoming call";
-    if (live) return "call running";
-    if (usbVoiceLead) return "voice message";
-    if (pageBusy.until > Date.now() && Date.now() - pageBusy.since < PAGE_BUSY_MAX_MS) return "a window of the app";
-    if (config.usbCalls === true) { try { if (await Adb.callRunning(homeDir())) return "call on the phone"; } catch { /* no phone: not on a call */ } }
-    return "";
-  },
+  busy: agentBusy,
   call: (lead, how) => alertCall(lead, { sim: how === "call:alt" && config.usbCalls === true }),
   callbacks: { enabled: () => callbackOn() && configured(), find: (taskId) => dueCallback(taskId), describe: callbackInfo, call: callbackCall, snooze: callbackSnooze, settle: callbackSettle },
   log,
 });
+
+// ---------- « Vous a réécrit sur WhatsApp » (lib/msgpop.js, msgpop.ps1) ----------
+// Somebody of the list comes back: a quiet day or more, an old discussion, an answer to the
+// intro. A small window in the corner says who it is; « Répondre » opens her conversation in
+// WhatsApp on this PC. The messages of a conversation under way only count in the list.
+const messageOn = () => config.messageAlert !== false;
+const STATUS_WORDS = { new: "Nouveau", no_answer: "Sans réponse", callback: "À rappeler", contacted: "En discussion", booked: "RDV", visited: "Venu, pas inscrit", registered: "Inscrit", not_interested: "Pas intéressé", other_city: "Autre ville", not_qualified: "Non qualifié", wrong_number: "Numéro incorrect" };
+const statusWord = (lead) => (lead.status === "contacted" ? Desk.talkLabel(state, lead) : STATUS_WORDS[lead.status]) || "";
+const messages = MsgPop.create({
+  show: (view) => MsgPop.showWindow(inHerLanguage(view)),
+  enabled: () => messageOn() && configured(),
+  sound: () => Alert.soundInfo(state.alertSound).message,
+  leadOf: (id) => deskLeads().find((lead) => lead.id === id) || null,
+  wanted: (lead) => Boolean(lead && lead.inbox && !lead.doNotContact && Desk.canSeeLead(lead, actor())), // (read meanwhile, or a colleague's: no window)
+  describe: (lead, note) => ({ name: lead.name || lead.waName || "", phone: Desk.phoneDisplay(Desk.phoneFor(lead, "wa")), number: Desk.phoneFor(lead, "wa"), status: statusWord(lead), formation: lead.formation || "",
+    message: lead.inbox?.text || "", intro: note?.intro === true, quietMs: note?.quietMs || 0, usb: config.usbCalls === true, open: path.join(__dirname, "open.vbs") }),
+  busy: async () => (alerts.status().showing ? "another window" : agentBusy()),
+  act: async (lead, answer) => {
+    if (answer === "call") { await alertCall(lead, { message: true, sim: callbackChannel(lead) === "sim" }); return; }
+    // WhatsApp was opened on her conversation (a prospect without a number: on WhatsApp alone, nothing is said of her).
+    if (answer === "reply" && Desk.phoneFor(lead, "wa")) { followAsked(lead); Desk.logTap(state, lead, "whatsapp", actor()); save(); }
+    pushEvent("message-open", lead, { how: answer });
+  },
+  log,
+});
+
+// ---------- WhatsApp on this PC, followed (lib/wawatch.js, wawatch.ps1) ----------
+// The prospect she writes to, calls or opens in WhatsApp itself comes to the top of the list, so
+// that the status is changed without looking for anybody. What she does on her phone counts too:
+// WhatsApp on this PC shows the same conversations. On unless switched off in the settings.
+// Only a time is kept, for the prospects of the list alone: it is neither a contact nor a result.
+const followOn = () => config.followChats !== false;
+const FOLLOW_START_MS = 20 * 1000 * WaWatch.PACE; // (the notifications that waited come first)
+const FOLLOW_TICK_MS = 2000 * WaWatch.PACE;
+const FOLLOW_SAYS = { none: "not open on this PC", wait: "starting", nolist: "no conversation list (starting, or logged out)", ok: "followed" };
+let follower = null;
+let followed = { state: "", count: 0 };
+function followSwitch() {
+  const wanted = Boolean(followOn() && configured() && (!process.env.CMCG_AGENT_HEADLESS || process.env.CMCG_AGENT_FAKE_WAWATCH));
+  if (wanted === Boolean(follower)) return;
+  if (follower) { follower.stop(); follower = null; } else follower = WaWatch.follow({ onLook: followLook, log });
+  followed = { state: "", count: 0, view: null, who: null, stamp: 0, memory: new Map(), open: null };
+}
+function followLook(look) {
+  const view = WaWatch.parse(look);
+  if (view.state !== followed.state) { log(`whatsapp: ${FOLLOW_SAYS[view.state] || view.state}`); changedAt = Date.now(); }
+  Object.assign(followed, { view, who: null, state: view.state, count: view.rows.length });
+  followTick();
+}
+// A name says less than a number: « Sara » may be a friend saved in the phone. So: the name WhatsApp shows for
+// this prospect (who writes without a number, or learned when the app opened the conversation by the number),
+// or a full name; never a first name alone.
+const chatNamesOf = (lead) => [lead.waName, state.waNames?.[lead.id], learnedName(lead), fold(lead.name).split(" ").filter((word) => word.length > 1).length > 1 ? lead.name : ""];
+// The app has just asked WhatsApp on this PC for a prospect's conversation, by the number: the name shown next,
+// when she stays on it, is the one that WhatsApp has for this prospect (a contact saved in the phone, under any
+// name). Believed at once when it has a word of the prospect's own name (« Nadia Bac+2 » for Nadia); any other one
+// when it is seen twice, for the number may have no WhatsApp, and she may have gone to somebody else.
+// It serves to recognise her: a call started by the app never relies on it (state.waNames does).
+const LEARN_MS = 30 * 1000;
+const nameWords = (name) => fold(name).split(/[^\p{L}]+/u).filter((word) => word.length > 2);
+const chatKey = (open) => (open ? open.phone || fold(open.name) : "");
+function followAsked(lead) { if (follower) followed.asked = { id: lead.id, at: Date.now(), before: chatKey(followed.view?.open), shown: "", since: 0 }; }
+function followLearn(view, now) {
+  const asked = followed.asked, shown = view.front ? chatKey(view.open) : "";
+  if (!asked) return false;
+  const lead = deskLeads().find((item) => item.id === asked.id);
+  if (!lead || now - asked.at > LEARN_MS) { followed.asked = null; return false; }
+  if (!shown) return false;
+  const there = shown === asked.before; // the conversation that was there already: hers, or the new one has not come
+  // She has gone to another one, or it is a number (WhatsApp has no name for this prospect): nothing to learn.
+  if ((asked.shown && asked.shown !== asked.before && asked.shown !== shown) || (view.open.phone && !there)) { followed.asked = null; return false; }
+  if (asked.shown !== shown) { asked.shown = shown; asked.since = now; }
+  const own = nameWords([lead.name, lead.waName].join(" "));
+  const alike = !view.open.phone && nameWords(view.open.name).some((word) => own.includes(word));
+  if ((there && !alike) || now - asked.since < WaWatch.OPEN_MS * (there ? 2 : 1)) return false;
+  followed.asked = null;
+  const had = state.chatNames?.[lead.id], again = Boolean(had) && fold(had.name) === shown;
+  if (again && had.sure) return false;
+  state.chatNames = { ...(state.chatNames || {}), [lead.id]: { name: view.open.name, sure: alike || again } };
+  followed.who = null;
+  return true;
+}
+// Whom each conversation is: looked up again when WhatsApp's list or the prospects changed.
+function followWho() {
+  if (followed.who && followed.stamp === changedAt) return followed.who;
+  const phones = new Map(), names = new Map();
+  for (const lead of deskLeads()) {
+    [lead.phone, lead.phone2].forEach((phone) => { if (phone && !phones.has(phone)) phones.set(phone, lead); });
+    // (two prospects of the same name: nobody can tell which one it is)
+    new Set(chatNamesOf(lead).map(fold).filter(Boolean)).forEach((name) => names.set(name, names.has(name) ? null : lead));
+  }
+  // (a prospect whom WhatsApp shows by the number is not also the contact of that name)
+  const numbered = new Set(followed.view.rows.map((row) => row.phone && phones.get(row.phone)).filter(Boolean));
+  const of = (chat) => { const lead = chat ? (chat.phone ? phones.get(chat.phone) : names.get(fold(chat.name))) : null; return lead && (chat.phone || !numbered.has(lead)) ? lead : null; };
+  followed.who = { rows: new Map(followed.view.rows.map((row) => [row, of(row)])), open: of(followed.view.open) };
+  followed.stamp = changedAt;
+  return followed.who;
+}
+const msIn = (value) => Date.parse(value || "") || 0;
+function followTick() {
+  const { view, memory } = followed;
+  if (!view || view.state !== "ok" || !configured()) return;
+  const now = Date.now();
+  let noted = followLearn(view, now);
+  const who = followWho();
+  const known = (row) => { const lead = who.rows.get(row); return lead ? { id: lead.id, last: msIn(Desk.lastExchange(lead).at), unreadSince: msIn(lead.inbox?.at) } : null; };
+  for (const one of WaWatch.changes(view.rows, known, memory, now)) {
+    const row = view.rows.find((item) => who.rows.get(item)?.id === one.id), lead = who.rows.get(row);
+    const at = new Date(one.at).toISOString();
+    if (one.what === "missed") { // (Windows did not bring its notification: the list says it all the same)
+      knownWrites(lead, { phone: row.phone, title: row.name, body: one.text, at });
+      if (lead.inbox) lead.inbox.count = Math.max(lead.inbox.count, row.unread);
+      noted = true;
+    } else noted = (one.what === "read" ? Desk.readInbox(lead) : Desk.noteChat(lead, { at, exchange: true })) || noted;
+  }
+  // The conversation she is on, WhatsApp being the window in front.
+  const lead = view.front ? who.open : null;
+  if (!lead) followed.open = null;
+  else {
+    if (followed.open?.id !== lead.id) followed.open = { id: lead.id, since: now, noted: 0 };
+    const stay = followed.open;
+    if (now - stay.since >= WaWatch.OPEN_MS && (!stay.noted || (now - stay.noted >= WaWatch.AGAIN_MS && view.idle < 60))) { stay.noted = now; noted = Desk.noteChat(lead) || noted; }
+  }
+  if (noted) save({ report: false });
+}
 
 // ---------- Calls that come in (phone on the USB cable) ----------
 // The app looks at the phone every two seconds. It rings: a window comes over everything, with
@@ -439,7 +573,6 @@ async function scanPhone() {
 const incomingOn = () => config.usbCalls === true && config.incomingAlert !== false;
 const RING_SCAN_MS = Math.max(100, Number(process.env.CMCG_AGENT_RING_SCAN_MS) || 2000); // (the variable: tests)
 const RING_OFF_MS = 10 * 1000; // no phone answers: looked at less often
-const RING_STATUS = { new: "Nouveau", no_answer: "Sans réponse", callback: "À rappeler", contacted: "En discussion", booked: "RDV", visited: "Venu, pas inscrit", registered: "Inscrit", not_interested: "Pas intéressé", other_city: "Autre ville", not_qualified: "Non qualifié", wrong_number: "Numéro incorrect" };
 let ring = null; // the call that rings or runs: { kind, number, title, leadId, startedAt, taken, refused, quiet, talk, window }
 let ringLooking = false;
 let ringNextAt = 0;
@@ -470,7 +603,7 @@ function ringStart(seen) {
   pushEvent("incoming", lead, { kind: call.kind, label: ringWho(call, lead), known: Boolean(lead) });
   call.window = alerts.ring({
     kind: call.kind, name: lead ? lead.name || "" : number ? "" : call.title, phone: lead ? Desk.phoneDisplay(number || Desk.phoneFor(lead, call.kind === "whatsapp" ? "wa" : "call")) : Desk.phoneDisplay(number),
-    status: lead ? (lead.status === "contacted" ? Desk.talkLabel(state, lead) : RING_STATUS[lead.status]) || "" : "", formation: lead ? lead.formation || "" : "", known: Boolean(lead), open: path.join(__dirname, "open.vbs"),
+    status: lead ? statusWord(lead) : "", formation: lead ? lead.formation || "" : "", known: Boolean(lead), open: path.join(__dirname, "open.vbs"),
   });
   call.window.answer.then((answer) => ringAnswer(call, answer)).catch((error) => log(`incoming: ${error.message}`));
 }
@@ -549,7 +682,7 @@ function openBar(call) {
 }
 function closeBar(call) { const bar = call.bar; call.bar = null; if (bar) bar.close(); }
 function liveStart(where, kind, lead) {
-  live = { where, kind, leadId: lead ? lead.id : "", label: lead ? lead.name || Desk.phoneLabel(lead) : "", startedAt: Date.now(), quiet: 0, hanging: false, bar: null, hidden: false, waiting: null };
+  live = { where, kind, incoming: Boolean(ring), leadId: lead ? lead.id : "", label: lead ? lead.name || Desk.phoneLabel(lead) : "", startedAt: Date.now(), quiet: 0, hanging: false, bar: null, hidden: false, waiting: null };
   log(`call: one runs (${where === "pc" ? "WhatsApp on this PC" : kind === "whatsapp" ? "WhatsApp on the phone" : "SIM"})`);
   openBar(live);
 }
@@ -559,7 +692,27 @@ function liveOver(call, hung = false) {
   closeBar(call);
   if (hung) liveQuietUntil = Date.now() + 5000;
   log(`call: over${hung ? " (hung up from the laptop)" : ""}`);
+  if (call.where === "phone" && call.kind === "sim" && !call.leadId && !call.incoming) dialledCall(call).catch((error) => log(`call: ${error.message}`));
   if (call.waiting) call.waiting({ ok: hung, message: hung ? "" : "L'appel était déjà terminé." });
+}
+// A normal call she dialled on the phone itself: the phone's own list of calls says whom she called.
+// A prospect of the list: at the top, « résultat à noter », and the status window waits for her.
+async function dialledCall(call) {
+  for (const pause of [RING_SCAN_MS * 0.6, RING_SCAN_MS * 1.5]) { // (the phone writes the call a moment after its end)
+    await new Promise((done) => setTimeout(done, pause));
+    const last = await Adb.lastCall(homeDir());
+    if (!last) { log("call: made on the phone; its list of calls cannot be read"); return; }
+    if (last.kind !== "out" || last.agoMs > Date.now() - call.startedAt + 20 * 1000) continue;
+    const check = Desk.phoneCheck(last.number);
+    const found = check.error ? null : leadByPhone(check.phone);
+    const lead = found && Desk.canSeeLead(found, actor()) ? found : null; // (a colleague's: nothing is written in her name)
+    log(`call: made on the phone (${lead ? "to a prospect of the list" : "to nobody of the list"})`);
+    if (!lead) return;
+    Desk.logTap(state, lead, "dialled", actor());
+    save();
+    pushEvent("call-dialled", lead);
+    return;
+  }
 }
 // What the window says: she hangs up (phone), or what it did itself (WhatsApp on this PC).
 function barSays(call, word) {
@@ -647,6 +800,29 @@ function ringSeen(seen) {
 }
 
 // ---------- WhatsApp listener ----------
+// Somebody of the list writes. Every message is saved: she comes to the top of the list, with
+// the number of messages nobody has opened. The events and the windows are for a prospect who
+// comes back (lib/desk recordRecontact), not for each line of a conversation under way.
+function knownWrites(lead, message) {
+  const before = Date.parse(Desk.lastExchange(lead).at || "") || 0;
+  const coded = Desk.setAdCode(state, lead, Capture.extractCode(message.body, codes()), actor(), { capture: "listener" });
+  const result = Desk.recordRecontact(state, lead, { at: message.at, message: message.body, capture: "listener" }, actor());
+  if (result.recorded || coded || result.heard) save({ report: Boolean(result.recorded || coded) });
+  if (result.fresh) { // an old discussion who writes now: a new prospect, with its window
+    const numbered = Boolean(Desk.phoneFor(lead, "wa"));
+    pushEvent("new", lead, { code: lead.adCode || "", ...(numbered ? {} : { noNumber: true }) });
+    hear(message, numbered ? "new" : "new-name", lead);
+    if (numbered) alerts.offer(lead.id);
+    log("listener: an old discussion writes again: a new prospect");
+    return;
+  }
+  if (result.recorded) {
+    const at = Date.parse(message.at) || Date.now();
+    const shown = messages.offer(lead.id, { intro: Boolean(lead.introReplyAt && lead.introReplyAt === lead.lastRecontactAt), quietMs: before ? at - before : 0 });
+    pushEvent("recontact", lead, { window: shown });
+  }
+  hear(message, result.recorded ? "recontact" : "known", lead);
+}
 const listener = new Listener({
   appPattern: process.env.CMCG_AGENT_TEST_APP ? new RegExp(process.env.CMCG_AGENT_TEST_APP, "i") : null,
   getCursor: () => state.listener.cursor || null,
@@ -656,21 +832,7 @@ const listener = new Listener({
     if (!configured()) return;
     if (message.phone) {
       const existing = leadByPhone(message.phone);
-      if (existing) {
-        const coded = Desk.setAdCode(state, existing, Capture.extractCode(message.body, codes()), actor(), { capture: "listener" });
-        const result = Desk.recordRecontact(state, existing, { at: message.at, message: message.body, capture: "listener" }, actor());
-        if (result.recorded || coded) save();
-        if (result.fresh) { // an old discussion who writes now: a new prospect, with its window
-          pushEvent("new", existing, { code: existing.adCode || "" });
-          hear(message, "new", existing);
-          alerts.offer(existing.id);
-          log("listener: an old discussion writes again: a new prospect");
-          return;
-        }
-        if (result.recorded) pushEvent("recontact", existing);
-        hear(message, result.recorded ? "recontact" : "known", existing);
-        return;
-      }
+      if (existing) { knownWrites(existing, message); return; }
       const result = Desk.createProspect(state, {
         phone: message.phone, channel: "WhatsApp", adCode: Capture.extractCode(message.body, codes()),
         receivedAt: message.at, firstMessage: message.body, capture: "listener", clientRef: `wa:${message.phone}`,
@@ -685,22 +847,7 @@ const listener = new Listener({
     // Saved contact (a name in the title, no number): only an exact match with one
     // prospect. Otherwise it is listed so the agent can add it with its number.
     const byName = leadByName(message.title);
-    if (byName) {
-      const coded = Desk.setAdCode(state, byName, Capture.extractCode(message.body, codes()), actor(), { capture: "listener" });
-      const result = Desk.recordRecontact(state, byName, { at: message.at, message: message.body, capture: "listener" }, actor());
-      if (result.recorded || coded) save();
-      if (result.fresh) { // an old discussion who writes now: a new prospect
-        const numbered = Boolean(Desk.phoneFor(byName, "wa"));
-        pushEvent("new", byName, { code: byName.adCode || "", ...(numbered ? {} : { noNumber: true }) });
-        hear(message, numbered ? "new" : "new-name", byName);
-        if (numbered) alerts.offer(byName.id);
-        log("listener: an old discussion writes again: a new prospect");
-        return;
-      }
-      if (result.recorded) pushEvent("recontact", byName);
-      hear(message, result.recorded ? "recontact" : "known", byName);
-      return;
-    }
+    if (byName) { knownWrites(byName, message); return; }
     // A name, no number, and nobody of that name in the list: someone who writes without
     // showing her number (a WhatsApp user name), or a contact saved in the phone. She becomes
     // a prospect under that name; the agent asks for the number and types it in « Téléphone ».
@@ -1130,6 +1277,12 @@ async function handleDesk(req, res, url, session) {
       save({ report: false });
       return send(res, 200, { ok: true });
     }
+    // « Marquer comme lu » : the messages she saw on the page (at: the last one it showed; a newer one stays unread).
+    if (sub === "/read") {
+      const read = (Array.isArray(body.items) ? body.items : []).slice(0, 500).filter((item) => { const lead = mine(item?.id, who); return lead && Desk.readInbox(lead, String(item.at || "").slice(0, 40)); }).length;
+      if (read) save({ report: false });
+      return send(res, 200, { ok: true, read });
+    }
     const leadMatch = sub.match(/^\/leads\/([\w-]{1,80})(?:\/(action|interest|tap))?$/);
     if (leadMatch) {
       const lead = Desk.leadForActor(state, leadMatch[1], who);
@@ -1140,6 +1293,7 @@ async function handleDesk(req, res, url, session) {
       else if (method === "POST" && kind === "interest") result = Desk.addInterest(state, lead, body, who);
       else if (method === "POST" && kind === "tap") result = Desk.logTap(state, lead, String(body.channel || ""), who, { template: String(body.template || ""), label: String(body.label || "") });
       if (!result) return send(res, 404, { error: "Route inconnue" });
+      if (kind === "tap" && body.pc === true && body.channel === "whatsapp" && Desk.phoneFor(lead, "wa")) followAsked(lead); // (opened on this PC, not on the phone)
       save();
       return send(res, 200, { ...view(result.joined ? result.lead : lead), info: result.info || "", suggestion: result.suggestion || null, fitCheck: result.fit || null, changed: result.changed || [], ...(result.joined ? { removedId: result.removedId } : {}) });
     }
@@ -1204,7 +1358,8 @@ async function handleAgent(req, res, url, session) {
       usbCalls: config.usbCalls === true,
       phone: config.usbCalls === true ? phoneState : "", // "ready" | "none" | "unauthorized" | "several" ("" : not looked at yet, or PC mode)
       usbMessages: config.usbMessages !== false, // with the phone on: messages leave through it too, unless switched back to WhatsApp on this PC
-      alert: { on: alertOn(), ...alerts.status(), sound: alertSound(), stats: alertStats(), ranking: alertBoard(), callback: { on: callbackOn() }, incoming: { on: config.incomingAlert !== false, ringing: Boolean(ring) } },
+      alert: { on: alertOn(), ...alerts.status(), sound: alertSound(), stats: alertStats(), ranking: alertBoard(), callback: { on: callbackOn() }, incoming: { on: config.incomingAlert !== false, ringing: Boolean(ring) }, message: { on: messageOn() } },
+      follow: { on: followOn(), state: followed.state, count: followed.count },
     });
   }
   if (method === "GET" && pathName === "/api/agent/report-preview") {
@@ -1447,6 +1602,28 @@ async function handleAgent(req, res, url, session) {
     changedAt = Date.now();
     log(`callback window: ${callbackOn() ? "on" : "off"}`);
     return send(res, 200, { on: callbackOn() });
+  }
+  // « Vous a réécrit » : on or off for this PC, and a try of the window (nothing is opened, nobody is called).
+  if (method === "POST" && pathName === "/api/agent/alert/message") {
+    config.messageAlert = body.on === true;
+    store.writeConfig(config);
+    changedAt = Date.now();
+    log(`message window: ${messageOn() ? "on" : "off"}`);
+    return send(res, 200, { on: messageOn() });
+  }
+  if (method === "POST" && pathName === "/api/agent/alert/message/test") {
+    const answer = await messages.test({ name: "Prospect d'essai", phone: "06 00 00 00 00", number: "212600000000", status: "Intéressé", formation: "", message: "Bonjour, je suis toujours intéressé. Vous avez encore une place ?", quietMs: 12 * 24 * 3600 * 1000 });
+    log(`message window: test (${answer})`);
+    return send(res, 200, { answer });
+  }
+  // WhatsApp on this PC followed, or not.
+  if (method === "POST" && pathName === "/api/agent/follow") {
+    config.followChats = body.on === true;
+    store.writeConfig(config);
+    changedAt = Date.now();
+    log(`whatsapp: following ${followOn() ? "on" : "off"}`);
+    followSwitch();
+    return send(res, 200, { on: followOn() });
   }
   // « Appel entrant » : on or off for this PC (it needs the phone on the USB cable), and a try of the window (nothing is answered).
   if (method === "POST" && pathName === "/api/agent/alert/incoming") {
@@ -1812,6 +1989,9 @@ server.listen(PORT, HOST, () => {
   setInterval(() => { sendRanking().catch(() => {}); }, RANKING_EVERY_MS).unref();
   setTimeout(() => { scanCallbacks(); setInterval(scanCallbacks, CALLBACK_SCAN_MS).unref(); }, CALLBACK_START_MS).unref();
   setInterval(() => { scanRing().catch(() => {}); }, RING_SCAN_MS).unref();
+  // (looked at again: the app may be connected to the CRM later, or switched)
+  setTimeout(() => { followSwitch(); setInterval(followSwitch, 15 * 1000).unref(); setInterval(followTick, FOLLOW_TICK_MS).unref(); }, FOLLOW_START_MS).unref();
+  process.on("exit", () => { if (follower) follower.stop(); });
   scanPhone();
   setInterval(() => { scanPhone(); }, PHONE_SCAN_MS).unref();
   setInterval(() => { refreshConfig().catch(() => {}); }, 60 * 60 * 1000).unref();

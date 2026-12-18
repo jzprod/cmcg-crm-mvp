@@ -430,7 +430,7 @@ function startProcess(script, env, readyText) {
   const sandbox = env.CMCG_AGENT_HOME ? {
     CMCG_AGENT_EXPORT_DIR: path.join(env.CMCG_AGENT_HOME, "exports"), CMCG_AGENT_HEADLESS: "1",
     CMCG_AGENT_FAKE_ALERT: off("alert"), CMCG_AGENT_FAKE_WACALL: off("wacall"), CMCG_AGENT_FAKE_WASEND: off("wasend"),
-    CMCG_AGENT_FAKE_WAREAD: off("waread"), CMCG_AGENT_FAKE_CLIPBOARD: off("clipboard"),
+    CMCG_AGENT_FAKE_WAREAD: off("waread"), CMCG_AGENT_FAKE_CLIPBOARD: off("clipboard"), CMCG_AGENT_FAKE_WAWATCH: off("wawatch"),
   } : {};
   const child = spawn(process.execPath, ["--no-warnings", script], { env: { ...process.env, ...sandbox, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   return new Promise((resolve, reject) => {
@@ -835,6 +835,12 @@ test("Sync batches: only what changed since the last sync, with reminders, RDV a
   assert.ok(parts[1].appointments.some((appt) => appt.id === "rdv_0123456789abcdef"));
   assert.deepEqual(Sync.batches(state, { since: "2026-12-14T12:00:00.000Z" }), [], "nothing changed: nothing sent");
   assert.equal(Sync.batches(state, { maxBytes: 10 }).length, 3, "a request never grows too big");
+  // In touch again without an edit (a message from her, her discussion opened): the copy follows, without her words.
+  Object.assign(made[0], { movedAt: "2026-12-14T12:30:00.000Z", lastInAt: "2026-12-14T12:30:00.000Z", inbox: { count: 2, at: "2026-12-14T12:30:00.000Z", text: "Je peux passer demain ?" } });
+  const [moved] = Sync.batches(state, { since: "2026-12-14T12:00:00.000Z" });
+  assert.deepEqual(moved.leads.map((lead) => [lead.id, lead.inbox]), [[made[0].id, { count: 2, at: "2026-12-14T12:30:00.000Z" }]]);
+  assert.equal(made[0].inbox.text, "Je peux passer demain ?", "they stay on the laptop");
+  delete made[0].movedAt;
   // An import undone on the laptop: the people it added are listed for the CRM.
   const imported = Desk.importWhatsAppList(state, { kind: "old_rdv", label: "RDV", rows: [{ phone: "0622000001", name: "Ancien RDV" }] }, souad);
   const gone = state.crmLeads.find((lead) => lead.imported?.batchId === imported.batchId);
@@ -1960,6 +1966,211 @@ test("Incoming calls: the phone rings and the window shows who; taken, the call 
   quiet();
   assert.equal(shown().length, 5, "no window");
   assert.equal(calls(karim.id).length, 3, "nothing written");
+});
+
+// Prospects known for days, as the app keeps them: name, number, days since anything happened, what was noted.
+function knownFor(people) {
+  const me = { role: "sales", agentId: "ag_s", by: "Souad" };
+  const state = Desk.normalizeDesk({ agents: [{ id: "ag_s", name: "Souad", active: true }], programs: [], crmLeads: [], students: [], payments: [], outcomes: [], campaigns: [], adSets: [], creatives: [], dailyLogs: [], settings: { desk: { enabled: true } } });
+  const ids = {};
+  for (const [name, phone, days, action, extra] of people) {
+    const { lead } = Desk.createProspect(state, { phone, name, channel: "WhatsApp" }, me);
+    if (action) Desk.applyAction(state, lead, { action, ...extra }, me);
+    const iso = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    for (const key of ["createdAt", "statusAt", "firstReceivedAt", "assignedAt", "updatedAt", "lastCallAt", "lastContactAt", "lastTapAt", "lastWhatsappAt"]) if (lead[key]) lead[key] = iso;
+    if (lead.outcome) lead.outcome.at = iso;
+    (lead.history || []).forEach((item) => { item.at = iso; });
+    ids[name] = lead.id;
+  }
+  return { state: { ...state, deskTasks: [], meta: { createdAt: new Date().toISOString() } }, ids };
+}
+// The laptop app with these prospects and everything around it pretended.
+async function laptopWith(t, people, env = {}, config = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmcg-laptop-"));
+  const home = path.join(dir, "home");
+  fs.mkdirSync(path.join(home, "data"), { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ crmUrl: "http://127.0.0.1:9", key: "cmcg_test", agent: { id: "ag_s", name: "Souad" }, codes: [], programs: [], desk: {}, reportEveryMinutes: 60, usbCalls: true, ...config }));
+  const { state, ids } = knownFor(people);
+  fs.writeFileSync(path.join(home, "data", "agent-data.json"), JSON.stringify(state));
+  const file = (name) => path.join(dir, `${name}.txt`);
+  const wpn = path.join(dir, "wpn.db");
+  const toasts = fakeNotificationDb(wpn);
+  const port = await freePort();
+  const child = await startProcess(path.join(__dirname, "..", "agent-app", "server.js"), {
+    CMCG_AGENT_HOME: home, CMCG_AGENT_PORT: String(port), CMCG_AGENT_WPN_DB: wpn, CMCG_AGENT_TEST_APP: "", CMCG_AGENT_MEDIA_DIR: path.join(dir, "media"),
+    CMCG_AGENT_FAKE_ALERT: file("windows"), CMCG_AGENT_FAKE_ADB: file("adb"), CMCG_AGENT_FAKE_ADB_DONE: "1", CMCG_AGENT_FAKE_WAWATCH: file("wawatch"), CMCG_AGENT_RING_SCAN_MS: "120", ...env,
+  }, "CMCG Agent");
+  let said = "";
+  child.stdout.on("data", (chunk) => { said += chunk; });
+  t.after(() => { child.kill(); toasts.db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const app = `http://127.0.0.1:${port}`;
+  const init = await json(`${app}/api/auth/admin-init`, { method: "POST", headers: { "X-CMCG-Desk": "1" }, body: { password: "admin-pass-1" } });
+  assert.equal(init.status, 200, init.data.error);
+  const LOCAL = { "X-CMCG-Desk": "1", Cookie: init.cookie };
+  const post = (route, body) => json(`${app}${route}`, { method: "POST", headers: LOCAL, body });
+  const list = async () => (await json(`${app}/api/desk/data`, { headers: LOCAL })).data.leads;
+  return {
+    app, ids, file, home, post, list, log: () => said, writes: (title, body, at = Date.now()) => toasts.add(1, toastXml(title, body), at),
+    lead: async (name) => (await list()).find((item) => item.id === ids[name]),
+    kept: (name) => { try { return JSON.parse(fs.readFileSync(path.join(home, "data", "agent-data.json"), "utf8")).crmLeads.find((item) => item.id === ids[name]); } catch { return null; } },
+    status: async () => (await json(`${app}/api/agent/status`, { headers: LOCAL })).data,
+    windows: (theme) => { try { return fs.readFileSync(file("windows"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((view) => view.theme === theme); } catch { return []; } },
+    asked: () => { try { return fs.readFileSync(file("adb"), "utf8"); } catch { return ""; } },
+  };
+}
+
+test("Messages: an old prospect who writes comes to the top with a window in the corner; a conversation under way only counts; read here or there, the count goes", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const pc = await laptopWith(t, [["Hiba", "0612340001", 12, "interested"], ["Omar", "0612340006", 5, "not_interested", { reason: "prix" }], ["Karim", "0612340002", 0.1, "thinking"], ["Lina", "0612340007", 9, "no_answer"]]);
+  const events = async (type) => (await pc.status()).events.filter((event) => event.type === type);
+  const last = (one) => one.last.kind;
+  assert.deepEqual((await pc.status()).alert.message, { on: true }, "on unless switched off");
+
+  // 1. Hiba, quiet for 12 days. « Répondre » in the window: WhatsApp is open on her conversation, her message is read.
+  fs.writeFileSync(`${pc.file("windows")}.message`, "reply");
+  pc.writes("+212 6 12 34 00 01", "Salam, vous avez encore une place ?");
+  assert.ok(await waitFor(() => pc.windows("message").length === 1, 8000), "the window");
+  const [view] = pc.windows("message");
+  assert.deepEqual([view.badge, view.name, view.sub, view.quote, view.chat], ["VOUS A RÉÉCRIT SUR WHATSAPP", "Hiba", "06 12 34 00 01 · Intéressé · dernier échange il y a 12 j", "« Salam, vous avez encore une place ? »", "whatsapp://send?phone=212612340001"]);
+  assert.ok(await waitFor(async () => (await events("message-open")).length === 1, 8000), "the page opens her status window");
+  const hiba = await pc.lead("Hiba");
+  assert.deepEqual([hiba.inbox, last(hiba), hiba.status, (await events("message-open"))[0].how, (await events("recontact"))[0].window], [null, "wa", "contacted", "reply", true]);
+  assert.equal(hiba.callAttempts, 1, "opened in WhatsApp: only the attempt noted 12 days ago, no other");
+
+  // 2. Karim, whose conversation is under way: counted, at the top, no window.
+  pc.writes("+212 6 12 34 00 02", "C'est combien ?");
+  pc.writes("+212 6 12 34 00 02", "Par mois", Date.now() + 1);
+  assert.ok(await waitFor(async () => (await pc.lead("Karim")).inbox?.count === 2, 8000), "two messages nobody has opened");
+  const karim = await pc.lead("Karim");
+  assert.deepEqual([karim.inbox.text, last(karim), pc.windows("message").length, (await events("recontact")).length], ["Par mois", "in", 1, 1]);
+  // Read in the app: only what was on the screen (an older time leaves the newer message).
+  assert.equal((await pc.post("/api/desk/read", { items: [{ id: pc.ids.Karim, at: new Date(Date.parse(karim.inbox.at) - 1000).toISOString() }] })).data.read, 0);
+  assert.equal((await pc.lead("Karim")).inbox.count, 2);
+  assert.equal((await pc.post("/api/desk/read", { items: [{ id: pc.ids.Karim, at: karim.inbox.at }, { id: "lea_nobody", at: karim.inbox.at }] })).data.read, 1);
+  assert.equal((await pc.lead("Karim")).inbox, null);
+
+  // 3. Omar was « Pas intéressé », out of the list: back among the others. « Appeler » in the window: the phone calls him.
+  fs.writeFileSync(`${pc.file("windows")}.message`, "call");
+  pc.writes("+212 6 12 34 00 06", "Finalement je veux m'inscrire");
+  assert.ok(await waitFor(() => /212612340006|0612340006/.test(pc.asked()), 8000), "the phone calls him");
+  const omar = await pc.lead("Omar");
+  assert.deepEqual([omar.status, omar.back], ["not_interested", true], "his status is hers to change");
+  assert.equal(pc.windows("message").length, 2);
+
+  // 4. Switched off in the settings: no window, the list says it all the same. The test of the window opens nothing.
+  assert.deepEqual((await pc.post("/api/agent/alert/message", { on: false })).data, { on: false });
+  pc.writes("+212 6 12 34 00 07", "Bonjour");
+  assert.ok(await waitFor(async () => (await pc.lead("Lina")).inbox?.count === 1, 8000));
+  assert.deepEqual([pc.windows("message").length, (await events("recontact")).pop().window], [2, false]);
+  assert.deepEqual((await pc.post("/api/agent/alert/message", { on: true })).data, { on: true });
+  fs.writeFileSync(`${pc.file("windows")}.message`, "later");
+  assert.equal((await pc.post("/api/agent/alert/message/test", {})).data.answer, "later");
+  assert.equal(pc.windows("message").pop().badge, "ESSAI : RIEN NE PART");
+});
+
+test("WhatsApp followed: who was written to, called or opened there, or on the phone, comes to the top, without anything in the history", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const pc = await laptopWith(t, [["Hiba", "0612340001", 12, "interested"], ["Omar Benali", "0612340006", 5, "not_interested", { reason: "prix" }], ["Karim", "0612340002", 2, "thinking"], ["Lina Ziani", "0612340007", 9, "no_answer"], ["Sara Naciri", "0612340008", 3, "bv"], ["Sara  Naciri", "0612340009", 3, "bv"], ["Nadia", "0612340010", 4, "bv"]],
+    { CMCG_AGENT_FOLLOW_PACE: "0.05", CMCG_AGENT_HEADLESS: "1" });
+  const hm = (ms) => `${String(new Date(ms).getHours()).padStart(2, "0")}:${String(new Date(ms).getMinutes()).padStart(2, "0")}`;
+  const row = (name, at, { unread = 0, text = "ok" } = {}, y = 0) => ({ y, h: 108, n: [["D", `${name} ${at}`, 206, y + 25, 500, 28], ["T", name, 206, y + 25, 137, 28], ["T", typeof at === "number" ? hm(at) : at, 655, y + 25, 51, 28], ["T", text, 206, y + 53, 100, 28], ...(unread ? [["T", String(unread), 684, y + 53, 13, 28]] : [])] });
+  const shows = (rows, { open = "", front = 0, state = "ok" } = {}) => fs.writeFileSync(pc.file("wawatch"), JSON.stringify({ i: 0, s: state, f: front, h: open ? [["B", `Profil ${open}`, 700, 86, 900, 74], ["T", open, 800, 95, 100, 28], ["B", "Menu", 1800, 90, 40, 40]] : [], r: rows }));
+  // (as the page does it: the last in touch first, without those who are out of the work list)
+  const order = async () => (await pc.list()).filter((lead) => !lead.lost || lead.back).sort((a, b) => Date.parse(b.last.at) - Date.parse(a.last.at)).map((lead) => lead.name);
+  const before = { history: pc.kept("Hiba").history.length, rev: pc.kept("Hiba").rev };
+  assert.deepEqual((await order())[0], "Karim");
+
+  // 1. A message sent from the phone to Hiba a moment ago: WhatsApp's list says so.
+  shows([row("+212 6 12-34-00-01", Date.now()), row("Karim", "Hier"), row("Maman", Date.now())]);
+  assert.ok(await waitFor(async () => (await order())[0] === "Hiba", 8000), "at the top");
+  const hiba = await pc.lead("Hiba");
+  assert.deepEqual([hiba.last.kind, hiba.status, hiba.callAttempts], ["wa", "contacted", 1], "(the attempt noted 12 days ago)");
+  assert.deepEqual([pc.kept("Hiba").history.length, pc.kept("Hiba").rev], [before.history, before.rev], "nothing in the history, and a status being noted is not refused");
+  assert.deepEqual((await pc.status()).follow, { on: true, state: "ok", count: 3 });
+
+  // 2. Omar (« Pas intéressé », out of the list): his conversation is open in WhatsApp, the window in front, and she stays on it.
+  shows([row("+212 6 12-34-00-01", Date.now())], { open: "Omar Benali", front: 1 });
+  assert.ok(await waitFor(async () => (await order())[0] === "Omar Benali", 8000), "back, and at the top");
+  assert.deepEqual([(await pc.lead("Omar Benali")).last.kind, (await pc.lead("Omar Benali")).status], ["chat", "not_interested"]);
+  // Two prospects of the same name: nobody can tell which one it is, neither moves. A first name alone may be a
+  // friend's: Karim does not move. Behind another window: Lina's conversation is not opened now.
+  shows([row("Sara Naciri", Date.now()), row("Karim", Date.now(), { unread: 1, text: "On se voit ce soir ?" })], { open: "Lina Ziani", front: 0 });
+  await new Promise((done) => setTimeout(done, 1200));
+  const days = async (name) => Math.round((Date.now() - Date.parse((await pc.lead(name)).last.at)) / (24 * 3600 * 1000));
+  assert.deepEqual([await days("Sara Naciri"), await days("Karim"), (await pc.lead("Karim")).inbox, await days("Lina Ziani"), await days("Omar Benali")], [3, 2, null, 9, 0]);
+  // Nadia is saved in the phone under another name. Opened once from the app, by the number: that name is hers.
+  const learned = () => { try { return JSON.parse(fs.readFileSync(path.join(pc.home, "data", "agent-data.json"), "utf8")).chatNames || {}; } catch { return {}; } };
+  const tap = async (name, more = { pc: true }) => assert.equal((await pc.post(`/api/desk/leads/${pc.ids[name]}/tap`, { channel: "whatsapp", ...more })).status, 200);
+  await tap("Nadia");
+  shows([row("Nadia Bac+2 soir", "Hier"), row("Maman", Date.now())], { open: "Nadia Bac+2 soir", front: 1 });
+  assert.ok(await waitFor(() => learned()[pc.ids.Nadia]?.sure, 8000), "learned: it has her name in it");
+  assert.equal(learned()[pc.ids.Nadia].name, "Nadia Bac+2 soir");
+  assert.ok(await waitFor(async () => (await pc.lead("Nadia")).last.kind === "chat", 8000), "and from then on her conversation is known by that name");
+  const people = (await pc.list()).length;
+  pc.writes("Nadia Bac+2 soir", "Merci beaucoup");
+  assert.ok(await waitFor(async () => (await pc.lead("Nadia")).inbox?.text === "Merci beaucoup", 8000), "her notification too");
+  assert.equal((await pc.list()).length, people, "and no second prospect of that name");
+  // A name that has nothing of his (his number may have no WhatsApp, and she went to somebody else): not believed the first time.
+  await tap("Karim");
+  shows([row("Compta du soir", Date.now())], { open: "Compta du soir", front: 1 });
+  assert.ok(await waitFor(() => learned()[pc.ids.Karim], 8000), "seen once");
+  await new Promise((done) => setTimeout(done, 700));
+  assert.deepEqual([learned()[pc.ids.Karim].sure, (await pc.lead("Karim")).last.kind], [false, "wa"], "(« wa »: the button itself)");
+  shows([row("Maman", Date.now())], { open: "Maman", front: 1 });
+  assert.ok(await waitFor(async () => (await pc.status()).follow.count === 1, 8000));
+  await new Promise((done) => setTimeout(done, 400));
+  await tap("Karim");
+  shows([row("Compta du soir", Date.now())], { open: "Compta du soir", front: 1 });
+  assert.ok(await waitFor(() => learned()[pc.ids.Karim].sure, 8000), "seen twice");
+  assert.ok(await waitFor(async () => (await pc.lead("Karim")).last.kind === "chat", 8000), "known from then on");
+  // Opened on the phone, or a conversation that was there already and is somebody else's: nothing is learned.
+  await tap("Hiba", {});
+  shows([row("Maman", Date.now())], { open: "Maman", front: 1 });
+  await new Promise((done) => setTimeout(done, 700));
+  await tap("Hiba");
+  await new Promise((done) => setTimeout(done, 900));
+  assert.deepEqual(Object.keys(learned()).sort(), [pc.ids.Nadia, pc.ids.Karim].sort());
+
+  // 3. Lina writes and Windows shows no notification: the unread mark of WhatsApp's list says it, with her words.
+  const shownBefore = pc.windows("message").length;
+  shows([row("Lina Ziani", Date.now(), { unread: 2, text: "Bonjour, je suis intéressée" })]);
+  assert.ok(await waitFor(async () => (await pc.lead("Lina Ziani")).inbox, 8000), "her message");
+  assert.deepEqual([(await pc.lead("Lina Ziani")).inbox.count, (await pc.lead("Lina Ziani")).inbox.text], [2, "Bonjour, je suis intéressée"]);
+  assert.ok(await waitFor(() => pc.windows("message").length === shownBefore + 1, 8000), "the window in the corner: quiet for 9 days");
+  // She reads it on her phone: the mark goes there, and the count here.
+  shows([row("Lina Ziani", Date.now())]);
+  assert.ok(await waitFor(async () => !(await pc.lead("Lina Ziani")).inbox, 8000), "read");
+
+  // 4. WhatsApp closed, then the follower switched off: said in the settings.
+  shows([], { state: "none" });
+  assert.ok(await waitFor(async () => (await pc.status()).follow.state === "none", 8000));
+  assert.deepEqual((await pc.post("/api/agent/follow", { on: false })).data, { on: false });
+  const lina = (await pc.lead("Lina Ziani")).last.at;
+  shows([row("Sara", Date.now())], { open: "Lina Ziani", front: 1 });
+  await new Promise((done) => setTimeout(done, 700));
+  assert.deepEqual([(await pc.lead("Lina Ziani")).last.at, (await pc.status()).follow], [lina, { on: false, state: "", count: 0 }]);
+  assert.match(pc.log(), /whatsapp: followed/);
+  assert.doesNotMatch(pc.log(), /Maman|Hiba|Lina|Nadia|Karim|Compta|Merci|intéressée|0612340001|212612340001/, "no name, no number and no word in the log");
+});
+
+test("A normal call dialled on the phone itself: the phone's own list says whom; the prospect is at the top, its result to note", { skip: !sqlite && "node:sqlite unavailable" }, async (t) => {
+  const pc = await laptopWith(t, [["Hiba", "0612340001", 12, "interested"], ["Karim", "0612340002", 1, "thinking"]]);
+  const runs = (state) => fs.writeFileSync(`${pc.file("adb")}.ring`, `    mCallState=${state}\n    mCallIncomingNumber=\n==\n==\n`);
+  const says = (number, { type = 2, agoMs = 1000 } = {}) => { const now = Date.now(); fs.writeFileSync(`${pc.file("adb")}.calls`, `${Math.floor(now / 1000)}\nRow: 0 number=${number}, type=${type}, date=${now - agoMs}, duration=12\n`); };
+  const call = async (number, how) => { runs(2); assert.ok(await waitFor(() => pc.windows("live").length > seen, 8000), "the window of a call that runs"); seen = pc.windows("live").length; says(number, how); runs(0); };
+  let seen = 0;
+  await call("+212612340001");
+  assert.ok(await waitFor(() => pc.kept("Hiba").history.some((item) => item.via === "dialled"), 8000), "found in the phone's list of calls");
+  const hiba = await pc.lead("Hiba");
+  assert.deepEqual([hiba.last.kind, hiba.status, hiba.callAttempts], ["call", "contacted", 1], "a call without a result yet: not counted as an attempt");
+  const told = (await pc.status()).events.filter((event) => event.type === "call-dialled");
+  assert.deepEqual([told.length, told[0].leadId], [1, pc.ids.Hiba], "the page opens her status window");
+  // Somebody who is not a prospect, then an old call of the list: nothing is written.
+  const taps = () => ["Hiba", "Karim"].map((name) => pc.kept(name).history.filter((item) => item.type === "tap").length);
+  await call("0600000009");
+  assert.ok(await waitFor(() => /made on the phone \(to nobody of the list\)/.test(pc.log()), 8000));
+  await call("+212612340002", { agoMs: 10 * 60 * 1000 });
+  await new Promise((done) => setTimeout(done, 700));
+  assert.deepEqual(taps(), [1, 0]);
+  assert.equal((await pc.list()).length, 2, "nobody is added");
 });
 
 test("laptop app: Téléphone or PC from the bar, and a phone that is unplugged then back", async (t) => {

@@ -12,7 +12,7 @@
 - se protège par un **nom d'utilisateur et un mot de passe** pour chaque agente ; l'administrateur ouvre tous les comptes du PC avec le compte **admin** ;
 - envoie au CRM, toutes les 10 minutes, une **copie de chaque prospect** (statut, notes, rappels, RDV, historique) et, toutes les 5 minutes, les **chiffres** du jour par code pub.
 
-> **Confidentialité.** Les prospects se travaillent **sur le PC de l'agente**. Le CRM en garde une copie que l'administrateur consulte **sans pouvoir la modifier**. Ne partent jamais au CRM : les mots de passe, les captures d'écran, les fichiers du centre et le texte des messages envoyés par l'application. Dans l'application, la pastille « CRM synchronisé » montre ce qui part.
+> **Confidentialité.** Les prospects se travaillent **sur le PC de l'agente**. Le CRM en garde une copie que l'administrateur consulte **sans pouvoir la modifier**. Ne partent jamais au CRM : les mots de passe, les captures d'écran, les fichiers du centre et le texte des messages envoyés par l'application et les mots des messages non lus (le CRM en reçoit le nombre et l'heure). Dans l'application, la pastille « CRM synchronisé » montre ce qui part.
 
 ---
 
@@ -166,6 +166,42 @@ Pendant un appel, une petite fenêtre **Appel en cours** reste en bas de l'écra
 - Si vous êtes en train d'**écrire** (une note, une recherche, un message), Espace écrit un espace et ne raccroche pas : cliquez sur le bouton rouge. La touche ne marche pas non plus pendant les 2 à 3 premières secondes, pour ne pas couper l'appel que vous venez de lancer.
 - En mode **PC**, l'application clique sur le bouton rouge de la fenêtre d'appel de WhatsApp. Si elle ne le trouve pas, elle le dit : raccrochez dans WhatsApp.
 - La croix ferme la petite fenêtre ; l'appel continue.
+
+La petite fenêtre ne gêne pas le travail :
+- dans l'application, elle laisse la place au bouton rouge de la page ;
+- devant vos conversations WhatsApp, elle est plus petite, en bas de la liste des discussions, jamais sur la case où vous écrivez. La touche Espace y écrit toujours un espace : pour raccrocher, cliquez sur le bouton rouge ;
+- devant la fenêtre d'appel de WhatsApp, elle passe en haut de l'écran ;
+- vous pouvez la déplacer avec la souris : elle reste où vous la mettez.
+
+### Un ancien prospect vous réécrit : la petite fenêtre dans le coin
+
+Quand un prospect de votre liste revient sur WhatsApp (après un jour ou plus sans échange, une ancienne discussion, ou une réponse à votre intro), une petite fenêtre s'affiche dans le coin de l'écran : son nom, son statut, depuis quand vous ne vous étiez plus parlé, son message.
+
+- **Répondre** : sa conversation s'ouvre dans WhatsApp sur le PC.
+- **Appeler** : l'appel part comme d'habitude.
+- Un clic sur le **nom** : son statut s'ouvre dans CMCG Agent.
+- La **croix**, ou 25 secondes sans réponse : elle part. Le prospect reste en haut de la liste avec son message.
+
+À savoir :
+- Elle ne prend jamais le clavier : ce que vous êtes en train d'écrire continue.
+- Elle attend si vous êtes en appel ou dans une fenêtre de l'application.
+- Dans une conversation en cours, pas de fenêtre à chaque message : le prospect remonte dans la liste, avec le nombre de messages non lus.
+- **Réglages** (⚙ → *Messages: "wrote again" window*, en anglais) : *Turn off* / *Turn on* pour ce PC ; *Show the window (test)* pour la voir sans rien ouvrir.
+
+### La dernière personne contactée est en haut, même depuis WhatsApp
+
+La liste est triée comme celle de WhatsApp. Vous écrivez ou appelez un prospect **directement dans WhatsApp sur le PC, ou sur le téléphone** : il passe en haut de votre liste, vous changez son statut sans le chercher.
+
+Pour cela, l'application **lit la liste des discussions de WhatsApp sur ce PC** (WhatsApp y montre les mêmes discussions que sur le téléphone) :
+- elle lit seulement : elle ne clique pas, n'écrit pas, n'ouvre rien ;
+- elle ne garde que l'heure, et seulement pour les prospects de votre liste. Vos autres contacts ne sont ni gardés ni envoyés ;
+- ce n'est jamais compté comme un appel ni comme un résultat : le statut reste à vous de le choisir ;
+- un message lu dans WhatsApp n'est plus compté comme non lu ici ;
+- WhatsApp doit être **ouvert** sur le PC (il peut être réduit) et connecté au compte.
+
+Avec le téléphone branché, un **appel normal composé sur le téléphone** à un prospect de la liste est vu aussi : la fenêtre du résultat vous attend après l'appel.
+
+**Réglages** (⚙ → *WhatsApp: last conversations on top*, en anglais) : ce que l'application voit en ce moment, et *Turn off* / *Turn on*.
 
 ### Téléphone ou PC : le bouton dans la barre
 
@@ -328,6 +364,10 @@ Dans le menu ☰ :
 
 **⚠ appelé il y a … : résultat à noter** sous un statut : un appel a été lancé et son résultat n'est pas noté. Cliquez sur le statut pour le noter.
 
+**Ordre de la liste** : la dernière personne avec qui il s'est passé quelque chose est en haut, comme dans WhatsApp (message, appel, conversation ouverte, statut changé). Un rond rouge donne le nombre de messages non lus ; la liste **Messages non lus** les réunit.
+
+**Conversation WhatsApp** (dans la fenêtre du statut) : ouvre la conversation du prospect dans WhatsApp sur le PC. La fenêtre du statut reste ouverte.
+
 **Couleurs** : à côté de la cloche, choisissez **Rose** ou **CMCG** (les couleurs du logo). Le choix reste sur ce PC.
 
 **Aujourd'hui** s'ouvre sur les **Résultats du jour** (nouveaux messages, ont réécrit, contactés, RDV pris, visites, inscriptions), puis les **Prospects du jour**, à traiter en premier, avec un onglet par situation (À contacter, À rappeler, Intéressés, En attente, Sans réponse / BV…). **Tous les prospects →** ouvre le tableau complet.
@@ -422,7 +462,7 @@ Ensuite :
 
 **Toutes les 2 minutes, le classement « Appeler maintenant »** : pour chaque agente du PC, ses réponses du jour à la fenêtre du nouveau prospect (appelé tout de suite, dans 5 min, fermé, sans réponse) et sa série. Des nombres seulement, rien des prospects. Le CRM renvoie ceux des autres agentes pour le classement. Tant que le CRM n'a pas été mis à jour, le classement ne montre que les comptes de ce PC, et le dit.
 
-Jamais : les mots de passe, les captures d'écran, les fichiers du centre, le texte des messages envoyés par l'application. Les anciennes listes WhatsApp importées ne comptent pas comme nouveaux contacts.
+Jamais : les mots de passe, les captures d'écran, les fichiers du centre, le texte des messages envoyés par l'application, les mots des messages non lus (leur nombre et l'heure partent), ni rien de la liste des discussions de WhatsApp en dehors de vos prospects. Les anciennes listes WhatsApp importées ne comptent pas comme nouveaux contacts.
 
 Dans le CRM, l'administrateur voit ces chiffres dans **Agent reports**. Les RDV, visites et inscriptions s'ajoutent aussi aux **Outcomes** (sans nom ni téléphone), au score qualité de chaque pub et au score de closing de l'agente. Une inscription déclarée par l'agente **n'est pas un paiement** : le paiement reste enregistré dans Groupes & paiements.
 
@@ -468,6 +508,9 @@ Plus besoin de porter un fichier d'un PC à l'autre. Dans ⚙, **Check for updat
 | Le message suggéré n'a pas les bons liens ou la bonne adresse | L'administrateur corrige **Messages WhatsApp et centre** dans le CRM, puis **CRM synchronisé** → **Synchroniser maintenant** sur le PC. |
 | La fenêtre « Appeler maintenant » **n'apparaît pas** | Elle ne vient que pour un prospect jamais contacté, entendu par l'écoute WhatsApp (pastille verte), et quand vous êtes libre : fermez la fenêtre ouverte dans l'application, raccrochez l'appel en cours. Vérifiez ⚙ → *New lead: "call now" window* : **On**. Essai sans appel : *Show the window (test: no call)*. |
 | La fenêtre « C'est l'heure de rappeler » **n'apparaît pas** | Elle vient à l'heure du rappel, quand vous êtes libre, et pas pour un rappel en retard de plus de 2 heures. Vérifiez ⚙ → *Callback: "time to call back" window* : **On**. Essai sans appel : *Show the window (test: no call)*. |
+| J'ai écrit à un prospect dans WhatsApp, il **ne remonte pas** dans la liste | ⚙ → *WhatsApp: last conversations on top* dit ce que l'application voit. Il faut **On**, et WhatsApp ouvert sur le PC (réduit ou non) et connecté au compte. Comptez quelques secondes. Un contact **enregistré dans le téléphone** sous un autre nom, ou sous un prénom seul, n'est pas reconnu du premier coup (ce pourrait être quelqu'un d'autre) : ouvrez-le une fois avec le bouton **Conversation WhatsApp** de la fenêtre du statut, restez dessus quelques secondes, l'application retient son nom (il faut le faire deux fois si le nom du contact n'a rien en commun avec celui du prospect). |
+| **Conversation WhatsApp** n'ouvre rien | WhatsApp pour Windows n'est pas installé ou n'est pas connecté sur ce PC : ouvrez-le une fois, puis recliquez. |
+| La petite fenêtre « vous a réécrit » **n'apparaît pas** | Elle ne vient que pour un prospect qui revient après un jour ou plus, et quand vous êtes libre. Vérifiez ⚙ → *Messages: "wrote again" window* : **On**, et les notifications de WhatsApp (section 3). |
 | **« Un texte est déjà écrit dans cette discussion sur le téléphone »** | Un brouillon attend dans WhatsApp sur le téléphone : envoyez-le ou effacez-le, puis recliquez. Rien n'était parti. |
 | **« WhatsApp est revenu à la discussion sans que le fichier y apparaisse »** | Regardez la discussion sur le téléphone. Si le fichier manque, envoyez-le depuis le téléphone, ou recliquez. |
 | Un message part encore **par WhatsApp sur le PC** alors que le téléphone est branché | ⚙ → *Calls through the phone* doit être **On**, et sous *Messages* : *Sent by the phone*. Sinon cliquez *Send through the phone*. |

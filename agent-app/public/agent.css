@@ -97,7 +97,7 @@
 .ag-dl { display: grid; grid-template-columns: 180px 1fr; gap: 6px 14px; margin: 10px 0; font-size: 14px; }
 .ag-dl dt { color: #64748b; }
 .ag-dl dd { margin: 0; color: var(--dk-title); word-break: break-all; }
-.ag-toasts { position: fixed; inset-inline-end: 16px; bottom: 16px; z-index: 90; display: grid; gap: 8px; }
+.ag-toasts { position: fixed; inset-inline-end: 16px; bottom: 16px; z-index: 90; display: grid; gap: 8px; pointer-events: none; } /* what is under them can be clicked */
 .ag-toast { max-width: 380px; padding: 10px 14px; border-radius: 12px; background: var(--dk-ink); color: #fff; box-shadow: 0 8px 24px rgba(var(--dk-shade), .28); font-size: 14px; }
 .ag-toast.is-error { background: #991b1b; }
 .ag-toast.is-good { background: #15803d; }

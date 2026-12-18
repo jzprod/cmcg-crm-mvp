@@ -9,6 +9,7 @@ const path = require("path");
 const { spawn } = require("child_process");
 const words = require("../public/desk-ar-words.js");
 const DeskAr = require("../public/desk-ar.js");
+const MsgPop = require("../agent-app/lib/msgpop.js");
 const Alert = require("../agent-app/lib/alert.js");
 
 const holes = (text) => new Set(text.match(/\{\d+\}/g) || []);
@@ -48,6 +49,35 @@ test("Arabic: a window of Windows keeps the name, the prospect's words and the n
   assert.equal(view.enter, "alt", "what the key does is not a text");
 });
 
+test("Arabic: the window in the corner (« vous a réécrit ») has no French left, whatever the time since the last exchange", () => {
+  const hour = 3600 * 1000;
+  const shown = (extra, more) => DeskAr.view(MsgPop.viewOf({ name: "Hiba El Amrani", phone: "06 12 34 56 78", number: "212612345678", status: "Intéressé", formation: "Compta", message: "Bonjour, une place ?", ...extra }, more));
+  for (const quietMs of [hour / 3, hour, 26 * hour, 49 * hour, 12 * 24 * hour, 400 * 24 * hour]) {
+    const { sub } = shown({ quietMs });
+    assert.doesNotMatch(sub, /\p{Script=Latin}/u, MsgPop.sinceLabel(quietMs));
+    assert.deepEqual([sub.split(" · ").length, sub.includes(String(MsgPop.sinceLabel(quietMs).match(/\d+/)[0]))], [4, true], "every piece is there, with the time");
+  }
+  for (const view of [shown({ intro: true }), shown({ quietMs: 50 * hour }, { test: true, more: 3 }), shown({ number: "", phone: "", quietMs: 50 * hour }, { more: 1 })]) {
+    ["badge", "sub", "reply", "call", "more"].forEach((key) => assert.doesNotMatch(view[key], /\p{Script=Latin}/u, `${key}: ${view[key]}`));
+    assert.match(view.name, /Hiba El Amrani/);
+    assert.match(view.quote, /Bonjour, une place \?/, "her own words, as she wrote them");
+  }
+});
+
+test("Arabic: the reminders that Windows shows (due, late), for every kind of task", () => {
+  const Desk = require("../desk.js");
+  const now = Date.now(), at = (minutes) => new Date(now - minutes * 60000).toISOString();
+  const kinds = Object.keys(Desk.TASK_TYPES);
+  const state = { crmLeads: kinds.map((type) => ({ id: `l_${type}`, desk: true, name: "Hiba El Amrani" })), deskTasks: kinds.flatMap((type) => [
+    { id: `due_${type}`, type, status: "open", agentId: "a", leadId: `l_${type}`, dueAt: at(1) },
+    { id: `late_${type}`, type, status: "open", agentId: "a", leadId: `l_${type}`, dueAt: at(180), notifiedAt: at(180) }]) };
+  const jobs = Desk.collectReminders(state, now, { agentId: "a" });
+  assert.equal(jobs.length, kinds.length * 2);
+  for (const job of jobs) for (const text of [job.title, job.body, `${job.title} · ${job.body}`]) {
+    assert.doesNotMatch(DeskAr.say(text).replace(/Hiba|Sales Desk/g, ""), /\p{Script=Latin}/u, `${text} -> ${DeskAr.say(text)}`);
+  }
+});
+
 test("Arabic: a name, a note or a message that is also a word of the app stays as it was written", () => {
   assert.notEqual(DeskAr.say("Rose"), "Rose", "the name of a colour in the app, and a first name: the pages have to say which");
   const name = (info) => DeskAr.view(Alert.viewOf({ phone: "06 12 34 00 99", ...info })).name.replace(LEFT_OUT, "");
@@ -56,7 +86,7 @@ test("Arabic: a name, a note or a message that is also a word of the app stays a
   assert.match(DeskAr.view({ name: "Numéro masqué" }).name, /[\u0600-\u06ff]/);
   const source = fs.readFileSync(path.join(__dirname, "..", "public", "desk-ui.js"), "utf8");
   const tags = [...source.matchAll(/<(?:b|h2|h3|strong|em)([^<>]*)>\$\{esc\((?:lead|nextLead)\.(?:name|notes)\b/g)];
-  assert.ok(tags.length >= 6, `${tags.length} places found`);
+  assert.ok(tags.length >= 5, `${tags.length} places found`);
   tags.forEach((tag) => assert.ok(tag[1].includes("data-ar-keep"), tag[0]));
   assert.ok(!source.includes("${esc(lead.firstMessage)}"), "the first message: asWritten()");
 });

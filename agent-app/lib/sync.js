@@ -9,11 +9,16 @@ const BATCH = 150;
 const MAX_ROWS = 5000;
 const MAX_BYTES = 4 * 1024 * 1024;
 
+// When a prospect last changed: edited (updatedAt), or in touch again without an edit (movedAt:
+// a message from her, her discussion opened, a call started).
+const stamp = (lead) => { const edited = String(lead.updatedAt || lead.createdAt || ""); const moved = String(lead.movedAt || ""); return moved > edited ? moved : edited; };
 function changedSince(state, since = "") {
   return (state.crmLeads || [])
-    .filter((lead) => lead.desk && !lead.demo && (!since || String(lead.updatedAt || lead.createdAt || "") > since))
-    .sort((a, b) => String(a.updatedAt || "").localeCompare(String(b.updatedAt || "")));
+    .filter((lead) => lead.desk && !lead.demo && (!since || stamp(lead) > since))
+    .sort((a, b) => stamp(a).localeCompare(stamp(b)));
 }
+// The words of her unread messages stay on this PC: the CRM gets their number and the hour.
+const forCrm = (lead) => (lead.inbox ? { ...lead, inbox: { count: lead.inbox.count, at: lead.inbox.at } } : lead);
 function removedSince(state, since = "") {
   return (Array.isArray(state.deskRemoved) ? state.deskRemoved : [])
     .filter((item) => item && item.id && (!since || String(item.at || "") > since))
@@ -32,7 +37,7 @@ function batches(state, { since = "", size = BATCH, maxRows = MAX_ROWS, maxBytes
   const apptsOf = byLead(state.deskAppointments);
   const parts = [];
   let part = null;
-  changedSince(state, since).forEach((lead) => {
+  changedSince(state, since).map(forCrm).forEach((lead) => {
     const tasks = tasksOf.get(lead.id) || [];
     const appointments = apptsOf.get(lead.id) || [];
     const bytes = Buffer.byteLength(JSON.stringify([lead, tasks, appointments]));

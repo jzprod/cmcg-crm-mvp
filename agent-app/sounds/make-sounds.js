@@ -1,8 +1,9 @@
 "use strict";
-// Writes the sounds of the « nouveau prospect » and « c'est l'heure de rappeler » windows, next to this file:
+// Writes the sounds of the app's windows (« nouveau prospect », « c'est l'heure de rappeler », « vous a réécrit »), next to this file:
 //   nouveau-prospect.wav  a cash-register kind of "ka-ching" (a clack, two bell strikes, coin pings)
 //   bravo.wav             four rising bell notes, when she answers « Appeler maintenant »
 //   rappel.wav            a two-note chime, twice (a callback whose time has come)
+//   message.wav           two soft notes that rise (a prospect who writes again)
 // All are made here from plain maths: no recording of anybody's is used. Run again only to
 // change them:  node agent-app/sounds/make-sounds.js
 const fs = require("fs");
@@ -46,7 +47,10 @@ const bravo = sound(0.95, ({ bell }) => {
 const rappel = sound(2.1, ({ bell }) => {
   [[0, 1318.51, 0.7, 0.9], [0.32, 1046.5, 0.78, 1.0], [0.98, 1318.51, 0.42, 0.7], [1.3, 1046.5, 0.5, 0.8]].forEach(([start, f, amp, length]) => bell(start, f, amp, length)); // mi do, mi do
 });
+// Short and soft: it says "somebody of yours is back", and never covers a voice.
+const message = sound(0.75, ({ bell }) => { [[0, 783.99, 0.5, 0.5], [0.13, 1174.66, 0.62, 0.6]].forEach(([start, f, amp, length]) => bell(start, f, amp, length)); }); // sol ré
+fs.writeFileSync(path.join(__dirname, "message.wav"), message);
 fs.writeFileSync(path.join(__dirname, "nouveau-prospect.wav"), kaChing);
 fs.writeFileSync(path.join(__dirname, "rappel.wav"), rappel);
 fs.writeFileSync(path.join(__dirname, "bravo.wav"), bravo);
-console.log("nouveau-prospect.wav", kaChing.length, "bytes | bravo.wav", bravo.length, "bytes | rappel.wav", rappel.length, "bytes");
+console.log("nouveau-prospect.wav", kaChing.length, "bytes | bravo.wav", bravo.length, "bytes | rappel.wav", rappel.length, "bytes | message.wav", message.length, "bytes");

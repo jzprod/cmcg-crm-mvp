@@ -410,6 +410,76 @@ function pushEvent(lead, type, details, actor, source = "human") {
   lead.history = Array.isArray(lead.history) ? lead.history : [];
   lead.history.push({ at: nowIso(), type, by: actor?.by || "", byRole: actor?.role || "", source, ...details });
 }
+// ---- The latest exchange, whichever side it came from ----------------------------------
+// The agents' list follows WhatsApp's own: whoever was last in touch comes first.
+//   lastInAt    her last message: every one of them (a « recontact » keeps its own 24 h rule, for the reports)
+//   inbox       { count, at, text }: what she wrote and nobody has opened yet
+//   lastRingAt  her last call, taken or not
+//   lastChatAt  her discussion, seen open in WhatsApp itself (on this PC)
+//   lastWaAt    a message or a call seen in WhatsApp's own list (made there, or on the phone)
+// Dates only: none of them says that somebody was reached. And none changes the revision of
+// the file: a status being noted while a message arrives is not refused.
+const msOf = (value) => (value ? Date.parse(value) || 0 : 0);
+const moved = (lead) => { lead.movedAt = nowIso(); }; // (the laptop's copy to the CRM follows it)
+const FIRST_WORDS = 200;
+// One more message from her. Read twice, or older than the last one: nothing changes.
+function noteMessage(lead, { at = "", message = "" } = {}, nowMs = Date.now()) {
+  const sent = Math.min(msOf(at) || nowMs, nowMs);
+  if (sent <= Math.max(msOf(lead.lastInAt), lead.capture ? msOf(lead.firstReceivedAt) : 0)) return false;
+  lead.lastInAt = nowIso(sent);
+  // A message read late, when her discussion was opened since: already seen.
+  if (sent > Math.max(msOf(lead.lastWhatsappAt), msOf(lead.lastChatAt), msOf(lead.lastWaAt))) lead.inbox = { count: Math.min(99, (Number(lead.inbox?.count) || 0) + 1), at: lead.lastInAt, text: clean(message, FIRST_WORDS) };
+  moved(lead);
+  return true;
+}
+// What she wrote has been opened. before: only what had been written by then (a message that
+// arrives while the agent notes a status is not lost with it).
+function readInbox(lead, before = "") {
+  if (!lead.inbox || (before && msOf(lead.inbox.at) > msOf(before))) return false;
+  delete lead.inbox;
+  moved(lead);
+  return true;
+}
+// Her discussion was on WhatsApp's own screen; exchange: a message or a call was seen in
+// WhatsApp's list, made there or on the phone. Nothing goes in her history: it says neither
+// what was said, nor that she was reached.
+function noteChat(lead, { at = "", exchange = false } = {}, nowMs = Date.now()) {
+  const field = exchange ? "lastWaAt" : "lastChatAt";
+  const seen = Math.min(msOf(at) || nowMs, nowMs);
+  if (seen <= msOf(lead[field])) return false;
+  lead[field] = nowIso(seen);
+  readInbox(lead, lead[field]);
+  moved(lead);
+  return true;
+}
+// When the status of a prospect was last said.
+const notedMs = (lead) => Math.max(msOf(lead.statusAt), msOf(lead.lastCallAt), msOf(lead.lastContactAt), msOf(lead.outcome?.at));
+// { at, kind }: in (she wrote), ring (she called), call and wa (from the app), chat (seen in WhatsApp),
+// status, new, or old (an imported discussion: the import itself is not an exchange with her).
+function lastExchange(lead) {
+  const list = [
+    ["in", Math.max(msOf(lead.lastInAt), msOf(lead.lastRecontactAt), msOf(lead.introReplyAt))], ["ring", msOf(lead.lastRingAt)], ["call", msOf(lead.lastTapAt)],
+    ["wa", Math.max(msOf(lead.lastWhatsappAt), msOf(lead.lastMessage?.at), msOf(lead.lastWaAt))], ["chat", msOf(lead.lastChatAt)],
+    ...(lead.archived ? [["old", msOf(lead.imported?.lastAt)]] : [["new", msOf(lead.createdAt)], ["status", notedMs(lead)]]),
+  ];
+  const last = list.reduce((best, item) => (item[1] > best[1] ? item : best), ["", 0]);
+  return { at: last[1] ? nowIso(last[1]) : "", kind: last[0] };
+}
+// Out of the work lists (not interested, other city, an old discussion…) and in touch again: shown
+// among the others, so that her status is changed without looking for her. Until a status is noted,
+// and for a while only: a few hours, a day for an old discussion.
+const BACK_LOST = 3 * HOUR;
+const BACK_OLD = DAY;
+const BACK_AFTER = 10 * MINUTE; // the "thank you" written just after « Pas intéressé » does not bring her back
+function backInTouch(lead, nowMs = Date.now()) {
+  const old = Boolean(lead.archived);
+  if (!old && !LOST.has(lead.status) && !lead.doNotContact) return false;
+  if (lead.inbox) return true;
+  const { at, kind } = lastExchange(lead);
+  if (!["in", "ring", "call", "wa", "chat"].includes(kind)) return false;
+  const last = msOf(at);
+  return nowMs - last < (old ? BACK_OLD : BACK_LOST) && last > (old ? msOf(lead.imported?.at) : Math.max(notedMs(lead), msOf(lead.doNotContactAt)) + BACK_AFTER);
+}
 function touch(lead, actor) {
   lead.rev = Number(lead.rev || 0) + 1;
   lead.updatedAt = nowIso();
@@ -1078,6 +1148,8 @@ function runAction(state, lead, action, payload, actor, nowMs) {
     default:
       break;
   }
+  // Her message was in the window where the status was noted: nothing is left to open.
+  if (!["note", "reopen"].includes(action) && payload.inboxAt !== "") readInbox(lead, clean(payload.inboxAt, 40));
   if (note && action !== "note" && !["rdv", "callback", "bv", "no_answer", "busy", "wa_intro", "interested", "not_interested", "wrong_number", "registered", "reopen", "visited"].includes(action)) pushEvent(lead, "note", { note }, actor);
   refreshNextAction(state, lead);
   touch(lead, actor);
@@ -1180,6 +1252,7 @@ function logIncoming(state, lead, { channel = "call", answered = false, refused 
   const whatsapp = channel === "wacall";
   if (lead.archived) wakeUp(lead, actor, "incoming_call");
   if (taken) lead.lastTapAt = nowIso(nowMs);
+  lead.lastRingAt = nowIso(nowMs);
   pushEvent(lead, "incoming", { channel: "call", ...(whatsapp ? { via: "whatsapp" } : {}), answered: taken, ...(declined ? { refused: true } : {}) }, actor, "phone");
   let task = null;
   if (!taken && callback !== false && !lead.doNotContact) {
@@ -1193,9 +1266,12 @@ function logIncoming(state, lead, { channel = "call", answered = false, refused 
 // A known prospect writes again (WhatsApp). Counted once per quiet period: while
 // the agent is already talking with the person (activity in the last 24 h),
 // new messages are normal conversation, not a recontact. Puts the lead back in the
-// agent's queue with a follow-up due now. Returns { recorded }.
+// agent's queue with a follow-up due now. Returns { recorded, heard }: heard says that the
+// message itself is new (it counts as unread until her discussion is opened).
 function recordRecontact(state, lead, { at = "", message = "", capture = "" } = {}, actor, nowMs = Date.now()) {
   const atMs = Number.isFinite(Date.parse(at)) ? Math.min(Date.parse(at), nowMs) : nowMs;
+  // (a screenshot shows the last line of a discussion, hers or the agent's: not counted as a message)
+  let heard = capture === "sweep" ? false : noteMessage(lead, { at, message }, nowMs);
   const lastActivity = Math.max(
     Date.parse(lead.createdAt || 0) || 0,
     Date.parse(lead.lastCallAt || 0) || 0,
@@ -1217,17 +1293,19 @@ function recordRecontact(state, lead, { at = "", message = "", capture = "" } = 
     Object.assign(lead, { status: "new", statusAt: iso, createdAt: iso, firstReceivedAt: iso, assignedAt: lead.agentId ? iso : "", lastRecontactAt: iso, firstMessage: cleanNote(message, 500), nextAction: { type: "appeler", dueAt: "" } });
     if (["listener", "sweep", "manual"].includes(capture)) lead.capture = capture;
     pushEvent(lead, "reactivated", { why: "new_message", message: cleanNote(message, 300) }, actor, capture === "listener" ? "listener" : "human");
+    delete lead.inbox; // her first message, like that of any new prospect
     touch(lead, actor);
-    return { recorded: true, task: null, fresh: true };
+    return { recorded: true, heard, task: null, fresh: true };
   }
   // (an old contact, out of the work lists, always comes back when she writes: the 24 h
   // rule is for a conversation under way)
-  if (!answersIntro && !lead.archived && atMs - lastActivity < DAY) return { recorded: false };
+  if (!answersIntro && !lead.archived && atMs - lastActivity < DAY) return { recorded: false, heard };
+  if (capture === "sweep") heard = noteMessage(lead, { at, message }, nowMs);
   lead.lastRecontactAt = new Date(atMs).toISOString();
   if (answersIntro) lead.introReplyAt = lead.lastRecontactAt;
   pushEvent(lead, "recontact", { channel: "WhatsApp", capture: ["listener", "sweep", "manual"].includes(capture) ? capture : "", message: cleanNote(message, 300), ...(answersIntro ? { reply: "intro" } : {}) }, actor, capture === "listener" ? "listener" : "human");
   if (lead.archived) wakeUp(lead, actor, "recontact");
-  if (lead.doNotContact) { touch(lead, actor); return { recorded: true, task: null }; }
+  if (lead.doNotContact) { touch(lead, actor); return { recorded: true, heard, task: null }; }
   const open = tasksOf(state, lead.id, { open: true, types: ["callback", "follow_up"] });
   let task = open[0] || null;
   const due = new Date(nowMs).toISOString();
@@ -1235,7 +1313,7 @@ function recordRecontact(state, lead, { at = "", message = "", capture = "" } = 
   else task = newTask(state, lead, { type: "follow_up", dueAt: due, note: answersIntro ? "A répondu à l'intro WhatsApp : appeler" : "A réécrit sur WhatsApp" }, actor);
   refreshNextAction(state, lead);
   touch(lead, actor);
-  return { recorded: true, task };
+  return { recorded: true, heard, task };
 }
 
 // The ad code read later: the "Ref:" of a new message from a known prospect, or of
@@ -1265,6 +1343,9 @@ function joinNameOnly(state, lead, other, actor) {
   other.waName = lead.waName;
   // Her message first (it brings her back to « Aujourd'hui » unless a conversation is under way), then the rest.
   recordRecontact(state, other, { at: lead.lastRecontactAt || lead.firstReceivedAt || lead.createdAt, message: lead.firstMessage || "", capture: lead.capture || "" }, actor);
+  if (msOf(lead.lastInAt) > msOf(other.lastInAt)) other.lastInAt = lead.lastInAt;
+  ["lastChatAt", "lastWaAt"].forEach((field) => { if (msOf(lead[field]) > msOf(other[field])) other[field] = lead[field]; });
+  if (lead.inbox && msOf(lead.inbox.at) >= msOf(other.inbox?.at)) other.inbox = lead.inbox;
   if (!other.adCode && lead.adCode) setAdCode(state, other, lead.adCode, actor, { capture: lead.capture || "" });
   if (lead.notes && !other.notes) other.notes = lead.notes;
   pushEvent(other, "joined", { waName: lead.waName, from: lead.id, message: cleanNote(lead.firstMessage, 300) }, actor);
@@ -1386,11 +1467,15 @@ function logTap(state, lead, channel, actor, { template = "", label = "", auto =
   // A tap only proves a link was opened, never that a conversation happened: a
   // pre-filled message is "opened in WhatsApp", the agent sends it herself.
   if (kind === "call") lead.lastTapAt = nowIso(); else lead.lastWhatsappAt = nowIso();
+  if (!["call", "dialled"].includes(channel)) readInbox(lead); // WhatsApp opened on her discussion (a normal call does not show it)
+  moved(lead);
   const details = { channel: kind };
   // A WhatsApp call is a call (same outcome popover), opened through WhatsApp.
   if (channel === "wacall") details.via = "whatsapp";
   // The number shown as a QR code: the agent dials it on her own phone.
   if (channel === "qrcall") details.via = "qr";
+  // A normal call made on the phone itself, read in the phone's own list of calls.
+  if (channel === "dialled") details.via = "dialled";
   if (kind === "whatsapp" && template === "perso") { // an agent's own quick message (laptop app)
     details.template = "perso";
     details.label = clean(label, 60) || "Message perso";
@@ -1541,7 +1626,7 @@ function collectReminders(state, nowMs = Date.now(), { agentId = "" } = {}) {
 
 // ---------------------------------------------------------------- filters & queue
 const FILTERS = [
-  ["tous", "Tous"], ["nouveaux", "Nouveaux"], ["a_contacter", "À contacter"], ["intro", "Intro WhatsApp"], ["a_rappeler", "À rappeler"],
+  ["tous", "Tous"], ["messages", "Messages non lus"], ["nouveaux", "Nouveaux"], ["a_contacter", "À contacter"], ["intro", "Intro WhatsApp"], ["a_rappeler", "À rappeler"],
   ["rappels_retard", "Rappels en retard"], ["qualifies", "Qualifiés"], ["interesses", "Intéressés"], ["localisation", "Localisation"], ["reflexion", "Va réfléchir"], ["rdv_aujourdhui", "RDV aujourd'hui"], ["rdv_a_venir", "RDV à venir"],
   ["rdv_manques", "RDV manqués"], ["rdv_a_noter", "RDV passés : présence à noter"], ["visites", "Venus, pas inscrits"], ["inscrits", "Inscrits"], ["sans_reponse", "Sans réponse / BV"],
   ["non_interesses", "Non intéressés"], ["non_qualifies", "Non qualifiés"], ["hors_zone", "Hors zone"],
@@ -1552,9 +1637,10 @@ function flagsFor(state, lead, nowMs = Date.now(), cache = null) {
   const tasks = cache?.tasks.get(lead.id) || tasksOf(state, lead.id, { open: true });
   const appts = cache?.appts.get(lead.id) || appointmentsOf(state, lead.id);
   const pastKey = (kind) => (kind === "old_client" ? "anciens_clients" : kind === "old_chat" ? "anciennes_discussions" : "anciens_rdv");
+  const unread = lead.inbox ? ["messages"] : [];
   // An old contact: only in its own list(s), e.g. both an old RDV and an old client.
-  if (lead.archived) return ["tous", ...new Set([lead.imported, ...(lead.importTags || [])].filter(Boolean).map((item) => pastKey(item.kind)))];
-  const flags = ["tous"];
+  if (lead.archived) return ["tous", ...unread, ...new Set([lead.imported, ...(lead.importTags || [])].filter(Boolean).map((item) => pastKey(item.kind)))];
+  const flags = ["tous", ...unread];
   const attemptsCount = cache ? (lead.callAttempts || 0) : attempts(lead).length;
   const active = appts.filter((appt) => APPT_ACTIVE.has(appt.status));
   if (lead.status === "new" && !attemptsCount && !lead.callAttempts && !registering(lead)) flags.push("nouveaux");
@@ -1593,7 +1679,7 @@ function indexBy(list, key) {
 }
 // PROSPECT SUIVANT: one ordered list with the reason for each place, so the agent
 // (and the manager) can see why. Groups, in order:
-// 1 overdue commitments, 2 callbacks due now, 3 RDV confirmations,
+// 1 overdue commitments, 2 unread messages then callbacks due now, 3 RDV confirmations,
 // 4 new uncontacted (oldest first, so older leads are never skipped),
 // 5 regular follow-ups (longest without contact first).
 function buildQueue(state, actor, nowMs = Date.now()) {
@@ -1627,7 +1713,10 @@ function buildQueue(state, actor, nowMs = Date.now()) {
     if (task) add(byId.get(task.leadId), 1, `En retard de ${ago(nowMs - Date.parse(at))} : ${TASK_TYPES[task.type]}`, { taskId: task.id });
     else add(byId.get(appt.leadId), 1, `RDV de ${casaTime(appt.startAt)} passé : noter la présence`, { appointmentId: appt.id });
   });
-  // 2. Callbacks due now (within 15 minutes either side).
+  // 2. Someone wrote and nobody has opened the message yet; then the callbacks due now
+  // (within 15 minutes either side).
+  leads.filter((lead) => lead.inbox).sort((a, b) => String(a.inbox.at).localeCompare(String(b.inbox.at)))
+    .forEach((lead) => add(lead, 2, `Message non lu, reçu il y a ${ago(nowMs - msOf(lead.inbox.at))} : répondre`));
   dated.filter((task) => task.type !== "confirm_rdv" && Math.abs(Date.parse(task.dueAt) - nowMs) <= 15 * MINUTE)
     .forEach((task) => add(byId.get(task.leadId), 2, `${TASK_TYPES[task.type]} prévu à ${casaTime(task.dueAt)}`, { taskId: task.id }));
   // 3. RDV confirmations that are due.
@@ -2254,6 +2343,7 @@ function leadView(state, lead, nowMs, cache) {
     name: lead.name || "", level: lead.level || "", formationId: lead.formationId || "", formation: lead.formation || "", city: lead.city || "",
     channel: lead.channel || "", notes: lead.notes || "", interests: lead.interests || [],
     adCode: lead.adCode || "", capture: lead.capture || "", firstMessage: lead.firstMessage || "", lastRecontactAt: lead.lastRecontactAt || "",
+    last: lastExchange(lead), inbox: lead.inbox ? { count: Number(lead.inbox.count) || 1, at: lead.inbox.at || "", text: lead.inbox.text || "" } : null, back: backInTouch(lead, nowMs),
     status: lead.status, stage: stageOf(lead), outcome: lead.outcome || null, qualification: lead.qualification || null,
     waiting: lead.waiting?.code && WAITING[lead.waiting.code] ? { code: lead.waiting.code, at: lead.waiting.at, label: WAITING[lead.waiting.code].short }
       : lead.waiting?.code === "perso" && lead.waiting.label ? { code: "perso", at: lead.waiting.at, label: String(lead.waiting.label).slice(0, 40) } : null,
@@ -2355,6 +2445,7 @@ module.exports = {
   normalizeConfig, normalizeDesk, configOf, formationsOf, deskEnabledFor, actorOf, canSeeLead, visibleLeads, leadForActor, deskLeads,
   phoneCheck, phoneDisplay, phoneFor, phoneUseOf, phoneLabel, numbersOf, NO_NUMBER, findDuplicates, stageOf, computeNextAction, fitFor,
   importWhatsAppList, undoImport, importsFor, IMPORT_KINDS,
+  noteMessage, noteChat, readInbox, lastExchange, backInTouch,
   createProspect, recordRecontact, logIncoming, setAdCode, editProspect, addInterest, logTap, applyAction, scheduleCallback, bookAppointment, updateAppointment, updateTask, conflictsFor, slotError, resolveDue,
   assignLead, verifyRegistration, paymentsFor, addNotice, noticesFor, collectReminders,
   flagsFor, buildQueue, agentDashboard, teamDashboard, marketingReport, spendInRange, updateConfig, parsePaperRows, importPaperRows,

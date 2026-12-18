@@ -2,16 +2,21 @@
 # It stays over every program, without taking the keyboard, while a call runs. Space or its
 # red button hangs up. Space is taken from the other programs only while she is NOT typing in
 # one of them (a text box has the keyboard: the key keeps its space); in the app's own window
-# the page does it. One line on the standard output each time:
+# the page has the same button and the same key, and this window leaves the place to it.
+# Over WhatsApp's conversations it is shorter, at the bottom of their list: never on the box where
+# she types, and Space is always a space there. With WhatsApp's call window in front it goes to the
+# top of the screen: that window has its own buttons at its bottom. Once she has moved it, it stays
+# where she put it.
+# One line on the standard output each time:
 #   hang:space | hang:click   (where = phone) hang up, please: the app does it on the phone
 #   hung | failed | over      (where = pc) WhatsApp's red button was touched and its call window
 #                             is gone | it could not be | the call ended by itself
 #   hide                      its cross: the window leaves, the call goes on
 # On the standard input: "hang" (the page asks it), "failed" (the phone did not hang up).
 # Every text comes from lib/callbar.js (CMCG_CALLBAR: JSON in base64): this file is plain ASCII.
-# -Shot <file.png> draws the window in a picture without showing it.
+# -Shot <file.png> draws the window in a picture without showing it (-Short: as over WhatsApp).
 # CMCG_CALLBAR_APP: the name of the program looked at instead of WhatsApp (checks only).
-param([string]$Shot = "")
+param([string]$Shot = "", [switch]$Short)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Drawing, UIAutomationClient, UIAutomationTypes
 $d = $null
@@ -101,6 +106,25 @@ public static class CmcgBar {
     return all;
   }
   public static int Count(string program) { return Windows(program).Count; }
+  // 0: not a window of WhatsApp. 1: its main window (the conversations). 2: another one (a call).
+  public static int Kind(IntPtr h, string program) {
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    try { if (!Process.GetProcessById((int)pid).ProcessName.StartsWith(program, StringComparison.OrdinalIgnoreCase)) return 0; } catch { return 0; }
+    List<IntPtr> all = Windows(program);
+    return all.Count == 0 || all[0] == h ? 1 : 2;
+  }
+  // Where a window is, as far as its own screen shows it (a large one goes past the edges).
+  [StructLayout(LayoutKind.Sequential)] struct SCREEN { public int Size; public RECT All, Work; public uint Flags; }
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref SCREEN s);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
+  public static int[] Box(IntPtr h) {
+    RECT r; GetWindowRect(h, out r);
+    SCREEN s = new SCREEN(); s.Size = Marshal.SizeOf(typeof(SCREEN));
+    if (GetMonitorInfo(MonitorFromWindow(h, 2), ref s)) { r.Left = Math.Max(r.Left, s.Work.Left); r.Top = Math.Max(r.Top, s.Work.Top); r.Right = Math.Min(r.Right, s.Work.Right); r.Bottom = Math.Min(r.Bottom, s.Work.Bottom); }
+    return new int[] { r.Left, r.Top, r.Right, r.Bottom };
+  }
+  static void Move(IntPtr h, int x, int y) { SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, 0x0015); } // (its size, its level and the keyboard stay)
   static bool Red(byte r, byte g, byte b) { return r > 190 && g < 95 && b < 115 && r - g > 110; }
   // The red button in a picture of the window: one solid red shape, as large as a button, not longer than a strip.
   static bool FindRed(IntPtr h, out int x, out int y) {
@@ -137,7 +161,8 @@ public static class CmcgBar {
     }
   }
   // Touches the red button of the call window (never of the main window, where a picture may be red).
-  public static bool HangUp(string program) {
+  // own: this small window, which steps aside for a moment when it is the one that covers the button.
+  public static bool HangUp(string program, IntPtr own) {
     List<IntPtr> all = Windows(program);
     for (int i = all.Count - 1; i >= 1; i--) {
       IntPtr h = all[i];
@@ -145,11 +170,14 @@ public static class CmcgBar {
       int x, y; if (!FindRed(h, out x, out y)) continue;
       BringWindowToTop(h); SetForegroundWindow(h); System.Threading.Thread.Sleep(150);
       POINT p; p.X = x; p.Y = y;
-      if (GetAncestor(WindowFromPoint(p), 2) != GetAncestor(h, 2)) continue; // something covers it: nothing is touched
+      RECT mine = new RECT(); bool aside = GetAncestor(WindowFromPoint(p), 2) == own && GetWindowRect(own, out mine);
+      if (aside) { Move(own, mine.Left, -4000); System.Threading.Thread.Sleep(80); }
+      if (GetAncestor(WindowFromPoint(p), 2) != GetAncestor(h, 2)) { if (aside) Move(own, mine.Left, mine.Top); continue; } // something else covers it: nothing is touched
       POINT was; GetCursorPos(out was);
       SetCursorPos(x, y); System.Threading.Thread.Sleep(60);
       mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(40); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
       System.Threading.Thread.Sleep(60); SetCursorPos(was.X, was.Y);
+      if (aside) Move(own, mine.Left, mine.Top);
       return true;
     }
     return false;
@@ -198,7 +226,16 @@ $script:startedAt = [DateTime]::UtcNow.AddSeconds(-[int]$d.sinceSec)
 $script:wrong = ""
 function Say { if ($script:wrong) { (Part "Sub").Text = $script:wrong } else { $t = ClockText ([int][Math]::Floor(([DateTime]::UtcNow - $script:startedAt).TotalSeconds)); (Part "Sub").Text = $(if ($named) { "$($d.title)  $t" } else { $t }) } }
 Say
+function Shape([bool]$small) {
+  (Part "Name").MaxWidth = $(if ($small) { 96 } else { 180 })
+  (Part "Name").FontSize = $(if ($small -and -not $named) { 13 } else { 17 }) # (no name: the title takes its place, in full)
+  (Part "Key").Visibility = $(if ($small -or $script:hanging) { "Collapsed" } else { "Visible" })
+  $script:isSmall = $small
+  $win.Width = $(if ($small) { 384 } else { 600 }) # (last: the window is drawn again at once, with all the rest in place)
+}
+$script:hanging = $false; $script:isSmall = $false
 if ($Shot) {
+  Shape ([bool]$Short)
   (Part "Key").Opacity = 1
   $root = $win.Content; $size = New-Object Windows.Size($win.Width, $win.Height)
   $root.Measure($size); $root.Arrange((New-Object Windows.Rect($size))); $root.UpdateLayout()
@@ -210,7 +247,6 @@ if ($Shot) {
 
 function Out([string]$word) { [Console]::Out.WriteLine($word); [Console]::Out.Flush() }
 $script:handle = [IntPtr]::Zero
-$script:hanging = $false
 $script:clickedAt = $null
 $script:lost = 0
 # She is typing: a text box (or a page that may hold one) has the keyboard. In doubt, yes.
@@ -232,18 +268,52 @@ function HangNow([string]$how) {
   (Part "HangText").Text = [string]$d.hanging; (Part "Key").Visibility = "Collapsed"
   if (-not $pc) { Out "hang:$how"; return }
   $ok = $false
-  try { $ok = [CmcgBar]::HangUp($program) } catch {}
+  try { $ok = [CmcgBar]::HangUp($program, $script:handle) } catch {}
   if ($ok) { $script:clickedAt = [DateTime]::UtcNow } else { NotHung; Out "failed" }
 }
 function NotHung {
   $script:hanging = $false; $script:clickedAt = $null
-  (Part "HangText").Text = [string]$d.hang; (Part "Key").Visibility = "Visible"
+  (Part "HangText").Text = [string]$d.hang; (Part "Key").Visibility = $(if ($script:isSmall) { "Collapsed" } else { "Visible" })
   $script:wrong = [string]$d.failed; Say
 }
 [CmcgBar]::add_Space([Action]{ if (-not $script:hanging) { HangNow "space" } })
 (Part "Hang").Add_Click({ HangNow "click" })
 (Part "Close").Add_Click({ Out "hide"; $win.Close() })
-$win.Add_MouseLeftButtonDown({ try { $win.DragMove() } catch {} })
+$script:moved = $false
+$win.Add_MouseLeftButtonDown({ $from = "$($win.Left) $($win.Top)"; try { $win.DragMove() } catch {}; if ("$($win.Left) $($win.Top)" -ne $from) { $script:moved = $true } })
+# Where it is: "screen" (at the bottom, in the middle), "chats" (over WhatsApp's conversations), "call" (at the
+# top: WhatsApp's call window is in front), "app" (not drawn).
+$script:where = ""
+function Put([string]$where) {
+  $box = $(if ($where -eq "chats") { [CmcgBar]::Box($script:front) } else { @(0, 0, 0, 0) })
+  $now = "$where $($box -join ' ')"
+  if ($now -eq $script:where) { return }
+  $script:where = $now
+  (Part "Root").Visibility = $(if ($where -eq "app") { "Hidden" } else { "Visible" }) # (nothing drawn: the clicks go through)
+  if ($where -eq "app") { return }
+  Shape ($where -eq "chats")
+  if ($script:moved) { return }
+  if ($where -eq "chats") {
+    $unit = [Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformFromDevice.M11
+    # The list takes two fifths of the window. When that is too narrow for this one: at the top, over the search.
+    $wide = ($box[2] - $box[0]) * $unit * 0.4 -ge $win.Width + 30
+    $win.Left = $box[0] * $unit + $(if ($wide) { 48 } else { 0 }) # (beside the column of icons)
+    $win.Top = $(if ($wide) { $box[3] * $unit - $win.Height + 8 } else { $box[1] * $unit - 14 })
+  } else {
+    $work = [Windows.SystemParameters]::WorkArea
+    $win.Left = $work.Left + ($work.Width - $win.Width) / 2
+    $win.Top = $(if ($where -eq "call") { $work.Top - 10 } else { $work.Bottom - $win.Height - 4 })
+  }
+}
+# What is in front, and so where this window is.
+function Look {
+  $front = [CmcgBar]::GetForegroundWindow()
+  $none = $front -eq [IntPtr]::Zero
+  if ($front -ne $script:front) { $script:front = $front; $script:kind = $(if ($none) { 0 } else { [CmcgBar]::Kind($front, $program) }) }
+  $script:inApp = -not $none -and [CmcgBar]::IsApp($front, [string]$d.appTitle)
+  if ($front -eq $script:handle -or ($none -and $script:where)) { return } # (nothing in front: one window leaves, the next one comes)
+  Put $(if ($script:inApp) { "app" } elseif ($script:kind -eq 1) { "chats" } elseif ($script:kind -eq 2) { "call" } else { "screen" })
+}
 
 $armAt = [DateTime]::UtcNow.AddMilliseconds([int]$d.armMs)
 $reader = New-Object IO.StreamReader([Console]::OpenStandardInput())
@@ -260,15 +330,16 @@ $tick.Add_Tick({
     if ($word -eq "hang") { HangNow "app" } elseif ($word -eq "failed") { NotHung }
   }
   Say
+  Look; $front = $script:front; $inApp = $script:inApp
   # Whose key is Space now?
   $free = $false
   if (-not $script:hanging -and [DateTime]::UtcNow -ge $armAt) {
-    $front = [CmcgBar]::GetForegroundWindow()
     if ($front -eq [IntPtr]::Zero -or $front -eq $script:handle) { $free = $true }
-    elseif ([CmcgBar]::IsApp($front, [string]$d.appTitle)) { $free = $false; (Part "Key").Opacity = 1 }
+    elseif ($inApp) { $free = $false; (Part "Key").Opacity = 1 }
+    elseif ($script:kind -eq 1) { $free = $false } # she writes there
     else { $free = -not (Typing) }
     if ($free) { $free = [CmcgBar]::Grab($script:handle); (Part "Key").Opacity = $(if ($free) { 1 } else { 0.35 }) }
-    elseif (-not [CmcgBar]::IsApp($front, [string]$d.appTitle)) { (Part "Key").Opacity = 0.35 }
+    elseif (-not $inApp) { (Part "Key").Opacity = 0.35 }
   }
   if (-not $free) { [CmcgBar]::Release($script:handle) }
   if ($pc -and $script:turn % 3 -eq 0) {
@@ -282,11 +353,13 @@ $tick.Add_Tick({
     }
   }
 })
-$win.Add_Loaded({
+$win.Add_SourceInitialized({ # before it is drawn for the first time: nothing flashes elsewhere
   $script:handle = (New-Object Windows.Interop.WindowInteropHelper($win)).Handle
   [CmcgBar]::Quiet($script:handle)
-  $work = [Windows.SystemParameters]::WorkArea
-  $win.Left = $work.Left + ($work.Width - $win.Width) / 2; $win.Top = $work.Bottom - $win.Height - 4
+  $script:front = [IntPtr]::Zero; $script:kind = 0
+  Look
+})
+$win.Add_Loaded({
   $blink = New-Object Windows.Media.Animation.DoubleAnimation(1, 0.25, (New-Object Windows.Duration([TimeSpan]::FromMilliseconds(700))))
   $blink.AutoReverse = $true; $blink.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
   (Part "Dot").BeginAnimation([Windows.UIElement]::OpacityProperty, $blink)
